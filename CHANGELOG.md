@@ -30,6 +30,235 @@ practice not read at all. Releases that ask nothing of anyone leave it out.
 Entries for the next release are one file each under `changelog.d/` (its
 README.md has the format), and are collected here when the release is cut.
 
+## [0.6.0] - 2026-11-28
+
+### Highlights
+
+
+- **Pictures and video are no longer squeezed.** Sources used to be cropped
+  as if a C64 pixel were square, so a 4:3 picture came out narrow, most of all
+  on NTSC. The crop now follows the shape the screen is actually seen at, for
+  composite NTSC, HDMI or PAL, and `[hardware].pixel_aspect` picks by hand
+  when it guesses wrong.
+
+- **Each shot of a video gets its own colors, on an Ultimate or a Kawari.**
+  With `hardware_palette = "source"`, each shot gets 16 colors fitted to it,
+  changed on its first frame, and a color that comes in mid-shot gets its own
+  entry. Faces and warm scenes no longer bend toward one palette for the whole
+  film. It works on an Ultimate 64 or C64 Ultimate, and now on a VIC-II Kawari
+  with a configurable RGB palette: shot by shot behind a TeensyROM+ on Kawari
+  firmware 1.16 or newer, one fitted palette per video elsewhere. Nothing is
+  ever saved to the Kawari's EEPROM.
+
+- **Quick playback shows the best colors the machine can.** `c64cast clip.mp4`
+  now fits the machine's own 16 colors to each video and picture, wherever
+  c64cast can set them: an Ultimate on current firmware or a Kawari. It plays
+  as before everywhere else.
+
+- **Videos can be letterboxed, stretched, or shown as 14:9.** Video scenes
+  take `aspect_mode`, as slideshows do, and the new `hybrid` mode shows a 16:9
+  film on a 4:3 screen as broadcast 14:9, losing about 6% off each side
+  instead of a quarter of its width.
+
+- **Smoother, steadier bitmap video on a TeensyROM+.** Hires and multicolor
+  video staged through the REU no longer loses its sound or drops to the READY
+  prompt mid-playback, and it now holds the full frame rate with 12 kHz audio
+  instead of 10 kHz.
+
+### Upgrade notes
+
+
+- **To get the old crop back,** set `[hardware].pixel_aspect = "square"`.
+
+- **To get the old mcm and mhires look back,** set
+  `auto_fit_white_level = 255` and `hue_corrections_replace_defaults = true`
+  under `[color]`.
+
+- **To let flat areas of mhires video change color as freely as before,** set
+  `[color].flat_stickiness = false`.
+
+### Added
+
+- **Two `[color]` settings for footage that washes out.**
+  `auto_fit_white_level` leaves headroom above a video's or picture's brightest
+  highlights instead of stretching them to full white, and `gray_penalty` sets
+  how strongly mhires and mcm keep near-gray pixels off the five grays.
+
+- **`[color].hardware_palette` now works on a C64 whose VIC-II is a Kawari
+  with a configurable RGB palette.** Video and slideshow scenes push their own
+  16 colors to it, and its own palette comes back at exit. Nothing is ever
+  saved to the Kawari's EEPROM. A Kawari keeps its palette through a reset, so
+  a run that ends early leaves its colors on the machine; the next run notices
+  and puts the Kawari's own palette back first. A hires mode an earlier
+  program left on is turned off at startup. Behind a TeensyROM+, on Kawari
+  firmware 1.16 or newer, each shot of a video gets its own colors, as on an
+  Ultimate 64, and they change with the shot's first frame, in the same
+  commit as the picture, in a double-buffered bitmap display mode; behind an
+  Ultimate II+, in other display modes, or on older firmware, a video keeps
+  one palette.
+
+- **`c64cast --list-dac-calibrations` lists the DAC calibrations stored on
+  this computer.** Each row gives the name to pass to
+  `--dac-calibration-profile` (a profile name, or a device-keyed file such as
+  `tr-…` or `ultimate-…`), the backend that measured it, when, and each SID
+  socket it covers with the chip detected there. It needs no config file and
+  no hardware.
+
+- **A MIDI XY pad can drive a mouse in a program a launcher scene runs.** Two
+  new `[midi_control]` actions reach the mouse a C64 Ultimate on firmware
+  1.2.1 or newer drives on control port 1: `mouse_move` takes one axis of an
+  XY pad (`axis = "x"` or `"y"`, with optional `scale` and `invert`) and moves
+  the pointer like a trackpad, by how far the finger moved, without flinging
+  it when the finger lifts and lands elsewhere; `mouse_button` holds `left`,
+  `right` or `middle` while a pad is down. A `joystick` mapping on port 1 next
+  to a mouse action is refused at load, since both would drive port 1.
+
+- **A video's hardware palette now follows its shots.** With
+  `[color].hardware_palette = "source"`, each shot gets its own 16 colors,
+  fitted to up to its first two seconds and changed on its first frame, and a
+  dissolve that drifts away from them gets a new set. Faces and warm scenes no
+  longer bend toward one palette for the whole video. Set
+  `[color].hardware_palette_shots = false` for one palette per video.
+
+- **Video scenes take `aspect_mode`, and a new `hybrid` mode joins it.** A
+  video can now be letterboxed (`fit`) or stretched (`stretch`) instead of
+  always cropped to fill, the same as a slideshow. `hybrid`, for both, crops a
+  source halfway to the screen's shape and letterboxes the rest: a 16:9 film on
+  a 4:3 screen shows as the broadcast 14:9, losing about 6% off each side
+  instead of a quarter of its width. The bars are
+  added after the color statistics are read, so `auto_fit`, the per-shot fit
+  and the forced and hardware palettes see only the picture.
+
+### Changed
+
+- **Reference tables are in alphabetical order.** The generators, effects,
+  scene keys, overlay parameters, live-tune targets, example configurations
+  and command-line flags (within each group) in the Programmer's Reference
+  Guide and the Performance Card are listed alphabetically, as are the
+  configuration sections, commands, overlays and console routes in the
+  User's Guide and the reference chapters.
+
+- **The docs and `--describe` now say which features a C64 Ultimate on firmware
+  1.2.1 supports.** A C64 Ultimate running 1.2.1 answered c64cast's check for
+  each one: the live palette read (`host_palette = "auto"`),
+  `hardware_palette = "source"`, `Vol Master`, the open-menu check, the
+  `[midi_control]` `joystick` action and the idle close of the DMA connection. Each of these used to be
+  documented as needing an Ultimate 64 on 3.15 or 3.15a. Bus Operation Mode's
+  `Compatibility` value is also listed for the C64 Ultimate on 1.2.1. Nothing
+  changes at runtime, because c64cast already detected these features by
+  asking the machine.
+
+- **mcm and mhires video keeps some headroom below white, and bright gold
+  lands on yellow.** Left unset, `[color].auto_fit_white_level` is now 220 on
+  mcm and mhires, so a lit wall or sky no longer clips to white or cyan;
+  petscii keeps 255, since its glyphs thin out under headroom. A new built-in
+  hue band lifts bright, saturated gold and amber, such as a light-cycle trail,
+  onto yellow or orange instead of brown on all three modes;
+  `hue_corrections_replace_defaults = true` drops it. To get the earlier look
+  back, set `auto_fit_white_level = 255` and
+  `hue_corrections_replace_defaults = true` under `[color]`, or under one
+  scene's `[scenes.color]`.
+
+- **Video and slideshows on a palette fitted to the source keep their own
+  colors.** With `hardware_palette = "source"` or `"auto"`, the boosts meant
+  for the machine's stock palette are left out: the saturation lift, the
+  default `channel_boost` and the built-in gold band. Faces stay skin-toned
+  instead of orange, and grays stay gray. A `channel_boost` or
+  `hue_corrections` set in `[color]` still applies.
+
+- **mhires video shimmers less on flat areas.** Grain on a wall or a sky that
+  sits between two palette colors no longer churns into pools of shifting
+  color: a pixel on a flat area now keeps its color up to four times as firmly
+  as one on an edge, so edges still follow motion. A slow fade across a flat
+  area can trail the source for a second or two. The new
+  `[color].flat_stickiness` setting, on by default, turns it off.
+
+- **Quick playback shows the best colors the machine can.** `c64cast clip.mp4`
+  now fits the machine's own 16 colors to each video and picture, on an
+  Ultimate 64 on firmware 3.15a or newer, a C64 Ultimate on 1.2.1 or newer, or
+  a VIC-II Kawari with a configurable RGB palette, and plays as before
+  everywhere else. It uses the new
+  `[color].hardware_palette = "auto"`, which does that without the warnings
+  or refusals of `"source"`. A `[color]` table in your machine settings still
+  decides.
+
+- **mhires video isn't sharpened on a palette fitted to the source.** With
+  `hardware_palette = "source"` or `"auto"`, `[color].sharpen = "auto"` now
+  turns sharpening off while the fitted palette is showing, so thin bright
+  lines such as a film's grid stay whole instead of breaking into dashes.
+  Against the machine's own palette, video is still sharpened at 0.3. A
+  number set for `sharpen` applies on both.
+
+- **TeensyROM+ bitmap video plays 12 kHz audio when its frames are REU-staged.**
+  A Hires or MultiHires video staged through the REU no longer drops its DAC
+  audio to 10 kHz: its frames never go out in the slices that held it there,
+  and it keeps the full frame rate at 12 kHz.
+
+### Fixed
+
+- **A `launcher` scene that started a `.crt` no longer leaves the cartridge
+  running.** The reset at the end of the scene, and the reset when c64cast exits,
+  restarted the cartridge instead of returning the Ultimate to BASIC, so the
+  game came back after the show ended. That reset now reboots the machine,
+  which takes the cartridge out.
+
+- **A letterbox stays black under a hardware palette fitted to the
+  source.** On a dark film the fitted palette held a near-black color, and the
+  quantizer's bias against the grays chose it over black: the bars and the
+  shadows came out dithered navy or brown. `[color].gray_penalty` is no longer
+  applied while `hardware_palette` shows colors fitted to the source.
+
+- **c64cast now notices when the C64's audio player has been overwritten.**
+  A stray write over the player at `$C020` used to leave the audio silent
+  while c64cast kept running and logged nothing. When the audio stops, the
+  check for a crashed C64 now also compares the player's bytes, so the scene
+  ends with an error and the machine is put back.
+
+- **Video, pictures and the webcam are no longer drawn squeezed.** Each source
+  was cropped to 320x200 as if a C64 pixel were square, so a 4:3 picture came
+  out narrow, most of all on NTSC. The crop now follows the shape the screen is
+  actually seen at: 1.2:1 for a real NTSC VIC-II on a 4:3 set, 4:3 for an NTSC
+  Ultimate 64 over HDMI, and 1.5:1 for PAL. The new `[hardware].pixel_aspect`
+  setting picks the output by hand (`composite`, `hdmi`, or `square` for the
+  old crop) when the default guesses wrong, such as an Ultimate 64 watched over
+  its analog output.
+
+- **A face zooming in on a black background gets its own colors as it
+  appears.** With `hardware_palette_shots`, a new palette is fitted when the
+  picture drifts away from the current one, but the black around a small
+  subject counted toward that drift and hid it: a face could stay gray until
+  it filled the screen, then turn flesh-colored all at once. Near-black pixels
+  no longer count.
+
+- **A color that comes into a shot after it starts gets its own palette
+  entry.** With `hardware_palette_shots`, a shot's palette is fitted to its
+  first two seconds, and a refit waited for the whole picture to drift. A new
+  color covering a small part of the frame never moved it far enough, so it
+  fell to the nearest color the palette had, often a gray. A refit now also
+  starts when part of the picture has no close color in the palette. A cut
+  that comes just after such a refit takes over its start, so the palette
+  isn't fitted to frames from both sides of the cut.
+
+- **A slideshow in `aspect_mode = "fit"` no longer counts its black bars as
+  part of the picture.** `auto_fit`, `force_palette` and
+  `hardware_palette = "source"` read the letterboxed frame, so the bars pulled
+  the fitted black point and saturation down and added black to the palette.
+  They now read only the picture.
+
+- **REU-staged bitmap video on a TeensyROM+ no longer kills the audio or
+  drops the C64 to READY after a few minutes.** The TeensyROM+ can lose a
+  C64 write to a REU register, and a frame copy aimed by a lost write ran
+  past its video bank over the audio player. The C64 now reads each REU
+  register back after writing it and writes it again until it holds. The
+  buffered ASID player, which programs the REU the same way, does too.
+
+- **On an Ultimate, a video shot's own colors no longer show up a frame or two
+  early.** In a double-buffered bitmap display mode the palette now changes in
+  the same commit that shows the shot's first frame, as it does on a Kawari,
+  instead of recoloring the end of the previous shot and tearing one frame.
+  The C64 now answers that change itself, which takes a little longer, so a
+  shot there needs 1.5 s rather than 1.3 s to get its own colors.
+
 ## [0.5.2] - 2026-11-17
 
 ### Highlights
@@ -6412,7 +6641,8 @@ host-side code, real hardware for the pipeline. The one platform difference wort
 knowing is that `SIGHUP` config reload is POSIX-only; `POST /reload` on the
 control plane does the same thing everywhere.
 
-[Unreleased]: https://github.com/kfox/c64cast/compare/v0.5.2...HEAD
+[Unreleased]: https://github.com/kfox/c64cast/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/kfox/c64cast/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/kfox/c64cast/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/kfox/c64cast/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/kfox/c64cast/compare/v0.4.0...v0.5.0

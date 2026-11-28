@@ -238,7 +238,7 @@ wheels = [
 
 [[package]]
 name = "c64cast"
-version = "0.5.2"
+version = "0.6.0"
 source = { editable = "." }
 dependencies = [
     { name = "numpy" },
