@@ -138,7 +138,7 @@ all = [
 dev = [
     "ruff==0.17.6",
     "pre-commit==4.7.0",
-    "coverage==7.17.3",
+    "coverage==7.17.5",
     "mypy==2.4.1",
     "types-requests==2.33.0.20261030",
     "pyright==1.1.414",
@@ -146,10 +146,10 @@ dev = [
     # scripts/lint_workflows.py and the workflow guards parse
     # .github/workflows as YAML. It arrives transitively through pre-commit,
     # which is not a dependency the suite should rest on.
-    "pyyaml==6.0.3",
+    "pyyaml==6.0.4",
     # fastapi.testclient (Starlette's TestClient) needs it, and FastAPI
     # declares it optional, so the `control` extra does not pull it.
-    "httpx==0.28.1",
+    "httpx==0.29.0",
     # Satisfies the tests' `import mido` gate without the `midi` extra, whose
     # python-rtmidi has no wheels past cp312 and builds from a C++/meson sdist
     # needing the ALSA dev headers.
