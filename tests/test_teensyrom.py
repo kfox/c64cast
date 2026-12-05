@@ -2003,6 +2003,81 @@ class _FakeSocket:
         return self._chunks.pop(0)
 
 
+class _StallingLink(LoopbackTransport):
+    """A TCP link that a network stall holds the first reply on. The device
+    answers each command as it is sent; the held reply arrives once the next
+    command goes out, on the connection the first one went out on."""
+
+    def __init__(self, *replies: bytes):
+        super().__init__()
+        self._replies = list(replies)
+        self._held: tuple[int, bytes] | None = None
+        self._stalled = True
+        self.connection = 0
+
+    def reopen(self) -> bool:
+        self.connection += 1
+        del self._inbox[:]
+        return True
+
+    def send_all(self, data: bytes) -> None:
+        super().send_all(data)
+        reply = self._replies.pop(0)
+        if self._stalled:
+            self._stalled = False
+            self._held = (self.connection, reply)
+            return
+        if self._held is not None:
+            connection, late = self._held
+            self._held = None
+            if connection == self.connection:
+                self._inbox += late
+        self._inbox += reply
+
+
+class StalledReplyTest(unittest.TestCase):
+    def setUp(self):
+        _frozen_clock(self)
+
+    def test_a_reply_a_stall_held_past_the_resync_is_not_read_by_the_next_command(self):
+        ack = bytes([TOK_ACK & 0xFF, TOK_ACK >> 8])
+        modifiers_up = b"\x00"
+        link = _StallingLink(ack, ack + modifiers_up)
+        client = TRClient(link)
+        with self.assertRaises(TRError):
+            client.write_segment(0xD020, b"\x0e")
+        self.assertEqual(client.read_segment(0x028D, 1), modifiers_up)
+
+    def test_a_link_that_cannot_reopen_keeps_its_connection(self):
+        link = LoopbackTransport()
+        self.assertFalse(link.reopen())
+        self.assertFalse(link.closed)
+
+
+class TcpReopenTest(unittest.TestCase):
+    def test_reopen_closes_the_old_socket_once_the_new_one_is_open(self):
+        transport = TcpTransport("host")
+        old = mock.Mock()
+        new = mock.Mock()
+        transport._sock = old  # type: ignore[assignment]
+        with mock.patch.object(tr_dma.socket, "create_connection", return_value=new):
+            self.assertTrue(transport.reopen())
+        self.assertIs(transport._sock, new)
+        old.close.assert_called_once_with()
+
+    def test_a_reopen_that_cannot_connect_keeps_the_old_socket(self):
+        transport = TcpTransport("host")
+        old = mock.Mock()
+        transport._sock = old  # type: ignore[assignment]
+        with (
+            mock.patch.object(tr_dma.socket, "create_connection", side_effect=OSError("down")),
+            self.assertRaises(TRError),
+        ):
+            transport.reopen()
+        self.assertIs(transport._sock, old)
+        old.close.assert_not_called()
+
+
 class TcpTransportDeadlineTest(unittest.TestCase):
     """TcpTransport.recv_exact/drain_text against a fake socket."""
 
@@ -2918,6 +2993,9 @@ class CutCommandTest(unittest.TestCase):
                 with self.assertRaises(KeyboardInterrupt):
                     client.write_segment(0xD020, b"\x0e")
                 with (
+                    mock.patch.object(
+                        transport, "reopen", return_value=transport is tcp_t
+                    ) as reopen,
                     mock.patch.object(transport, "drain_text", return_value="") as drain,
                     mock.patch.object(transport, "send_all"),
                     mock.patch.object(
@@ -2925,6 +3003,7 @@ class CutCommandTest(unittest.TestCase):
                     ),
                 ):
                     client.write_segment(0xD020, b"\x0e")
+                reopen.assert_called_once_with()
                 drain.assert_called_once_with(tr_dma._RESYNC_QUIET_S)
 
 
