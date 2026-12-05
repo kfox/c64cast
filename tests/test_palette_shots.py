@@ -580,6 +580,53 @@ class BlindControlTest(PaletteSwapTestCase):
         self.assertFalse(self.control.adopt(self.table))
         np.testing.assert_array_equal(palette.C64_PALETTE_BGR, palette.C64_WIKI_PALETTE_BGR)
 
+    def test_a_link_failure_after_a_shot_showed_puts_the_machines_table_back(self):
+        self.control.adopt(self.table)
+        calls = mock.Mock()
+        calls.go.side_effect = OSError("link down")
+        calls.set_palette_rgb.return_value = True
+        with (
+            mock.patch.object(hp.uci, "go", calls.go),
+            mock.patch.object(hp.uci, "abort", calls.abort),
+            mock.patch.object(hp.uci, "set_palette_rgb", calls.set_palette_rgb),
+            mock.patch.object(hp, "_withdraw_cue"),
+            self.assertLogs("c64cast.hw.hardware_palette", level="WARNING") as logs,
+        ):
+            self.control.go(False)
+        self.assertEqual([c[0] for c in calls.mock_calls], ["go", "abort", "set_palette_rgb"])
+        self.assertEqual(calls.set_palette_rgb.call_args.args[1], hp._to_rgb(MACHINE))
+        self.assertIn("own palette for the rest of the run", logs.output[0])
+        np.testing.assert_array_equal(palette.C64_PALETTE_BGR, palette.C64_WIKI_PALETTE_BGR)
+
+    def test_a_link_still_down_after_giving_up_puts_the_machines_table_back_once(self):
+        self.control.adopt(self.table)
+        link_down = OSError("link down")
+        with (
+            mock.patch.object(hp.uci, "go", side_effect=link_down),
+            mock.patch.object(hp.uci, "ack", side_effect=link_down),
+            mock.patch.object(hp.uci, "abort", side_effect=link_down),
+            mock.patch.object(hp.uci, "set_palette_rgb", return_value=True) as push,
+            mock.patch.object(hp, "_withdraw_cue"),
+            self.assertLogs("c64cast.hw.hardware_palette", level="WARNING") as logs,
+        ):
+            self.control.go(False)
+            self.control.ack(False)
+            self.control.abort(False)
+        self.assertEqual(push.call_count, 1)
+        self.assertEqual(len(logs.output), 1)
+
+    def test_a_put_back_that_fails_too_says_the_colors_may_be_wrong(self):
+        self.control.adopt(self.table)
+        with (
+            mock.patch.object(hp.uci, "go", side_effect=OSError("link down")),
+            mock.patch.object(hp.uci, "abort"),
+            mock.patch.object(hp.uci, "set_palette_rgb", return_value=False),
+            mock.patch.object(hp, "_withdraw_cue"),
+            self.assertLogs("c64cast.hw.hardware_palette", level="WARNING") as logs,
+        ):
+            self.control.go(False)
+        self.assertIn("could not be put back", logs.output[0])
+
     def test_restore_puts_the_machines_table_back_after_an_adopted_one(self):
         self.control.adopt(self.table)
         with mock.patch.object(hp.uci, "set_palette_rgb", return_value=True) as push:
