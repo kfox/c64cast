@@ -299,6 +299,13 @@ class TRTransport(ABC):
     @abstractmethod
     def close(self) -> None: ...
 
+    def reopen(self) -> bool:
+        """Open a new connection to the same device in place of this one,
+        then drop the old one, so nothing still on its way down the old one
+        can be read. False, the default, where a new connection would read
+        the same stream."""
+        return False
+
     def _hit_drain_cap(self) -> None:
         self.drain_capped = True
         log.warning(
@@ -533,6 +540,14 @@ class TcpTransport(TRTransport):
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         self._sock = sock
 
+    def reopen(self) -> bool:
+        old = self._sock
+        self.connect()
+        if old is not None:
+            with contextlib.suppress(OSError):
+                old.close()
+        return True
+
     def send_all(self, data: bytes) -> None:
         assert self._sock is not None
         self._sock.sendall(data)
@@ -667,10 +682,7 @@ class TRClient:
         timed out or came back malformed. So anything leaving a command marks
         the link out of step except a ``TRNak``, which the firmware sends once
         it is done with the command, and the next command calls ``_resync``
-        before it sends. Closing and reopening the link was not used instead:
-        nothing shows the firmware's parser starts over when the host drops a
-        TCP connection or a USB serial port, while its own timeout is measured
-        (``scripts/diags/tr_link_resync_probe.py``)."""
+        before it sends."""
         with self._lock:
             heard = True
             self._send_failed = False
@@ -712,10 +724,21 @@ class TRClient:
         until ``_SPANS_HEADER_WAIT_S`` after the token when its header did not
         all go out.
 
+        A transport that can (TCP) first moves to a new connection, because
+        silence on a TCP link does not show a reply is not still on its way: a
+        network that stalls holds the replies while the resync hears nothing,
+        then delivers them to whatever command comes next. The firmware takes
+        a new client only once it has stopped the old one, so the wait still
+        runs on the new connection, for the time the firmware may spend on the
+        old one before it reads the next command.
+
         Raises TRError, leaving the link out of step, when a drain begun once
         that wait was over still ends at drain_text's hard cap: the device is
         still sending, so the caller's command would be read as part of
-        whatever it is in the middle of."""
+        whatever it is in the middle of, or when the new connection cannot be
+        opened."""
+        if self.transport.reopen():
+            log.debug("teensyrom: opened a new connection to put the link back in step")
         dead = self._judged_dead and not self._discard_owed
         quiet = _RESYNC_DEAD_QUIET_S if dead else _RESYNC_QUIET_S
         stale = ""

@@ -54,6 +54,8 @@ class _KeyPollState:
     last_shift_seen: bool = False
     last_space_toggle: float = 0.0  # monotonic time of the last SPACE menu toggle
     baselines_stale: bool = False
+    # The last modifier read, with the delivery epoch from before it.
+    previous: tuple[int, int] | None = None
 
     def set_baselines(self, cbm: bool, ctrl: bool, shift: bool) -> None:
         self.last_cbm_seen = cbm
@@ -232,17 +234,29 @@ class CommodoreKeyPoller:
         $028D, drain the kernal key buffer when the menu wants it, then
         dispatch to the menu-open / paused / running handler. A failed read
         keeps prior state (try again next tick); the first read after the
-        program lets go only takes the baselines, so no edge fires on it."""
+        program lets go only takes the baselines, so no edge fires on it.
+
+        A key counts as down only when two reads in a row say so, and only
+        when no write was lost between the first read and the second
+        (`delivery_epoch`): a link that has fallen out of step answers a read
+        with another command's reply, whose byte reads as a modifier held
+        down, and the write after it fails on the rest of that reply."""
         assert self._pause_event is not None
         if self._program_owns_keyboard_now():
             st.baselines_stale = True
+            st.previous = None
             return
+        epoch = self.api.delivery_epoch
         mod = self._read_modifiers()
         if mod is None:
+            st.previous = None
             return
-        cbm = bool(mod & BIT_COMMODORE)
-        ctrl = bool(mod & BIT_CONTROL)
-        shift = bool(mod & BIT_SHIFT)
+        held = self._held_through_two_reads(st, mod, epoch)
+        if held is None:
+            return
+        cbm = bool(held & BIT_COMMODORE)
+        ctrl = bool(held & BIT_CONTROL)
+        shift = bool(held & BIT_SHIFT)
         if st.baselines_stale:
             st.set_baselines(cbm, ctrl, shift)
             st.baselines_stale = False
@@ -264,6 +278,16 @@ class CommodoreKeyPoller:
             self._tick_paused(st, cbm, ctrl, shift)
         else:
             self._tick_running(st, cbm, ctrl, shift)
+
+    def _held_through_two_reads(self, st: _KeyPollState, mod: int, epoch: int) -> int | None:
+        """The modifier bits down in both `mod` and the read before it, or
+        None when the two are no pair to trust: there was no read before it,
+        or a write was lost since that read began."""
+        previous = st.previous
+        st.previous = (mod, epoch)
+        if previous is None or previous[1] != self.api.delivery_epoch:
+            return None
+        return mod & previous[0]
 
     def _program_owns_keyboard_now(self) -> bool:
         assert self._pause_event is not None
