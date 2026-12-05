@@ -196,6 +196,19 @@ class OutOfStepReadTest(unittest.TestCase):
         pause, _, _ = self._drive(api, 6)
         self.assertFalse(pause.is_set())
 
+    def test_a_write_lost_during_the_second_read_is_no_press(self):
+        api = FakeApi()
+        api.set_script([b"\x00", b"\x02", b"\x02", b"\x00"])
+        api.writes_lost_after_read = {2}
+        pause, _, _ = self._drive(api, 6)
+        self.assertFalse(pause.is_set())
+
+    def test_two_reads_with_a_failed_read_between_them_are_no_press(self):
+        api = FakeApi()
+        api.set_script([b"\x00", b"\x02", None, b"\x02", b"\x00"])
+        pause, _, _ = self._drive(api, 7)
+        self.assertFalse(pause.is_set())
+
     def test_a_key_still_down_after_a_lost_write_is_a_press(self):
         api = FakeApi()
         api.set_script([b"\x00", b"\x02", b"\x02", b"\x02"])
