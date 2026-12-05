@@ -1,4 +1,5 @@
-"""A VIC-II Kawari over the cartridge bus: what it is, and its palette.
+"""A VIC-II Kawari over the cartridge bus: what it is, its palette, and its
+hires modes.
 
 The Kawari is an FPGA replacement for the VIC-II. Its extra registers sit at
 $D02F-$D03F behind an unlock sequence, and its configuration — chip model,
@@ -16,6 +17,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
@@ -25,6 +27,9 @@ log = logging.getLogger(__name__)
 
 DMA_COUNT = 0xD035  # lo then hi, while both ports are set to DMA
 HIRES_MODE = 0xD037
+# Bits 1-0 pick the 16K block of video memory a 160x200 or 640x200 picture
+# is fetched from.
+HIRES_BLOCK = 0xD038
 VIDEO_MEM_1_ADDR = 0xD039  # port A address, lo then hi
 VIDEO_MEM_1_VAL = 0xD03B
 VIDEO_MEM_2_ADDR = 0xD03C  # port B address, lo then hi
@@ -52,6 +57,12 @@ OVERLAY_VARIANT = 0x90
 VARIANT_BYTES = 16
 CAP_COMPOSITE = 0x04
 CAP_CONFIG_RGB = 0x08
+CAP_HIRES = 0x80
+HIRES_ENABLE = 0x10
+# Mode 100 in bits 7-5. Bit 3 would bring back the legacy modes' badlines,
+# which only take bus cycles from the DRAM copies.
+HIRES_160X200 = 0x80 | HIRES_ENABLE
+HIRES_BLOCK_BYTES = 0x4000
 CHIP_MODELS = ("6567R8", "6569R3", "6567R56A", "6569R1")
 PALETTE_COLORS = 16
 PALETTE_CHANNELS = PALETTE_COLORS * 3
@@ -68,6 +79,12 @@ AMPLITUDE_MAX = 15
 COMPOSITE_COPY_BYTES = OVERLAY_COMPOSITE_END - OVERLAY_PALETTE_RGB
 
 DMA_COPY_VMEM = 1
+DMA_FILL_VMEM = 4
+# The source's top two address bits come from the VIC bank $DD00 selects.
+DMA_COPY_DRAM = 8
+# 8000 bytes take about 0.7 of a frame with badlines off; a copy still running
+# after this many seconds never started.
+DMA_WAIT_S = 0.25
 # The first firmware whose VMEM copy can write into the overlay.
 OVERLAY_COPY_FIRMWARE = (1, 16)
 # Where a shot's table waits in video memory for its copy into the overlay:
@@ -132,6 +149,10 @@ class KawariInfo:
     @property
     def configurable_rgb(self) -> bool:
         return bool(self.cap_lo & CAP_CONFIG_RGB)
+
+    @property
+    def has_hires(self) -> bool:
+        return bool(self.cap_lo & CAP_HIRES)
 
 
 class Kawari:
@@ -231,6 +252,55 @@ class Kawari:
         with self._lock:
             _deactivate(self._bus)
 
+    def enter_hires(self, mode: int, block: int) -> bool:
+        """Show `mode` from video memory block `block`. Left active, so a C64
+        raster IRQ can write the block register at each flip. False when the
+        Kawari would not activate."""
+        bus = self._bus
+        with self._lock:
+            if not _activate(bus):
+                return False
+            bus.write_memory(f"{HIRES_BLOCK:04X}", f"{block:02X}")
+            bus.write_memory(f"{HIRES_MODE:04X}", f"{mode:02X}")
+            bus.flush()
+        return True
+
+    def leave_hires(self) -> None:
+        bus = self._bus
+        with self._lock:
+            if _activate(bus):
+                bus.write_memory(f"{HIRES_MODE:04X}", "0000")
+            _deactivate(bus)
+
+    def fill_vram(self, dest: int, count: int, value: int) -> bool:
+        """Set `count` bytes of video memory from `dest` to `value`. False
+        when the Kawari would not activate or the fill did not finish."""
+        bus = self._bus
+        with self._lock:
+            if not _activate(bus):
+                return False
+            _write_flags(bus, FLAGS_BOTH_PORTS_DMA)
+            _write_word(bus, VIDEO_MEM_1_ADDR, dest)
+            _write_word(bus, DMA_COUNT, count)
+            bus.write_memory(f"{VIDEO_MEM_2_ADDR:04X}", f"{value & 0xFF:02X}")
+            bus.write_memory(f"{VIDEO_MEM_1_VAL:04X}", f"{DMA_FILL_VMEM:02X}")
+            return _wait_for_dma(bus)
+
+    def copy_from_dram(self, src: int, dest: int, count: int) -> bool:
+        """Copy `count` bytes of C64 RAM at `src`, in the VIC bank $DD00
+        selects, to video memory at `dest`. False when the Kawari would not
+        activate or the copy did not finish."""
+        bus = self._bus
+        with self._lock:
+            if not _activate(bus):
+                return False
+            _write_flags(bus, FLAGS_BOTH_PORTS_DMA)
+            _write_word(bus, VIDEO_MEM_1_ADDR, dest)
+            _write_word(bus, VIDEO_MEM_2_ADDR, src)
+            _write_word(bus, DMA_COUNT, count)
+            bus.write_memory(f"{VIDEO_MEM_1_VAL:04X}", f"{DMA_COPY_DRAM:02X}")
+            return _wait_for_dma(bus)
+
 
 def _palette_writes(
     channels: Sequence[int], composite: Sequence[int] | None
@@ -271,6 +341,20 @@ def _write_flags(bus: MemoryBus, flags: int) -> None:
 def _deactivate(bus: MemoryBus) -> None:
     _write_flags(bus, FLAGS_DEACTIVATE)
     bus.flush()
+
+
+def _wait_for_dma(bus: MemoryBus) -> bool:
+    """Whether the copy or fill just started has finished: its count
+    registers read zero once it has."""
+    bus.flush()
+    deadline = time.monotonic() + DMA_WAIT_S
+    while True:
+        left = bus.read_memory(DMA_COUNT, 2)
+        if left == b"\0\0":
+            return True
+        if time.monotonic() >= deadline:
+            log.debug("Kawari: a DMA still had %r to go", left)
+            return False
 
 
 def _overlay_byte(bus: MemoryBus, offset: int) -> int | None:

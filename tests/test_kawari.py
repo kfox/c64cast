@@ -62,6 +62,7 @@ class FakeKawari:
         version: tuple[int, int] = (1, 17),
         lose_trigger: bool = False,
         composite_registers: bool = True,
+        stall_dma: bool = False,
     ):
         self.stock = stock
         self.overlay_reads_answered = overlay_reads_answered
@@ -95,6 +96,8 @@ class FakeKawari:
         self.dma_count = 0
         self.copies = 0
         self.lose_trigger = lose_trigger
+        self.stall_dma = stall_dma
+        self.hires_block = 0
         self.ram = bytearray(0x10000)
 
     def write_memory(self, address: str, data_hex: str) -> None:
@@ -142,8 +145,20 @@ class FakeKawari:
         elif addr == kawari.VIDEO_MEM_1_VAL and (
             self.flags & kawari.FLAGS_BOTH_PORTS_DMA == kawari.FLAGS_BOTH_PORTS_DMA
         ):
+            if self.stall_dma:
+                return
             if value == kawari.DMA_COPY_VMEM and not self.lose_trigger:
                 self._copy()
+            elif value == kawari.DMA_FILL_VMEM:
+                for i in range(self.dma_count):
+                    self.vram[(self.port_addr + i) & 0xFFFF] = self.port_b_addr & 0xFF
+                self.dma_count = 0
+            elif value == kawari.DMA_COPY_DRAM:
+                bank = (3 - (self.ram[0xDD00] & 3)) * 0x4000
+                for i in range(self.dma_count):
+                    src = bank | ((self.port_b_addr + i) & 0x3FFF)
+                    self.vram[(self.port_addr + i) & 0xFFFF] = self.ram[src]
+                self.dma_count = 0
         elif addr == kawari.VIDEO_MEM_1_VAL and self.flags & kawari.FLAGS_OVERLAY:
             if self.port_addr == self.drop_offset:
                 self.drop_offset = None
@@ -155,6 +170,8 @@ class FakeKawari:
                 self.port_addr = (self.port_addr + 1) & 0xFFFF
         elif addr == kawari.HIRES_MODE:
             self.hires_mode = value
+        elif addr == kawari.HIRES_BLOCK:
+            self.hires_block = value
 
     def _copy(self) -> None:
         self.copies += 1
@@ -179,6 +196,8 @@ class FakeKawari:
             return bytes([self.flags])
         if address == kawari.HIRES_MODE:
             return bytes([self.hires_mode])
+        if address == kawari.DMA_COUNT:
+            return self.dma_count.to_bytes(2, "little")[:length]
         if address == kawari.VIDEO_MEM_1_VAL and self.flags & kawari.FLAGS_OVERLAY:
             if self.overlay_reads_answered is not None:
                 if self.overlay_reads_answered == 0:
@@ -394,6 +413,59 @@ class WriteCompositeTest(unittest.TestCase):
         self.bus.drop_offset = kawari.OVERLAY_PHASE + 3
         back = self.chip.write_palette(self.table, self.composite)
         self.assertNotEqual(back, (*self.table, *self.composite))
+
+
+def _a_kawari(fake: FakeKawari) -> kawari.Kawari:
+    found = kawari.probe(fake)
+    assert found is not None
+    return found
+
+
+class HiresTest(unittest.TestCase):
+    def test_the_hires_capability_is_bit_7(self):
+        self.assertTrue(_a_kawari(FakeKawari()).info.has_hires)
+        self.assertFalse(_a_kawari(FakeKawari(cap_lo=0b01001110)).info.has_hires)
+
+    def test_entering_shows_the_block_and_stays_active(self):
+        fake = FakeKawari()
+        self.assertTrue(_a_kawari(fake).enter_hires(kawari.HIRES_160X200, 2))
+        self.assertEqual((fake.hires_mode, fake.hires_block), (kawari.HIRES_160X200, 2))
+        self.assertTrue(fake.active)
+
+    def test_leaving_turns_hires_off_and_locks(self):
+        fake = FakeKawari()
+        found = _a_kawari(fake)
+        found.enter_hires(kawari.HIRES_160X200, 1)
+        found.leave_hires()
+        self.assertEqual((fake.hires_mode, fake.hires_block, fake.active), (0, 0, False))
+
+    def test_a_kawari_that_will_not_activate_does_nothing(self):
+        fake = FakeKawari()
+        found = _a_kawari(fake)
+        fake.stock = True
+        self.assertFalse(found.enter_hires(kawari.HIRES_160X200, 1))
+        self.assertFalse(found.fill_vram(0, 16, 0))
+        self.assertFalse(found.copy_from_dram(0x6000, 0, 16))
+
+    def test_a_fill_sets_only_its_range(self):
+        fake = FakeKawari()
+        self.assertTrue(_a_kawari(fake).fill_vram(0x4000, 0x10, 0xAB))
+        self.assertEqual(fake.vram[0x3FFF:0x4011], b"\0" + b"\xab" * 0x10 + b"\0")
+
+    def test_a_copy_reads_the_bank_dd00_selects(self):
+        fake = FakeKawari()
+        fake.ram[0xDD00] = 0x96  # bank 1
+        fake.ram[0x6000:0x6004] = b"\x12\x34\x56\x78"
+        fake.ram[0x2000:0x2004] = b"\xee" * 4
+        self.assertTrue(_a_kawari(fake).copy_from_dram(0x6000, 0x8000, 4))
+        self.assertEqual(fake.vram[0x8000:0x8004], b"\x12\x34\x56\x78")
+
+    def test_a_dma_that_never_finishes_gives_up(self):
+        fake = FakeKawari(stall_dma=True)
+        found = _a_kawari(fake)
+        with mock.patch.object(kawari, "DMA_WAIT_S", 0.01):
+            self.assertFalse(found.copy_from_dram(0x6000, 0, 4))
+            self.assertFalse(found.fill_vram(0, 4, 0))
 
 
 class _KawariApi(FakeKawari):
