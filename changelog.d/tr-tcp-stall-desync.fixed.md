@@ -6,3 +6,6 @@
   grayscale and back), pause the show or skip a scene. c64cast now opens a new
   connection when a command's reply does not come, so a late reply can no longer
   be read as another command's.
+  The keyboard poller also counts SHIFT, C= or CTRL as pressed only when two
+  polls in a row see it while the link is healthy, so a press now has to last
+  0.1 to 0.2 s.

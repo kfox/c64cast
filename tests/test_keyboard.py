@@ -34,6 +34,8 @@ class FakeApi:
         self.script = [b"\x00"]
         self._lock = threading.Lock()
         self._idx = 0
+        self.delivery_epoch = 0
+        self.writes_lost_after_read: set[int] = set()
 
     def set_script(self, seq):
         with self._lock:
@@ -45,6 +47,8 @@ class FakeApi:
         assert length == 1
         with self._lock:
             b = self.script[min(self._idx, len(self.script) - 1)]
+            if self._idx in self.writes_lost_after_read:
+                self.delivery_epoch += 1
             self._idx += 1
         return b
 
@@ -163,6 +167,42 @@ class CommodoreKeyPollerTest(unittest.TestCase):
         poller = CommodoreKeyPoller(cast(Ultimate64API, api), poll_interval_s=0.01)
         _drive_ticks(poller, 5, pause, resume)
         self.assertFalse(pause.is_set(), "read failures must not phantom-press")
+
+
+class OutOfStepReadTest(unittest.TestCase):
+    """A link that has fallen out of step answers a read with another
+    command's reply, whose byte reads as a modifier held down for one read."""
+
+    def _drive(self, api, ticks):
+        pause = threading.Event()
+        skip = threading.Event()
+        cycle = threading.Event()
+        poller = CommodoreKeyPoller(cast(Ultimate64API, api))
+        _drive_ticks(poller, ticks, pause, threading.Event(), skip=skip, cycle=cycle)
+        return pause, skip, cycle
+
+    def test_a_modifier_seen_on_one_read_only_is_no_press(self):
+        for name, byte in (("C=", b"\x02"), ("CTRL", b"\x04"), ("SHIFT", b"\x01")):
+            with self.subTest(name):
+                api = FakeApi()
+                api.set_script([b"\x00", byte, b"\x00"])
+                pause, skip, cycle = self._drive(api, 5)
+                self.assertFalse(pause.is_set() or skip.is_set() or cycle.is_set())
+
+    def test_two_reads_with_a_lost_write_between_them_are_no_press(self):
+        api = FakeApi()
+        api.set_script([b"\x00", b"\x02", b"\x02", b"\x00"])
+        api.writes_lost_after_read = {1}
+        pause, _, _ = self._drive(api, 6)
+        self.assertFalse(pause.is_set())
+
+    def test_a_key_still_down_after_a_lost_write_is_a_press(self):
+        api = FakeApi()
+        api.set_script([b"\x00", b"\x02", b"\x02", b"\x02"])
+        api.writes_lost_after_read = {1}
+        with self.assertLogs("c64cast.control.keyboard", level="INFO"):
+            pause, _, _ = self._drive(api, 6)
+        self.assertTrue(pause.is_set())
 
 
 class CtrlSkipTest(unittest.TestCase):
@@ -312,6 +352,7 @@ class MenuKeyApi:
         self._mod_idx = 0
         self._buf: list[int] = []
         self.cleared = 0  # number of buffer-consume writes (for assertions)
+        self.delivery_epoch = 0
 
     def inject(self, codes):
         """Push decoded PETSCII codes into the buffer (as CMD_KEYB would)."""
@@ -541,7 +582,8 @@ class LaunchedProgramOwnsTheKeyboardTest(unittest.TestCase):
         owned.clear()
         _drive_ticks(poller, 2, pause, resume, program_owns_keyboard=owned, state=state)
         self.assertFalse(pause.is_set(), "a C= bit already set when the gate lifted paused")
-        _drive_ticks(poller, 2, pause, resume, program_owns_keyboard=owned, state=state)
+        with self.assertLogs("c64cast.control.keyboard", level="INFO"):
+            _drive_ticks(poller, 3, pause, resume, program_owns_keyboard=owned, state=state)
         self.assertTrue(pause.is_set(), "a C= press after the gate lifted was ignored")
 
     def test_hold_to_resume_still_works_when_paused_under_a_launcher(self):
