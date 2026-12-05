@@ -440,9 +440,6 @@ class HardwarePalette:
             if not self._machine_shows(table):
                 self._on_machine = None
                 if not self._push(table):
-                    # The machine may still show an earlier scene's table, since
-                    # a scene's teardown leaves it there.
-                    self._put_machine_back()
                     self._give_up(f"{scene}: the palette push failed")
                     return False
                 self._on_machine = table.copy()
@@ -546,6 +543,12 @@ class HardwarePalette:
         except Exception:
             log.debug("hardware_palette: %s failed", what, exc_info=True)
             self._on_machine = None
+            # A load the link cut short leaves part of a command queued on an
+            # Ultimate, which the put-back's command would be appended to.
+            try:
+                self._writer.abort(True)
+            except Exception:
+                log.debug("hardware_palette: dropping the shot's palette failed", exc_info=True)
             self._give_up(f"{what} failed")
             return False
         return done is not False
@@ -575,11 +578,19 @@ class HardwarePalette:
     def _give_up(self, what: str) -> None:
         self._enabled = False
         self._reset_host()
-        log.warning(
-            "hardware_palette: %s; showing %s's own palette for the rest of the run",
-            what,
-            self._writer.device,
-        )
+        if self._put_machine_back():
+            log.warning(
+                "hardware_palette: %s; showing %s's own palette for the rest of the run",
+                what,
+                self._writer.device,
+            )
+        else:
+            log.warning(
+                "hardware_palette: %s, and %s's own palette could not be put back; "
+                "its colors may be wrong until the run ends",
+                what,
+                self._writer.device,
+            )
 
     @staticmethod
     def _set_host(table_bgr: np.ndarray, name: str, *, fitted: bool = False) -> None:
