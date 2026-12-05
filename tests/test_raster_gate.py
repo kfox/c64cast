@@ -38,6 +38,7 @@ from c64cast.video.modes_irq import (
     HOSTDMA_SWAP_IRQ_HANDLER,
     HOSTDMA_SWAP_REPORTING_IRQ_HANDLER,
     HOSTDMA_TRACKER_OFF_READY,
+    KAWARI_HIRES_FLIP_IRQ_HANDLER,
     PAGE_FLIP_COMMIT_LAST_SAFE_LINE,
     PALETTE_CUE_ADDR,
     ULTIMATE_PALETTE_CUE,
@@ -68,6 +69,9 @@ class _HandlerHarness:
     CODE: bytes
     READY_OFF: int
     TRACKER: list[int]
+    # The register a commit flips, and the value a staged frame flips it to.
+    FLIP_REG = 0xDD00
+    FLIP_TO = DD00_BANK_2
     # From the unittest.TestCase each concrete harness also inherits.
     assertEqual: Callable[..., None]
     assertNotEqual: Callable[..., None]
@@ -104,15 +108,15 @@ class _HandlerHarness:
         mem[FRAME_TRACKER_ADDR + self.READY_OFF] = 1
 
     def _committed(self, mem):
-        return mem[0xDD00] == DD00_BANK_2
+        return mem[self.FLIP_REG] == self.FLIP_TO
 
     def _still_staged(self, mem):
         return mem[FRAME_TRACKER_ADDR + self.READY_OFF] == 1
 
     def _watch_kawari(self, mem) -> list[tuple[int, int]]:
-        """Every $DD00 write and Kawari port A write, in order."""
+        """Every flip write and Kawari port A write, in order."""
         writes: list[tuple[int, int]] = []
-        watched = [0xDD00, *range(kawari.VIDEO_MEM_1_ADDR, kawari.VIDEO_MEM_1_VAL + 1)]
+        watched = [self.FLIP_REG, *range(kawari.VIDEO_MEM_1_ADDR, kawari.VIDEO_MEM_1_VAL + 1)]
         mem.subscribe_to_write(watched, lambda a, v: writes.append((a, v)))
         return writes
 
@@ -125,7 +129,7 @@ class _HandlerHarness:
         self.assertEqual(
             writes,
             [
-                (0xDD00, DD00_BANK_2),
+                (self.FLIP_REG, self.FLIP_TO),
                 (kawari.VIDEO_MEM_1_ADDR, kawari.OVERLAY_PALETTE_RGB),
                 (kawari.VIDEO_MEM_1_ADDR + 1, 0x00),
                 (kawari.VIDEO_MEM_1_VAL, kawari.DMA_COPY_VMEM),
@@ -147,12 +151,12 @@ class _HandlerHarness:
         self._stage(mem)
         writes = self._watch_kawari(mem)
         self._run_field(mem, RASTER_VBLANK_LINE)
-        self.assertEqual(writes, [(0xDD00, DD00_BANK_2)])
+        self.assertEqual(writes, [(self.FLIP_REG, self.FLIP_TO)])
 
     def _watch_ultimate(self, mem) -> list[tuple[int, int]]:
-        """Every $DD00 write and UCI control write, in order."""
+        """Every flip write and UCI control write, in order."""
         writes: list[tuple[int, int]] = []
-        mem.subscribe_to_write([0xDD00, UCI_CONTROL], lambda a, v: writes.append((a, v)))
+        mem.subscribe_to_write([self.FLIP_REG, UCI_CONTROL], lambda a, v: writes.append((a, v)))
         return writes
 
     def test_an_ultimate_cued_frame_pushes_the_loaded_command_after_its_flip(self):
@@ -162,8 +166,8 @@ class _HandlerHarness:
         writes = self._watch_ultimate(mem)
         kawari_writes = self._watch_kawari(mem)
         self._run_field(mem, RASTER_VBLANK_LINE)
-        self.assertEqual(writes, [(0xDD00, DD00_BANK_2), (UCI_CONTROL, CONTROL_PUSH_CMD)])
-        self.assertEqual(kawari_writes, [(0xDD00, DD00_BANK_2)])
+        self.assertEqual(writes, [(self.FLIP_REG, self.FLIP_TO), (UCI_CONTROL, CONTROL_PUSH_CMD)])
+        self.assertEqual(kawari_writes, [(self.FLIP_REG, self.FLIP_TO)])
         self.assertEqual(mem[PALETTE_CUE_ADDR], 0)
         self.assertNotEqual(mem[ANSWER_PENDING], 0, "the push left no answer to accept")
 
@@ -211,6 +215,20 @@ class HostdmaGateTest(_HandlerHarness, unittest.TestCase):
         self._run_field(mem, RASTER_VBLANK_LINE)
         self.assertTrue(self._committed(mem))
         self.assertFalse(self._still_staged(mem))
+
+
+class KawariHiresGateTest(HostdmaGateTest):
+    CODE = KAWARI_HIRES_FLIP_IRQ_HANDLER
+    FLIP_REG = kawari.HIRES_BLOCK
+    FLIP_TO = 2
+    TRACKER = [BG0, FLIP_TO, 0x00]
+
+    def test_the_vic_bank_is_left_alone(self):
+        mem = self._memory()
+        self._stage(mem)
+        self._run_field(mem, RASTER_VBLANK_LINE)
+        self.assertTrue(self._committed(mem))
+        self.assertEqual(mem[0xDD00], DD00_BANK_0)
 
 
 class FlickerGateTest(_HandlerHarness, unittest.TestCase):

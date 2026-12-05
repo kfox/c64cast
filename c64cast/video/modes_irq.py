@@ -44,7 +44,7 @@ from c64cast.hw.c64 import (
     halt_quantum_bytes,
 )
 from c64cast.hw.irq_unhook import confirm, unhook_raster_irq
-from c64cast.hw.kawari import COPY_STAGED_PALETTE_ASM
+from c64cast.hw.kawari import COPY_STAGED_PALETTE_ASM, HIRES_BLOCK
 from c64cast.hw.uci import (
     CONTROL_NEXT_DATA,
     HANDSHAKE_MASK,
@@ -1039,6 +1039,7 @@ assert len(_FLICKER_SWAP_FLIP) == 63, (
 COMMIT_REPORT_ADDR = 0xD7FF
 _STA_COMMIT_REPORT = bytes([0x8D, COMMIT_REPORT_ADDR & 0xFF, COMMIT_REPORT_ADDR >> 8])
 _STA_DD00 = bytes([0x8D, CIA2.PORT_A & 0xFF, CIA2.PORT_A >> 8])
+_STA_HIRES_BLOCK = bytes([0x8D, HIRES_BLOCK & 0xFF, HIRES_BLOCK >> 8])
 
 
 # The page flips' palette cue. The cue is cleared after the change starts,
@@ -1048,20 +1049,25 @@ _PAGE_FLIP_CUE = assemble(_cue_source(PALETTE_CUE_ADDR), 0)
 
 
 def _after_flip(
-    handler: bytes, inserted: bytes, *, flip_at: int, exit_branches: tuple[int, ...]
+    handler: bytes,
+    inserted: bytes,
+    *,
+    flip_at: int,
+    exit_branches: tuple[int, ...],
+    flip_store: bytes = _STA_DD00,
 ) -> bytes:
-    """`handler` with `inserted` right after its STA $DD00 at `flip_at`, and
-    each exit branch whose operand sits at an `exit_branches` offset
-    retargeted past it onto the kernal chain, which becomes _ACCEPT_ANSWER.
-    A still holds the committed bank value where `inserted` begins."""
+    """`handler` with `inserted` right after its flip store `flip_store` at
+    `flip_at`, and each exit branch whose operand sits at an `exit_branches`
+    offset retargeted past it onto the kernal chain, which becomes
+    _ACCEPT_ANSWER. A still holds the committed value where `inserted` begins."""
     chain = len(handler) - 3
     out = bytearray(handler)
     for operand in exit_branches:
         assert operand + 1 + out[operand] == chain, f"branch at {operand - 1} misses the chain"
         out[operand] += len(inserted)
-    assert handler[flip_at : flip_at + 3] == _STA_DD00, f"no STA $DD00 at {flip_at}"
+    assert handler[flip_at : flip_at + 3] == flip_store, f"no flip store at {flip_at}"
     assert handler[chain:] == _ACCEPT_ANSWER[-3:], "the handler does not end on the kernal chain"
-    after_flip = flip_at + len(_STA_DD00)
+    after_flip = flip_at + len(flip_store)
     return bytes(out[:after_flip]) + inserted + bytes(out[after_flip:chain]) + _ACCEPT_ANSWER
 
 
@@ -1074,6 +1080,18 @@ def _flicker_swap(inserted: bytes) -> bytes:
 
 
 HOSTDMA_SWAP_IRQ_HANDLER = _hostdma_swap(_PAGE_FLIP_CUE)
+# The host-DMA flip with the tracker's pending value stored to a Kawari's
+# hires block register instead of $DD00: a 160x200 picture flips between two
+# blocks of the Kawari's video memory, and the VIC bank stays where the
+# copies need it.
+_KAWARI_HIRES_FLIP = _HOSTDMA_SWAP_FLIP[:34] + _STA_HIRES_BLOCK + _HOSTDMA_SWAP_FLIP[37:]
+KAWARI_HIRES_FLIP_IRQ_HANDLER = _after_flip(
+    _KAWARI_HIRES_FLIP,
+    _PAGE_FLIP_CUE,
+    flip_at=34,
+    exit_branches=(6, 14, 24),
+    flip_store=_STA_HIRES_BLOCK,
+)
 FLICKER_SWAP_IRQ_HANDLER = _flicker_swap(_PAGE_FLIP_CUE)
 # The report is the bank value the flip just committed, still in A, so it
 # goes ahead of the cue, which clobbers A.
