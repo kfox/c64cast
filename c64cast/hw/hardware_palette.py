@@ -542,6 +542,8 @@ class HardwarePalette:
             done = op(*args)
         except Exception:
             log.debug("hardware_palette: %s failed", what, exc_info=True)
+            if not self._enabled:
+                return False
             self._on_machine = None
             # A load the link cut short leaves part of a command queued on an
             # Ultimate, which the put-back's command would be appended to.

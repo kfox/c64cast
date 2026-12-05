@@ -598,6 +598,23 @@ class BlindControlTest(PaletteSwapTestCase):
         self.assertIn("own palette for the rest of the run", logs.output[0])
         np.testing.assert_array_equal(palette.C64_PALETTE_BGR, palette.C64_WIKI_PALETTE_BGR)
 
+    def test_a_link_still_down_after_giving_up_puts_the_machines_table_back_once(self):
+        self.control.adopt(self.table)
+        link_down = OSError("link down")
+        with (
+            mock.patch.object(hp.uci, "go", side_effect=link_down),
+            mock.patch.object(hp.uci, "ack", side_effect=link_down),
+            mock.patch.object(hp.uci, "abort", side_effect=link_down),
+            mock.patch.object(hp.uci, "set_palette_rgb", return_value=True) as push,
+            mock.patch.object(hp, "_withdraw_cue"),
+            self.assertLogs("c64cast.hw.hardware_palette", level="WARNING") as logs,
+        ):
+            self.control.go(False)
+            self.control.ack(False)
+            self.control.abort(False)
+        self.assertEqual(push.call_count, 1)
+        self.assertEqual(len(logs.output), 1)
+
     def test_a_put_back_that_fails_too_says_the_colors_may_be_wrong(self):
         self.control.adopt(self.table)
         with (
