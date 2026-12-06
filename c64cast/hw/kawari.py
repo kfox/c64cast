@@ -2,8 +2,9 @@
 
 The Kawari is an FPGA replacement for the VIC-II. Its extra registers sit at
 $D02F-$D03F behind an unlock sequence, and its configuration — chip model,
-capabilities and the 16-color RGB palette its digital output drives among it —
-is reachable as an "overlay" over the first 256 bytes of its video memory. The
+capabilities, the 16-color RGB palette its digital output drives and the
+luma, phase and amplitude its composite output draws the same 16 from — is
+reachable as an "overlay" over the first 256 bytes of its video memory. The
 register map is the project's own: `doc/REGISTERS.md` in randyrossi/vicii-kawari.
 
 A stock VIC-II returns $FF from every one of those registers, so $D03F reading
@@ -41,16 +42,30 @@ FLAGS_DEACTIVATE = 0x80
 
 OVERLAY_CHIP_MODEL = 0x1F
 OVERLAY_PALETTE_RGB = 0x40  # 16 x (R, G, B, unused), 6 bits a channel
+OVERLAY_LUMA = 0xA0  # 16 luma levels, 6 bits
+OVERLAY_PHASE = 0xB0  # 16 phases, 256 to the turn
+OVERLAY_AMPLITUDE = 0xC0  # 16 chroma amplitudes, 4 bits
+OVERLAY_COMPOSITE_END = 0xD0
 OVERLAY_VERSION = 0x83
 OVERLAY_CAP_LO = 0x87
 OVERLAY_VARIANT = 0x90
 VARIANT_BYTES = 16
+CAP_COMPOSITE = 0x04
 CAP_CONFIG_RGB = 0x08
 CHIP_MODELS = ("6567R8", "6569R3", "6567R56A", "6569R1")
 PALETTE_COLORS = 16
 PALETTE_CHANNELS = PALETTE_COLORS * 3
 CHANNEL_MAX = 63
 PALETTE_BYTES = PALETTE_COLORS * 4
+COMPOSITE_BYTES = PALETTE_COLORS * 3
+LUMA_MAX = 63
+PHASE_STEPS = 256
+AMPLITUDE_MAX = 15
+# From the RGB table through the composite registers: one copy carries both,
+# so the two outputs change in the same commit. The bytes between them
+# ($80-$9F) are rewritten with what the probe read, which leaves black level,
+# burst and the cursor as they were; the rest there are read-only.
+COMPOSITE_COPY_BYTES = OVERLAY_COMPOSITE_END - OVERLAY_PALETTE_RGB
 
 DMA_COPY_VMEM = 1
 # The first firmware whose VMEM copy can write into the overlay.
@@ -77,6 +92,13 @@ _PALETTE_OFFSETS = tuple(
     for channel in range(3)
 )
 _SPARE_OFFSETS = tuple(OVERLAY_PALETTE_RGB + 4 * color + 3 for color in range(PALETTE_COLORS))
+_COMPOSITE_OFFSETS = tuple(range(OVERLAY_LUMA, OVERLAY_COMPOSITE_END))
+_BETWEEN_OFFSETS = tuple(range(OVERLAY_PALETTE_RGB + PALETTE_BYTES, OVERLAY_LUMA))
+_COMPOSITE_MASKS = (
+    (LUMA_MAX,) * PALETTE_COLORS
+    + (PHASE_STEPS - 1,) * PALETTE_COLORS
+    + (AMPLITUDE_MAX,) * PALETTE_COLORS
+)
 
 
 def to_8bit(channel: int) -> int:
@@ -91,7 +113,12 @@ def to_6bit(channel: int) -> int:
 class KawariInfo:
     """What a Kawari said about itself when the run started. `palette_rgb` is
     16 RGB triples scaled to 8 bits a channel; `palette_spare` is the unused
-    fourth byte of each color, which a copy of a whole table rewrites."""
+    fourth byte of each color, which a copy of a whole table rewrites.
+
+    `composite` is its 16 luma levels, then 16 phases, then 16 amplitudes,
+    where the composite output takes them from registers c64cast can set;
+    None where it cannot. `between` is overlay $80-$9F, which a copy of both
+    tables passes over."""
 
     model: str
     version: tuple[int, int]
@@ -99,6 +126,8 @@ class KawariInfo:
     cap_lo: int
     palette_rgb: tuple[tuple[int, int, int], ...]
     palette_spare: tuple[int, ...]
+    composite: tuple[int, ...] | None = None
+    between: tuple[int, ...] = ()
 
     @property
     def configurable_rgb(self) -> bool:
@@ -110,46 +139,61 @@ class Kawari:
 
     Every user shares port A, port B and $D03F, so two of them interleaving
     would corrupt each other's addresses; each operation holds the lock from
-    activation to deactivation."""
+    activation to deactivation.
+
+    Each palette operation takes the 48 6-bit RGB channels (R, G, B for colors
+    0-15) and, on a Kawari whose `info.composite` is set, the 48 composite
+    values in the same layout, so both outputs change together."""
 
     def __init__(self, bus: MemoryBus, info: KawariInfo) -> None:
         self._bus = bus
         self.info = info
         self._lock = threading.Lock()
 
-    def write_palette(self, channels: Sequence[int]) -> tuple[int, ...] | None:
-        """Write 48 6-bit channel values (R, G, B for colors 0-15) and read
-        them back, or None when the Kawari would not activate or a read went
-        unanswered. Deactivated again either way."""
+    def with_info(self, info: KawariInfo) -> Kawari:
+        """This Kawari, taken to be in the state `info` describes."""
+        return Kawari(self._bus, info)
+
+    def write_palette(
+        self, channels: Sequence[int], composite: Sequence[int] | None = None
+    ) -> tuple[int, ...] | None:
+        """Write the palette and read it back, channels then composite values,
+        or None when the Kawari would not activate or a read went unanswered.
+        Deactivated again either way."""
+        writes = _palette_writes(channels, composite)
         bus = self._bus
         with self._lock:
             if not _activate(bus):
                 return None
             try:
                 _write_flags(bus, FLAGS_OVERLAY)
-                for offset, value in zip(_PALETTE_OFFSETS, channels, strict=True):
+                for offset, value in writes:
                     # The overlay port does not auto-increment on these
                     # registers, so each carries its own address.
-                    bus.write_memory(
-                        f"{VIDEO_MEM_1_ADDR:04X}", f"{offset:02X}00{value & CHANNEL_MAX:02X}"
-                    )
-                read = [_overlay_byte(bus, offset) for offset in _PALETTE_OFFSETS]
+                    _write_overlay(bus, offset, value)
+                read = _read_palette(bus, writes)
             finally:
                 _deactivate(bus)
-        if any(v is None for v in read):
-            return None
-        return tuple(v & CHANNEL_MAX for v in read if v is not None)
+        return read
 
-    def stage_palette(self, channels: Sequence[int], stop: Callable[[], bool]) -> bool:
-        """Put 48 6-bit channel values in video memory and set up the copy
-        that `COPY_STAGED_PALETTE_ASM` starts. False when the Kawari would
-        not activate or `stop` cut the staging short; `drop_palette` then owes
-        it a deactivate. Left active either way: the copy is the C64's three
+    def stage_palette(
+        self,
+        channels: Sequence[int],
+        stop: Callable[[], bool],
+        composite: Sequence[int] | None = None,
+    ) -> bool:
+        """Put the palette in video memory and set up the copy that
+        `COPY_STAGED_PALETTE_ASM` starts. False when the Kawari would not
+        activate or `stop` cut the staging short; `drop_palette` then owes it
+        a deactivate. Left active either way: the copy is the C64's three
         writes, and the registers must hold this setup until it has run."""
         table = bytearray(PALETTE_BYTES)
         table[3::4] = bytes(self.info.palette_spare)
         for i, value in enumerate(channels):
             table[4 * (i // 3) + i % 3] = value & CHANNEL_MAX
+        if composite is not None:
+            table += bytes(self.info.between)
+            table += bytes(v & mask for v, mask in zip(composite, _COMPOSITE_MASKS, strict=True))
         bus = self._bus
         with self._lock:
             if not _activate(bus):
@@ -164,25 +208,56 @@ class Kawari:
                 bus.write_memory(f"{VIDEO_MEM_1_VAL:04X}", f"{value:02X}")
             _write_flags(bus, FLAGS_BOTH_PORTS_DMA | FLAGS_OVERLAY)
             _write_word(bus, VIDEO_MEM_2_ADDR, PALETTE_SLOT)
-            _write_word(bus, DMA_COUNT, PALETTE_BYTES)
+            _write_word(bus, DMA_COUNT, len(table))
             bus.flush()
         return True
 
-    def check_palette(self, channels: Sequence[int]) -> bool:
-        """Whether the palette now holds `channels`; deactivates either way."""
+    def check_palette(
+        self, channels: Sequence[int], composite: Sequence[int] | None = None
+    ) -> bool:
+        """Whether the palette now holds `channels` and `composite`;
+        deactivates either way."""
+        writes = _palette_writes(channels, composite)
         bus = self._bus
         with self._lock:
             try:
                 _write_flags(bus, FLAGS_OVERLAY)
-                read = [_overlay_byte(bus, offset) for offset in _PALETTE_OFFSETS]
+                read = _read_palette(bus, writes)
             finally:
                 _deactivate(bus)
-        want = [value & CHANNEL_MAX for value in channels]
-        return [None if v is None else v & CHANNEL_MAX for v in read] == want
+        return read == tuple(value for _offset, value in writes)
 
     def drop_palette(self) -> None:
         with self._lock:
             _deactivate(self._bus)
+
+
+def _palette_writes(
+    channels: Sequence[int], composite: Sequence[int] | None
+) -> list[tuple[int, int]]:
+    writes = [
+        (offset, value & CHANNEL_MAX)
+        for offset, value in zip(_PALETTE_OFFSETS, channels, strict=True)
+    ]
+    if composite is not None:
+        writes += [
+            (offset, value & mask)
+            for offset, value, mask in zip(
+                _COMPOSITE_OFFSETS, composite, _COMPOSITE_MASKS, strict=True
+            )
+        ]
+    return writes
+
+
+def _read_palette(bus: MemoryBus, writes: Sequence[tuple[int, int]]) -> tuple[int, ...] | None:
+    masks = [CHANNEL_MAX] * PALETTE_CHANNELS + list(_COMPOSITE_MASKS)
+    read = []
+    for (offset, _value), mask in zip(writes, masks, strict=False):
+        value = _overlay_byte(bus, offset)
+        if value is None:
+            return None
+        read.append(value & mask)
+    return tuple(read)
 
 
 def _write_word(bus: MemoryBus, address: int, value: int) -> None:
@@ -267,6 +342,7 @@ def _read_info(bus: MemoryBus) -> KawariInfo | None:
         return None
     scaled = [to_8bit(c) for c in channels if c is not None]
     name = bytes(v for v in variant if v is not None).split(b"\0")[0]
+    composite = _read_composite(bus) if (cap_lo or 0) & CAP_COMPOSITE else None
     return KawariInfo(
         model=CHIP_MODELS[model],
         version=(version[0] or 0, version[1] or 0),
@@ -276,7 +352,46 @@ def _read_info(bus: MemoryBus) -> KawariInfo | None:
             (scaled[i], scaled[i + 1], scaled[i + 2]) for i in range(0, len(scaled), 3)
         ),
         palette_spare=tuple(v for v in spare if v is not None),
+        composite=None if composite is None else composite[0],
+        between=() if composite is None else composite[1],
     )
+
+
+def _read_composite(bus: MemoryBus) -> tuple[tuple[int, ...], tuple[int, ...]] | None:
+    """The composite values and the bytes between the two tables, where the
+    composite output takes its colors from registers a write reaches; None
+    elsewhere.
+
+    CAP_LO's configurable-luma bit ($10) cannot say: through firmware 1.20 it
+    reads 0 on every build (vicii-kawari #36), and a write lands only while
+    the EEPROM bank names the running chip model. So one register is written
+    and read back: the phase of the color with the least amplitude, a gray's
+    on every stock table, where a change shows nothing. A build without the
+    registers answers a read of one with whatever it last put on the bus, so
+    the register itself is read just before."""
+    values = [_overlay_byte(bus, offset) for offset in _COMPOSITE_OFFSETS]
+    between = [_overlay_byte(bus, offset) for offset in _BETWEEN_OFFSETS]
+    if any(v is None for v in (*values, *between)):
+        return None
+    composite = tuple(
+        v & mask for v, mask in zip(values, _COMPOSITE_MASKS, strict=True) if v is not None
+    )
+    amplitudes = composite[2 * PALETTE_COLORS :]
+    offset = OVERLAY_PHASE + amplitudes.index(min(amplitudes))
+    original = _overlay_byte(bus, offset)
+    if original is None:
+        return None
+    _write_overlay(bus, offset, original ^ 0x80)
+    taken = _overlay_byte(bus, offset) == original ^ 0x80
+    _write_overlay(bus, offset, original)
+    if not taken:
+        log.debug("Kawari: its composite registers did not take a write")
+        return None
+    return composite, tuple(v for v in between if v is not None)
+
+
+def _write_overlay(bus: MemoryBus, offset: int, value: int) -> None:
+    bus.write_memory(f"{VIDEO_MEM_1_ADDR:04X}", f"{offset:02X}00{value:02X}")
 
 
 def _clear_hires(bus: MemoryBus) -> None:

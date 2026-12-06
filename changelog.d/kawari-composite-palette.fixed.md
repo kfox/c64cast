@@ -1,0 +1,1 @@
+- A VIC-II Kawari's S-Video and composite output now shows the colors c64cast picks for each scene and shot, as its HDMI output already did. Before, those outputs kept the Kawari's own colors while the picture was drawn for different ones.
