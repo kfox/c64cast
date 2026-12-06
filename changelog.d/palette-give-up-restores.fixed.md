@@ -1,1 +1,0 @@
-- When a shot's palette push failed partway through a video (for example over a stalled link), c64cast stopped pushing palettes but left the last shot's colors on the Ultimate or Kawari. The rest of the video was then drawn for the machine's own palette and shown through that shot's. It now puts the machine's own palette back when it stops pushing, and says so if that fails too.
