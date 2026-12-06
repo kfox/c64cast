@@ -40,6 +40,7 @@ import math
 import os
 import threading
 import time
+from collections.abc import Iterator, Sequence
 from dataclasses import replace
 
 from .api import (
@@ -59,11 +60,13 @@ from .backend import (
     read_program_file,
 )
 from .c64 import DEFAULT_DAC_SAMPLE_RATE, LOCKED_BITMAP_DAC_SAMPLE_RATE, SCREEN, VECTORS
+from .spans import Span
 from .teensyrom_dma import (
     DRIVE_SD,
     DRIVE_USB,
     SNOOP_IN_USE,
     SPANS_FIELD_MAX,
+    SPANS_MAX,
     SPANS_SEGMENT_BYTES,
     ReuProbe,
     SpansProbe,
@@ -105,6 +108,13 @@ _STAGED_LOCKED_TEMPO = 0.992
 # three round trips, and the writes go on unlocked.
 _LOCKED_SLICE_OVERHEAD_CYCLES = 5
 _LOCKED_SLICE_MIN_BYTES = 8
+# The slices one `write_spans` command carries while the sample player runs.
+# The audio worker's ring writes wait behind each command, at about 0.15 ms a
+# slice; of the sizes tried, this one kept them most even.
+_SPANS_COMMAND_SLICES = 48
+# With no sample player to spare, a span is written whole, and a list entry
+# costs about as much as carrying this many unchanged bytes.
+_WHOLE_SPAN_WINDOW_BYTES = 64
 # How many NMI periods a locked slice waits for a store before starting anyway.
 _LOCKED_STORE_WAIT_PERIODS = 2
 
@@ -182,6 +192,26 @@ _RUN_RETURN = bytes([0x52, 0x55, 0x4E, 0x0D])  # R U N + RETURN
 # BASIC has to notice the keystrokes (60 Hz kernal scan), tokenize RUN, and get
 # into the loop before the state probe can see it.
 _RUN_SETTLE_S = 0.5
+
+
+def _span_batches(spans: Sequence[Span], slice_bytes: int) -> Iterator[list[Span]]:
+    """`spans` in order, cut into lists one WriteC64Spans each can carry. A
+    span longer than a command's room is split, on a slice boundary."""
+    piece = slice_bytes or SPANS_SEGMENT_BYTES
+    batch: list[Span] = []
+    room = _SPANS_COMMAND_SLICES if slice_bytes else SPANS_MAX
+    left = room
+    for address, data in spans:
+        while data:
+            if left == 0 or len(batch) == SPANS_MAX - 1:
+                yield batch
+                batch, left = [], room
+            part, data = data[: left * piece], data[left * piece :]
+            batch.append((address, part))
+            address += len(part)
+            left -= -(-len(part) // piece)
+    if batch:
+        yield batch
 
 
 class TeensyROMBackend(_SidPlayerMixin, _StubRunnerBackend):
@@ -382,16 +412,16 @@ class TeensyROMBackend(_SidPlayerMixin, _StubRunnerBackend):
         return was_held
 
     def _ask_spans(
-        self, addr: int, chunk: bytes, spans: tuple[int, int], lock_store: int | None = None
+        self, batch: Sequence[Span], shape: tuple[int, int], lock_store: int | None = None
     ) -> bool:
-        """One WriteC64Spans of `chunk`, unless a refusal's back-off is still
+        """One WriteC64Spans of `batch`, unless a refusal's back-off is still
         running. True when it landed; False when it was not asked for, or was
         refused, and nothing was written."""
         with self._spans_lock:
             if self._spans_backing_off():
                 return False
             try:
-                self.tr.write_spans([(addr, chunk)], *spans, lock_store=lock_store)
+                self.tr.write_spans(batch, *shape, lock_store=lock_store)
             except TRSpansRefused as e:
                 self._note_spans_refused(e)
                 return False
@@ -409,7 +439,7 @@ class TeensyROMBackend(_SidPlayerMixin, _StubRunnerBackend):
 
     def note_nmi_consumer(self, active: bool, store: NmiSampleStore | None = None) -> None:
         # Slicing spares only an NMI consumer and costs ~2.4x in bulk
-        # throughput, so with none running every write stays on WriteC64Mem.
+        # throughput, so with none running no write is sliced.
         self._nmi_consumer = active
         lock = self._lock_for(store) if active and self._lock_capable else None
         if lock is None and self._lock is None:
@@ -485,7 +515,7 @@ class TeensyROMBackend(_SidPlayerMixin, _StubRunnerBackend):
                 chunk = payload[off : off + step]
                 sliced = False
                 if spans is not None and len(chunk) > one_halt:
-                    sliced = self._ask_spans(addr + off, chunk, spans, lock_store)
+                    sliced = self._ask_spans([(addr + off, chunk)], spans, lock_store)
                     if not sliced:
                         # Re-asking per segment, or per write, would pay the
                         # refusal's text drain each time the bus is still held.
@@ -497,6 +527,57 @@ class TeensyROMBackend(_SidPlayerMixin, _StubRunnerBackend):
             self._note_emit_success()
         except (OSError, TRError) as e:
             self._note_emit_failure(addr, e)
+
+    def _span_shape(self) -> tuple[tuple[int, int], int | None] | None:
+        """(slice bytes, gap) and the lock store `write_spans` uses now, or
+        None to send each span as a write of its own."""
+        if self._spans is None or self._spans_backing_off():
+            return None
+        if self._slice_unlocked and self._spans[0] == 0:
+            return None
+        if not self._nmi_consumer:
+            return (0, 0), None
+        if self._lock is not None:
+            lock_store, slice_bytes, wait_us = self._lock
+            return (slice_bytes, wait_us), lock_store
+        return (self._spans, None) if self._slice_unlocked else None
+
+    @property
+    def span_window_bytes(self) -> int:
+        shape = self._span_shape()
+        if shape is None:
+            return super().span_window_bytes
+        return shape[0][0] or _WHOLE_SPAN_WINDOW_BYTES
+
+    def write_spans(self, spans: Sequence[Span]) -> None:
+        shape = self._span_shape()
+        if shape is None:
+            super().write_spans(spans)
+            return
+        refused = False
+        for batch in _span_batches(spans, shape[0][0]):
+            # Re-asking per batch would pay the refusal's text drain each time.
+            refused = refused or not self._send_span_batch(batch, *shape)
+            if refused:
+                super().write_spans(batch)
+
+    def _send_span_batch(
+        self, batch: list[Span], shape: tuple[int, int], lock_store: int | None
+    ) -> bool:
+        """False when the TR refused the command and wrote nothing. A failed
+        one is counted as a loss, as `_emit` counts it."""
+        try:
+            if not self._ask_spans(batch, shape, lock_store):
+                return False
+            self._stats["writes"] += 1
+            self._note_emit_success()
+        except (OSError, TRError) as e:
+            self._note_emit_failure(batch[0][0], e)
+        for address, data in batch:
+            self._stats["bytes"] += len(data)
+            if self._listeners:
+                self._notify(address, data)
+        return True
 
     def flush(self) -> None:
         # Writes are acked, so the barrier is already satisfied.

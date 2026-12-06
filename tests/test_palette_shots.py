@@ -733,6 +733,7 @@ class VideoShotWiringTest(unittest.TestCase):
         api = mock_backend()
         api.hardware_palette = self.control
         self.mode = mock.MagicMock()
+        self.mode.cues_palette_changes = False
         self.mode.quantizer_input.side_effect = lambda img, fitted=None: img
         self.scene = VideoScene(
             api=api,

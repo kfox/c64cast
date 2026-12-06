@@ -85,6 +85,7 @@ the two lists account for every module in the tree.
 | `hw/hw_provision.py` | [Hardware I/O & transports](architecture/hardware-io.md#hw_provisionpy--live-reu--sampler-auto-provisioning) |
 | `hw/kawari.py` | [Hardware I/O & transports](architecture/hardware-io.md#kawaripy--a-vic-ii-kawari-its-palette-and-its-state) |
 | `hw/kawari_composite.py` | [Hardware I/O & transports](architecture/hardware-io.md#kawari_compositepy--the-same-colors-on-the-composite-output) |
+| `hw/spans.py` | [Hardware I/O & transports](architecture/hardware-io.md#teensyrom_apipy--the-teensyrom-backend) |
 | `scenes/interstitial.py` | [Scenes, sources & overlays](architecture/scenes.md#interstitialpy--backgroundspy) |
 | `app/introspect.py` | [Config, CLI & ensemble](architecture/config.md#introspectpy--the-model-and-the-terminal-renderers) |
 | `control/keyboard.py` | [Control surfaces & live performance](architecture/control.md#keyboardpy--commodore-key-pauseresume-ctrl-key-skip-shift-key-style-cycle) |

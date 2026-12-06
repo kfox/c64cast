@@ -94,7 +94,7 @@ display mode without either of them knowing what a display mode is.
 
 ![Figure 3-1. The twelve steps, and where each setting enters. Everything above step 8 still has the frame in full color.](img/fig-3-1-pipeline.png)
 
-## The Six Display Modes
+## The Seven Display Modes
 
 A display mode is a *choice about the VIC-II*, and each one trades resolution
 against color differently.
@@ -107,6 +107,7 @@ against color differently.
 | `hires` | 320×200 | 2 colors per 8×8 cell, one bit per pixel |
 | `hires_edges` | 320×200 | as `hires`, over detected edges |
 | `mhires` | 160×200 | a shared background + 3 colors per 4×8 cell |
+| `kawari160` | 160×200 | any of the 16 colors at every pixel |
 
 **`petscii`** builds the picture out of the machine's own character set: each
 cell takes a glyph chosen by brightness and a color chosen by hue. It is the
@@ -161,6 +162,22 @@ the whole screen plus three colors of its own, two in the screen byte's
 nibbles and one in color memory. A single frame can therefore carry up to
 3001 distinct colors rather than four, which is why it is the default for
 video and the right choice for photographs.
+
+**`kawari160`** is not a VIC-II mode at all, but one of the extra modes of
+a VIC-II Kawari: 160×200 pixels, each one any of the sixteen colors, drawn
+from the Kawari's own 64K of video memory. The frame is staged in C64
+memory, where only the bytes that changed are sent, and copied into the
+Kawari; the picture flips between two copies in the border, so it never
+tears. Video runs at 14 to 20 frames a second with audio. Each shot gets
+sixteen colors of its own unless `hardware_palette` is `"off"`. It
+runs only through a TeensyROM+ — every copy is waited on by reading the
+machine — and only when chosen by name. Without a Kawari, or on another
+connection, the scene is skipped at setup with the reason. The Kawari's
+picture hides the character screen, so text overlays refuse it, and it
+takes `dither`, `dither_strength`, `color_match` and the `[color]`
+shaping keys but has no cells for `palette_mode` or `cell_strategy` to
+fill. The preview window and recordings do not draw it, and a generative
+scene with `audio_source = "sid"` cannot use it.
 
 Two of these modes accept `palette_mode`, which decides how those per-cell
 slots are filled:
@@ -406,7 +423,7 @@ c64cast change the sixteen themselves, for the length of a scene:
 
 ```toml
 [color]
-hardware_palette = "source"   # "off" (default) | "auto"
+hardware_palette = "source"   # "default" | "off" | "auto"
 ```
 
 With `"source"`, a `video` or `slideshow` scene fits the palette to its own
@@ -438,6 +455,9 @@ machine, older firmware, an ensemble, `--skip-probe`) it logs at info instead,
 and next to `force_palette` or a `flicker_tolerance` it is off for that scene
 rather than refused. Quick playback defaults to `"auto"`, below the machine
 settings, so a `[color]` table saved there still wins.
+
+`"default"`, the value when nothing sets it, is `"auto"` for a `kawari160`
+scene and `"off"` for any other.
 
 ## Motion Smoothing and Fades
 

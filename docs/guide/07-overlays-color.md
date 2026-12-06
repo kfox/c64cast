@@ -9,10 +9,10 @@ it gets there: how a modern picture becomes something a 1982 graphics chip
 can display, what choices you have along the way, and how to stack
 information on top of whatever is playing.
 
-## The Six Display Modes
+## The Seven Display Modes
 
 The VIC-II can arrange its screen in several ways, and each is a different
-bargain between resolution and color. c64cast exposes six, chosen with a
+bargain between resolution and color. c64cast exposes seven, chosen with a
 scene's `display` setting.
 
 | Mode | Resolution | The trade |
@@ -23,6 +23,7 @@ scene's `display` setting.
 | `petscii` | 40×25 | Built from the Commodore's own characters |
 | `mcm` | 80×50 | Multicolor characters, using an uploaded character set |
 | `blank` | none | A solid canvas, for overlays to paint on |
+| `kawari160` | 160×200 | Any color at any pixel. Needs a VIC-II Kawari and a TeensyROM+ |
 
 The important thing to understand about the C64 is that its color limits
 are *spatial*, not global. All sixteen colors are available at once, but
@@ -42,6 +43,15 @@ hue.
 bright each cell is and a color by its hue. The result is unmistakably a
 Commodore, and because character modes shift far less data than bitmaps, it
 runs at the machine's full frame rate.
+
+**`kawari160` lifts the spatial limit altogether**, on a C64 whose VIC-II
+is a Kawari. The Kawari draws a 160×200 picture of its own in which every
+pixel may be any of the sixteen colors, with no cells at all, and the
+sixteen themselves are fitted to each shot of a video. It is a
+choice you make by name, connected through a TeensyROM+; `random` and
+quick playback never pick it, and a scene that asks for it on any other
+machine is skipped with a message saying why. The Kawari's own picture
+hides the ordinary screen, so text overlays are not available on it.
 
 ![Figure 4-1. One frame, rendered in four different display modes.](img/fig-4-1-modes.png)
 
@@ -157,7 +167,7 @@ warning and the show looks as it always has. It cannot be combined with
 where it can't: no warning on another machine, and no refusal next to
 `force_palette` or `flicker_tolerance`, which then keep the machine's palette.
 Quick playback (`c64cast clip.mp4`) uses `"auto"` unless your machine settings
-say otherwise.
+say otherwise. A `kawari160` scene does too, unless you set it to `"off"`.
 [The Programmer's Reference Guide](https://github.com/kfox/c64cast/blob/main/docs/reference/04-display-pipeline.md#choosing-the-sixteen--hardware_palette)
 has the details.
 

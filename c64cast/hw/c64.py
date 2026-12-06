@@ -145,6 +145,7 @@ class CIA2:
     PORT_A_BANK_0: Final = 0x97  # bits 0-1 = 11 → VIC bank 0 ($0000-$3FFF)
     PORT_A_BANK_1: Final = 0x96  # bits 0-1 = 10 → VIC bank 1 ($4000-$7FFF)
     PORT_A_BANK_2: Final = 0x95  # bits 0-1 = 01 → VIC bank 2 ($8000-$BFFF)
+    PORT_A_BANK_3: Final = 0x94  # bits 0-1 = 00 → VIC bank 3 ($C000-$FFFF)
 
 
 # When VIC bank N is selected via CIA2.PORT_A, the addresses VIC fetches from

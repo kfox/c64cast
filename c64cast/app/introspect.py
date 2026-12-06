@@ -19,7 +19,7 @@ schema, the `--describe` output, and the matrix can never disagree with the
 code.
 
 Kept deliberately import-light: it imports `config` (no numpy) and the overlay
-registry, but NOT `modes` (which pulls in cv2/numpy) — the six display modes
+registry, but NOT `modes` (which pulls in cv2/numpy) — the display modes
 are described by a small static table here, with `tests/test_introspect.py`
 asserting that table stays in sync with the real `video/modes/` classes.
 """
@@ -234,6 +234,13 @@ _MODES: tuple[ModeDoc, ...] = (
         "160×200 4-color MCBM bitmap; per-cell palette (best for photos/video).",
         is_bitmap_text_compatible=True,
     ),
+    ModeDoc(
+        "kawari160",
+        "kawari160",
+        True,
+        False,
+        "160×200, any of the 16 colors at every pixel; needs a VIC-II Kawari on a TeensyROM+.",
+    ),
     ModeDoc("mcm", "mcm", False, False, "80×50 multicolor character mode (uploaded 2×2 charset)."),
     ModeDoc("petscii", "petscii", False, True, "40×25 PETSCII char mode (luma→glyph, hue→color)."),
     ModeDoc(
@@ -252,13 +259,13 @@ _SCENE_TYPES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
         "webcam",
         "Live webcam feed stylized through a display mode.",
-        ("hires_edges", "hires", "mhires", "mcm", "petscii", "blank"),
+        ("hires_edges", "hires", "mhires", "mcm", "petscii", "blank", "kawari160"),
     ),
     ("blank", "Empty canvas (no video) — a foundation for overlays.", ("blank", "hires_edges")),
     (
         "video",
         "Play a video file with synced audio until it ends.",
-        ("mhires", "hires_edges", "hires", "mcm", "petscii", "blank"),
+        ("mhires", "hires_edges", "hires", "mcm", "petscii", "blank", "kawari160"),
     ),
     ("waveform", "3-voice SID oscilloscope playing a .sid file (bitmap-only).", ()),
     ("midi", "Live MIDI input → SID synth + 3-voice oscilloscope (bitmap-only).", ()),
@@ -270,7 +277,7 @@ _SCENE_TYPES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
         "slideshow",
         "Cycle through still images, each stylized through a display mode.",
-        ("mhires", "hires", "hires_edges", "mcm", "petscii", "random"),
+        ("mhires", "hires", "hires_edges", "mcm", "petscii", "random", "kawari160"),
     ),
     (
         "launcher",
@@ -281,13 +288,13 @@ _SCENE_TYPES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
         "generative",
         "Procedural video (plasma/tunnel/…) rendered to any display mode.",
-        ("mhires", "hires", "hires_edges", "mcm", "petscii"),
+        ("mhires", "hires", "hires_edges", "mcm", "petscii", "kawari160"),
     ),
     (
         "wled",
         "Virtual WLED LED matrix — receive a realtime pixel stream (DDP / WLED "
         "UDP from LedFx/xLights) and render it to any display mode.",
-        ("mhires", "hires", "hires_edges", "mcm", "petscii"),
+        ("mhires", "hires", "hires_edges", "mcm", "petscii", "kawari160"),
     ),
 )
 
@@ -969,6 +976,7 @@ def render_compat() -> str:
         "hires_edges": "h.edg",
         "hires": "hires",
         "mhires": "mhire",
+        "kawari160": "ka160",
         "mcm": "mcm",
         "petscii": "petsc",
         "blank": "blank",
