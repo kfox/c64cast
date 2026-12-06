@@ -906,8 +906,8 @@ FIGURES = {
     ),
     "fig-3-2-cells": (
         fig_cells,
-        "3 · The Six Display Modes",
-        "One hardware cell per mode, with the bytes that color it",
+        "3 · The Seven Display Modes",
+        "One hardware cell per VIC-II mode, with the bytes that color it",
     ),
     "fig-3-3-flicker": (
         fig_flicker,

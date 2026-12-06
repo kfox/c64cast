@@ -17,6 +17,7 @@ from c64cast.app.config import Config, SceneCfg, scene_color
 from c64cast.hw import kawari
 from c64cast.hw.backend import C64Backend
 from c64cast.video.modes import kawari160 as k160
+from c64cast.video.modes import packed
 from c64cast.video.modes.packed import pack_pixels
 from c64cast.video.modes_irq import (
     FRAME_TRACKER_ADDR,
@@ -111,6 +112,35 @@ class ComposeTest(unittest.TestCase):
         mode = k160.Kawari160DisplayMode()
         self.assertEqual(set(mode.compose(_frame((0, 0, 0)))["pixels"]), {0x00})
         self.assertEqual(set(mode.compose(_frame((255, 255, 255)))["pixels"]), {0x11})
+
+    def test_every_dither_changes_a_ramp(self):
+        ramp = np.repeat(np.linspace(0, 255, 640, dtype=np.uint8)[None, :, None], 360, axis=0)
+        ramp = np.repeat(ramp, 3, axis=2)
+        for perceptual in (False, True):
+            plain = k160.Kawari160DisplayMode(perceptual=perceptual).compose(ramp)["pixels"]
+            for method in ("ordered", "blue_noise", "floyd-steinberg", "atkinson"):
+                with self.subTest(method=method, perceptual=perceptual):
+                    mode = k160.Kawari160DisplayMode(
+                        dither_method=method, dither_strength=1.0, perceptual=perceptual
+                    )
+                    self.assertFalse(np.array_equal(mode.compose(ramp)["pixels"], plain))
+
+    def test_a_still_picture_is_error_diffused_once(self):
+        mode = k160.Kawari160DisplayMode(dither_method="floyd-steinberg")
+        still = _frame((100, 100, 100))
+        generation = packed.palette_generation()
+        with mock.patch.object(packed, "error_diffuse", wraps=packed.error_diffuse) as scan:
+            first = mode.compose(still)["pixels"]
+            np.testing.assert_array_equal(mode.compose(still)["pixels"], first)
+            self.assertEqual(scan.call_count, 1)
+            mode.compose(_frame((0, 0, 0)))
+            self.assertEqual(scan.call_count, 2)
+            mode.dither_strength = 1.0
+            mode.compose(_frame((0, 0, 0)))
+            self.assertEqual(scan.call_count, 3)
+            with mock.patch.object(packed, "palette_generation", return_value=generation + 1):
+                mode.compose(_frame((0, 0, 0)))
+            self.assertEqual(scan.call_count, 4)
 
     def test_a_fade_dims_both_pixels_of_a_byte(self):
         mode = k160.Kawari160DisplayMode()

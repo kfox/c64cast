@@ -27,6 +27,17 @@ class RenderSmokeTest(unittest.TestCase):
             self.assertIsInstance(r, str)
             self.assertTrue(r.strip())
 
+    def test_compat_columns_line_up_with_their_headings(self):
+        lines = introspect.render_compat().splitlines()
+        modes = introspect.display_modes()
+        heading = next(line for line in lines if "hires" in line and "compatibility" not in line)
+        row = next(line for line in lines if line.startswith("  clock"))
+        starts = [i for i, ch in enumerate(row) if ch in "✓·"]
+        self.assertEqual(len(starts), len(modes))
+        self.assertEqual(
+            [i for i, ch in enumerate(heading) if ch != " " and heading[i - 1] == " "], starts
+        )
+
     def test_describe_every_entity(self):
         names = (
             [f"section:{s.name}" for s in introspect.config_sections()]

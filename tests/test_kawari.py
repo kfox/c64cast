@@ -522,6 +522,15 @@ class HiresTest(unittest.TestCase):
             self.assertIsNotNone(found.write_palette([0] * kawari.PALETTE_CHANNELS))
         self.assertEqual(fake.unlock_bytes_while_active, 0)
 
+    def test_an_unanswered_read_costs_no_unlock_sequence(self):
+        fake = FakeKawari(stale_unlocks=1)
+        read = fake.read_memory
+        answers = iter([None])
+        with mock.patch.object(
+            fake, "read_memory", lambda a, n, timeout=1.0: next(answers, read(a, n))
+        ):
+            self.assertIsNotNone(kawari.probe(fake))
+
     def test_a_dma_that_never_finishes_gives_up(self):
         fake = FakeKawari(stall_dma=True)
         found = _a_kawari(fake)

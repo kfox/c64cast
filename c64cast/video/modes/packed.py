@@ -6,7 +6,7 @@ Everything here is about the picture, at whatever size the subclass's
 
 from __future__ import annotations
 
-from typing import TypedDict
+from typing import NamedTuple, TypedDict
 
 import cv2
 import numpy as np
@@ -18,6 +18,7 @@ from c64cast.video.palette import (
     DEFAULT_GRAY_PENALTY,
     PERCEPTUAL_DIST_SCALE,
     build_fade_lut,
+    palette_generation,
     quantize_distances_for,
 )
 
@@ -40,6 +41,12 @@ class PackedComposeBuffers(TypedDict):
     """``pixels`` is the picture row by row, two pixels a byte, the left one in
     the high nibble."""
 
+    pixels: np.ndarray
+
+
+class _Diffused(NamedTuple):
+    shaped: np.ndarray
+    settings: tuple[int, str, float]
     pixels: np.ndarray
 
 
@@ -84,6 +91,7 @@ class PackedPixelDisplayMode(DisplayMode):
         self._perceptual = bool(perceptual)
         self._dither_method = dither_method
         self._dither_strength = dither_strength
+        self._diffused: _Diffused | None = None
 
     @property
     def dither_strength(self) -> float:
@@ -118,10 +126,7 @@ class PackedPixelDisplayMode(DisplayMode):
         img = cv2.resize(frame, (width, height), interpolation=cv2.INTER_AREA)
         shaped = self.quantizer_input(img)
         if self._dither_method in ("floyd-steinberg", "atkinson"):
-            indices = error_diffuse(
-                shaped, C64_PALETTE_BGR, self._dither_method, self._dither_strength
-            )
-            return {"pixels": pack_pixels(indices)}
+            return {"pixels": self._error_diffused(shaped)}
         flat = shaped.reshape(-1, 3)
         offset_fn = ORDERED_DITHER_OFFSET_FNS.get(self._dither_method)
         if offset_fn is not None:
@@ -131,6 +136,18 @@ class PackedPixelDisplayMode(DisplayMode):
         scale = PERCEPTUAL_DIST_SCALE if self._perceptual else 1.0
         distances += penalty_for_shown_palette(_PALETTE_MODE, self._gray_penalty) * scale
         return {"pixels": pack_pixels(np.argmin(distances, axis=1))}
+
+    def _error_diffused(self, shaped: np.ndarray) -> np.ndarray:
+        """Kept for as long as the picture stands still: a slideshow composes
+        its slide again every frame, and the scan takes 0.15 s or more."""
+        settings = (palette_generation(), self._dither_method, self._dither_strength)
+        last = self._diffused
+        if last is None or last.settings != settings or not np.array_equal(last.shaped, shaped):
+            indices = error_diffuse(
+                shaped, C64_PALETTE_BGR, self._dither_method, self._dither_strength
+            )
+            last = self._diffused = _Diffused(shaped.copy(), settings, pack_pixels(indices))
+        return last.pixels
 
     def apply_fade(self, buffers: PackedComposeBuffers) -> PackedComposeBuffers:
         return {"pixels": fade_nibbles(buffers["pixels"], build_fade_lut(self._fade_lut_alpha))}

@@ -465,15 +465,20 @@ def _activate(bus: MemoryBus) -> bool:
     lands as a flags write, and 'V' and 'I' carry the persist bit. Only a
     $D03F that reads $FF gets the sequence. On hardware the first sequence
     after a deactivate does not take, while the second always has; a stock
-    VIC-II reads $FF through both."""
-    for sequences_left in (2, 1, 0):
+    VIC-II reads $FF through both. One unanswered read is asked again."""
+    sequences_left = 2
+    for _read in range(sequences_left + 2):
         flags = bus.read_memory(VIDEO_MEM_FLAGS, 1)
-        if flags and flags[0] != LOCKED:
+        if not flags:
+            continue
+        if flags[0] != LOCKED:
             return True
-        if flags and sequences_left:
-            for ch in UNLOCK:
-                bus.write_memory(f"{VIDEO_MEM_FLAGS:04X}", f"{ch:02X}")
-            bus.flush()
+        if not sequences_left:
+            return False
+        sequences_left -= 1
+        for ch in UNLOCK:
+            bus.write_memory(f"{VIDEO_MEM_FLAGS:04X}", f"{ch:02X}")
+        bus.flush()
     return False
 
 

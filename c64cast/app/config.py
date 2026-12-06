@@ -2119,7 +2119,7 @@ class ColorCfg:
         default="auto",
         metadata={
             "help": "Spatial dither applied before nearest-palette quantization "
-            "on mhires/mcm/hires. 'auto' picks the best method that's actually "
+            "on mhires/mcm/hires/kawari160. 'auto' picks the best method that's actually "
             "useful for the scene: floyd-steinberg (highest quality) for static "
             "scenes (slideshow), blue_noise (vectorized, temporally stable — no "
             "added shimmer, and no Bayer grid structure) for motion scenes "
@@ -2146,7 +2146,7 @@ class ColorCfg:
         default="auto",
         metadata={
             "help": "Color space for the nearest-palette match on the quantizing "
-            "modes (mcm/mhires/hires/petscii). 'perceptual' measures nearest-color "
+            "modes (mcm/mhires/hires/petscii/kawari160). 'perceptual' measures nearest-color "
             "in CIE-Lab (perceptually uniform — picks the color the eye calls "
             "closest, e.g. a warm gray → orange/brown, not muddy gray). 'rgb' is "
             "the classic brightness-weighted BGR metric. Both keep the "

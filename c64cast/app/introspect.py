@@ -976,6 +976,7 @@ def render_compat() -> str:
         "hires_edges": "h.edg",
         "hires": "hires",
         "mhires": "mhire",
+        "kawari160": "ka160",
         "mcm": "mcm",
         "petscii": "petsc",
         "blank": "blank",
