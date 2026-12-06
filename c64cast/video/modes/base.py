@@ -530,6 +530,24 @@ class DisplayMode:
     # multiplicatively with the transient `fade_alpha` — see `_fade_lut_alpha`.
     user_dim: float = 1.0
 
+    _palette_cue: int = 0
+
+    @property
+    def cues_palette_changes(self) -> bool:
+        """Whether a palette change can ride a frame: only a flip IRQ commits
+        frames, and starts the change as it does."""
+        return False
+
+    def cue_palette_change(self, cue: int) -> None:
+        """Have the commit that shows the next frame pushed start the palette
+        change `cue` names (modes_irq.KAWARI_PALETTE_CUE,
+        ULTIMATE_PALETTE_CUE)."""
+        self._palette_cue = cue
+
+    def _take_palette_cue(self) -> int:
+        cue, self._palette_cue = self._palette_cue, 0
+        return cue
+
     @property
     def drives_rec_from_host(self) -> bool:
         """True when push() programs the REU controller's registers

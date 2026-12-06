@@ -25,14 +25,14 @@ The display mode's color pipeline. A row's target is `mode.` and its name.
 
 | Parameter | Kind | Range or values | Declared by |
 |---|---|---|---|
-| `auto_fit_strength` | `scalar` | `0 – 1` | `mcm`, `mhires`, `petscii` |
+| `auto_fit_strength` | `scalar` | `0 – 1` | `base`, `kawari160`, `mcm`, `mhires`, `petscii` |
 | `background` | `choice` | `black`, `white`, `red`, `cyan`, `purple`, `green`, `blue`, `yellow`, `orange`, `brown`, `light red`, `dark gray`, `gray`, `light green`, `light blue`, `light gray` | `blank` |
 | `border` | `choice` | `black`, `white`, `red`, `cyan`, `purple`, `green`, `blue`, `yellow`, `orange`, `brown`, `light red`, `dark gray`, `gray`, `light green`, `light blue`, `light gray` | `blank` |
 | `cell_pick` | `choice` | `error-min`, `sample` | `hires` |
 | `cell_strategy` | `choice` | `frequency`, `luminance`, `contrast`, `error-min` | `mhires` |
-| `color_match` | `choice` | `rgb`, `perceptual` | `hires`, `mcm`, `mhires`, `petscii` |
-| `dither_method` | `choice` | `none`, `ordered`, `blue_noise`, `floyd-steinberg`, `atkinson` | `hires`, `mcm`, `mhires` |
-| `dither_strength` | `scalar` | `0 – 2` | `hires`, `mcm`, `mhires` |
+| `color_match` | `choice` | `rgb`, `perceptual` | `base`, `hires`, `kawari160`, `mcm`, `mhires`, `petscii` |
+| `dither_method` | `choice` | `none`, `ordered`, `blue_noise`, `floyd-steinberg`, `atkinson` | `base`, `hires`, `kawari160`, `mcm`, `mhires` |
+| `dither_strength` | `scalar` | `0 – 2` | `base`, `hires`, `kawari160`, `mcm`, `mhires` |
 | `motion_smoothing` | `scalar` | `0 – 1` | `mhires` |
 | `palette_mode` | `choice` | `percell`, `cheap`, `vivid`, `grayscale` | `mcm`, `mhires` |
 

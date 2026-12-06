@@ -24,7 +24,7 @@ def changed_spans(old: np.ndarray, new: np.ndarray, base: int, window: int) -> l
         start = int(changed[i])
         i = int(np.searchsorted(changed, start + window))
         end = int(changed[i - 1]) + 1
-        if runs and runs[-1][1] == start and (start - runs[-1][0]) % window == 0:
+        if runs and runs[-1][1] == start:
             runs[-1][1] = end
         else:
             runs.append([start, end])

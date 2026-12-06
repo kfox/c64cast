@@ -2667,6 +2667,14 @@ class SceneDacRateTest(unittest.TestCase):
                 st.set_scene_rate(12000, "petscii")
                 self.assertFalse(st.bitmap_scene, rate)
 
+    def test_a_kawaris_own_picture_has_no_badlines_and_stays_in_text_mode(self):
+        st = self._streamer(None)
+        with quiet_logging():
+            st.set_scene_rate(10000, "kawari160")
+            self.assertEqual((st.nmi.badlines, st.bitmap_scene), (False, False))
+            st.set_scene_rate(10000, "mhires")
+            self.assertEqual((st.nmi.badlines, st.bitmap_scene), (True, True))
+
     def test_a_set_rate_wins_even_at_the_default(self):
         for rate in (12000, 11025):
             st = self._streamer(rate)

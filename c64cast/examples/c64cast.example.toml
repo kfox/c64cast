@@ -1013,7 +1013,8 @@ force_palette_colors = 16
 # on firmware 3.15a+ or a C64 Ultimate on 1.2.1+; anything else is skipped with a warning. Not with
 # force_palette or flicker_tolerance. "auto" is "source" wherever it can be,
 # and quietly off elsewhere; quick playback (`c64cast MEDIA…`) defaults to it.
-hardware_palette = "off"
+# "default" is "auto" for a kawari160 scene and "off" for any other.
+hardware_palette = "default"
 #
 # hardware_palette_shots: with hardware_palette = "source", each shot of a
 # video gets its own 16 colors, fitted to its first two seconds and changed on
