@@ -97,9 +97,9 @@ def badline_tax_cycles(period: int, system: str) -> int:
     return -(-stalled // cycles_per_frame(system))
 
 
-def nmi_sample_store(latch: int, system: str) -> NmiSampleStore:
+def nmi_sample_store(latch: int, system: str, *, badlines: bool = True) -> NmiSampleStore:
     """Where and when the $D418 NMI routine stores each sample, armed at
-    `latch` on `system`."""
+    `latch` on `system`, under a picture that has `badlines` or not."""
     period = latch + 1
     return NmiSampleStore(
         addr=NMI_STORE_ADDR,
@@ -107,7 +107,7 @@ def nmi_sample_store(latch: int, system: str) -> NmiSampleStore:
         period_s=period / cpu_clock(system),
         free_cycles=period
         - NMI_HANDLER_CYCLES
-        - badline_tax_cycles(period, system)
+        - (badline_tax_cycles(period, system) if badlines else 0)
         - NMI_MAIN_PROGRAM_RESERVE_CYCLES,
     )
 
@@ -170,7 +170,12 @@ class NmiTimer:
         # sample_rate: in-session and per-process, NOT cleared by
         # reset_after_stop.
         self.mode: str | None = None
+        # Set with the scene's rate, ahead of every start().
+        self.badlines = True
         self.learned_latch: dict[tuple[str, int], int] = {}
+
+    def _sample_store(self, latch: int) -> NmiSampleStore:
+        return nmi_sample_store(latch, self._st.system, badlines=self.badlines)
 
     def nominal_latch(self) -> int:
         """CIA #2 Timer A latch for the NMI DAC consumer at sample_rate.
@@ -272,12 +277,12 @@ class NmiTimer:
         api = self._st.api
         shorter = latch < self.latch
         if shorter:
-            api.note_nmi_period(nmi_sample_store(latch, self._st.system))
+            api.note_nmi_period(self._sample_store(latch))
         self.latch = latch
         self._note_armed(latch)
         api.write_regs(f"{CIA2.TIMER_A_LO:04X}", latch & 0xFF, (latch >> 8) & 0xFF)
         if not shorter:
-            api.note_nmi_period(nmi_sample_store(latch, self._st.system))
+            api.note_nmi_period(self._sample_store(latch))
 
     def _note_armed(self, latch: int) -> None:
         self.fastest_latch = latch if self.fastest_latch <= 0 else min(self.fastest_latch, latch)
@@ -357,7 +362,7 @@ class NmiTimer:
             # Unverifiable without R, so retrying would just arm N times blind.
             self.arm_attempts = 1
             self.arm_once(latch)
-            self._st.api.note_nmi_consumer(True, nmi_sample_store(latch, self._st.system))
+            self._st.api.note_nmi_consumer(True, self._sample_store(latch))
             return
         for attempt in range(1, NMI_ARM_MAX_ATTEMPTS + 1):
             self.arm_attempts = attempt
@@ -373,7 +378,7 @@ class NmiTimer:
                     )
                 else:
                     log.debug("audio: NMI arm verified first attempt (R was $%04X)", before)
-                self._st.api.note_nmi_consumer(True, nmi_sample_store(latch, self._st.system))
+                self._st.api.note_nmi_consumer(True, self._sample_store(latch))
                 return
         log.warning(
             "audio: NMI consumer never started after %d arm attempts — audio will be "

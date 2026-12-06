@@ -1274,6 +1274,84 @@ class LockedSlicingBackendTest(unittest.TestCase):
                 assert lock is not None
                 self.assertEqual(lock[1], slice_bytes)
 
+    def test_a_picture_without_badlines_takes_longer_slices(self):
+        for system, with_badlines, without in (("NTSC", 36, 43), ("PAL", 34, 40)):
+            latch = nmi_latch_for_rate(10000, system)
+            for badlines, slice_bytes in ((True, with_badlines), (False, without)):
+                with self.subTest(system=system, badlines=badlines):
+                    lock = TeensyROMBackend._lock_for(
+                        nmi_sample_store(latch, system, badlines=badlines)
+                    )
+                    assert lock is not None
+                    self.assertEqual(lock[1], slice_bytes)
+
+    def _sent_batches(self, b: TeensyROMBackend, spans: list[tuple[int, bytes]]):
+        with mock.patch.object(b.tr, "write_spans") as send:
+            b.write_spans(spans)
+        return send.call_args_list
+
+    def test_spans_go_locked_in_order_and_cut_on_slices(self):
+        b, _ = self._locked()
+        assert b._lock is not None
+        store, size, wait = b._lock
+        self.assertEqual(b.span_window_bytes, size)
+        data = bytes(i % 251 for i in range(size * 100))
+        before = dict(b.stats)
+        calls = self._sent_batches(b, [(0x6000, data), (0xD039, b"\x01\x02\x08")])
+        self.assertEqual(len(calls), 3)
+        memory = bytearray(0x10000)
+        for call in calls:
+            batch, *shape = call.args
+            self.assertEqual((shape, call.kwargs), ([size, wait], {"lock_store": store}))
+            slices = sum(-(-len(d) // size) for _, d in batch)
+            self.assertLessEqual(slices, tr_api._SPANS_COMMAND_SLICES)
+            for address, part in batch:
+                memory[address : address + len(part)] = part
+        self.assertEqual(memory[0x6000 : 0x6000 + len(data)], data)
+        self.assertEqual(calls[-1].args[0][-1], (0xD039, b"\x01\x02\x08"))
+        self.assertEqual(b.stats["writes"] - before["writes"], 3)
+        self.assertEqual(b.stats["bytes"] - before["bytes"], len(data) + 3)
+
+    def test_many_short_spans_leave_room_for_the_lock_entry(self):
+        b, _ = self._backend(lock=True)
+        calls = self._sent_batches(b, [(0x6000 + 2 * i, b"\x01") for i in range(130)])
+        self.assertEqual([len(c.args[0]) for c in calls], [63, 63, 4])
+
+    def test_spans_go_whole_with_no_sample_player(self):
+        b, _ = self._backend(lock=True)
+        (call,) = self._sent_batches(b, [(0x6000, bytes(8000)), (0xC700, b"\x01")])
+        self.assertEqual(call.args, ([(0x6000, bytes(8000)), (0xC700, b"\x01")], 0, 0))
+
+    def test_refused_spans_go_one_write_each(self):
+        b, _ = self._locked()
+        spans = [(0x6000, bytes(b._lock[1] * 100 if b._lock else 0)), (0xC700, b"\x01")]
+        with (
+            mock.patch.object(
+                b.tr, "write_spans", side_effect=tr_dma.TRSpansRefused("held")
+            ) as ask,
+            mock.patch.object(b.tr, "write_segment") as segment,
+            self.assertLogs("c64cast.hw.teensyrom_api", level="INFO"),
+        ):
+            b.write_spans(spans)
+        ask.assert_called_once()
+        self.assertEqual(sum(len(c.args[1]) for c in segment.call_args_list), len(spans[0][1]) + 1)
+        self.assertEqual(segment.call_args.args, (0xC700, b"\x01"))
+        self.assertEqual(b.stats["errors"], 0)
+
+    def test_failed_spans_count_as_a_loss(self):
+        b, _ = self._locked()
+        mark = b.write_loss_mark()
+        with mock.patch.object(b.tr, "write_spans", side_effect=tr_dma.TRError("gone")):
+            b.write_spans([(0x6000, b"\x01")])
+        self.assertTrue(b.writes_lost_since(mark))
+
+    def test_spans_reach_the_write_listeners(self):
+        b, _ = self._locked()
+        seen: list[tuple[int, bytes]] = []
+        b.add_write_listener(lambda a, d: seen.append((a, d)))
+        self._sent_batches(b, [(0x6000, b"\x01"), (0xC700, b"\x02")])
+        self.assertEqual(seen, [(0x6000, b"\x01"), (0xC700, b"\x02")])
+
     def test_a_retuned_period_with_no_lock_stays_unsliced(self):
         b, t = self._backend(lock=True)
         b.note_nmi_period(_STORE)
