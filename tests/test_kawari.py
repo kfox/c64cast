@@ -358,6 +358,17 @@ class CompositeProbeTest(unittest.TestCase):
         assert found is not None
         self.assertIsNone(found.info.composite)
 
+    def test_an_unanswered_composite_read_leaves_the_composite_output_alone(self):
+        # 84 reads describe the Kawari, 80 more its composite values and the
+        # bytes between, and the 165th is the register the write test flips.
+        for answered in (100, 164):
+            with self.subTest(answered=answered):
+                bus = FakeKawari(overlay_reads_answered=answered)
+                found = kawari.probe(bus)
+                assert found is not None
+                self.assertIsNone(found.info.composite)
+                self.assertEqual(bus.composite(), _COMPOSITE)
+
     def test_the_probe_leaves_the_composite_values_as_they_were(self):
         bus = FakeKawari()
         kawari.probe(bus)
@@ -574,6 +585,29 @@ class KawariCompositeWriterTest(unittest.TestCase):
         assert back is not None
         self.assertEqual(self.bus.composite(), _COMPOSITE)
         self.assertEqual(back.info.composite, tuple(_COMPOSITE))
+
+    def test_a_record_with_a_short_composite_list_is_ignored(self):
+        self.writer.push(self.scene)
+        saved = json.loads(self.record.read_text())
+        saved["machine_composite"] = saved["machine_composite"][:-1]
+        self.record.write_text(json.dumps(saved))
+        found = kawari.probe(self.bus)
+        assert found is not None
+        self.assertIsNone(hp.put_back_a_dead_runs_kawari_palette(found, self.record))
+
+    def test_a_dead_runs_palette_goes_back_where_the_composite_registers_no_longer_take_a_write(
+        self,
+    ):
+        self.writer.push(self.scene)
+        self.bus.composite_registers = False
+        found = kawari.probe(self.bus)
+        assert found is not None
+        with self.assertLogs("c64cast.hw.hardware_palette", level="WARNING"):
+            back = hp.put_back_a_dead_runs_kawari_palette(found, self.record)
+        assert back is not None
+        self.assertIsNone(back.info.composite)
+        np.testing.assert_array_equal(hp._kawari_bgr(back), self.machine)
+        self.assertFalse(self.record.exists())
 
     def test_a_shot_changes_both_tables_in_one_copy(self):
         self.writer.load(self.scene, lambda: False)
