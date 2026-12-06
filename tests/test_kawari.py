@@ -567,6 +567,21 @@ class KawariCompositeWriterTest(unittest.TestCase):
         self.assertEqual(bus.composite(), _COMPOSITE)
         self.assertNotIn("machine_composite", json.loads(self.record.read_text()))
 
+    def test_without_composite_registers_a_shot_copies_only_the_rgb_table(self):
+        bus = FakeKawari(composite_registers=False)
+        found = kawari.probe(bus)
+        assert found is not None
+        writer = hp.KawariPaletteWriter(found, self.record, playback_reads=bus)
+        between = bytes(bus.overlay[0x80:0xA0])
+        writer.load(self.scene, lambda: False)
+        bus.cue()
+        writer.go(True)
+        bus.commit()
+        writer.ack(True)
+        self.assertEqual(bus.palette_6bit(), hp._kawari_channels(self.scene))
+        self.assertEqual(bytes(bus.overlay[0x80:0xA0]), between)
+        self.assertEqual(bus.composite(), _COMPOSITE)
+
     def test_staging_both_tables_takes_longer_to_load(self):
         self.assertEqual(self.writer.load_time_s, hp.COMPOSITE_LOAD_TIME_S)
         bus = FakeKawari(composite_registers=False)

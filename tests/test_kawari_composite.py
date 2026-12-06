@@ -81,6 +81,14 @@ class CompositeModelTest(unittest.TestCase):
         lumas = self.model.composite_for(table)[:16]
         self.assertGreaterEqual(min(lumas), min(_COMPOSITE[:16]))
 
+    def test_a_kawari_set_to_grays_gives_every_color_no_chroma(self):
+        composite = list(_COMPOSITE)
+        composite[32:] = [0] * 16
+        model = CompositeModel(_STOCK_RGB, composite)
+        table = _RGB.copy()
+        table[_RED] = (200, 40, 40)
+        self.assertEqual(model.composite_for(table)[32:], (0,) * 16)
+
     def test_a_color_near_one_of_the_table_lands_near_its_values(self):
         for color in (_RED, _BLUE):
             with self.subTest(color=color):
