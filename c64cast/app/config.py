@@ -1973,7 +1973,7 @@ class ColorCfg:
             "C64 gamut (faithful — hue preserved). A slideshow fits each image; "
             "a video converges on its opening frames and refits at shot cuts "
             "(auto_fit_shots), or fits from the whole-file "
-            'pre-scan that force_palette or hardware_palette = "source" runs. '
+            "pre-scan that force_palette or a fitted hardware_palette runs. "
             "Ignored by webcam scenes."
         },
     )
@@ -2100,7 +2100,7 @@ class ColorCfg:
     hardware_palette_shots: bool = field(
         default=True,
         metadata={
-            "help": "With hardware_palette = 'source', give each shot of a video "
+            "help": "With hardware_palette = 'auto' or 'source', give each shot of a video "
             "its own 16 colors instead of one set for the whole video: they are "
             "fitted to up to the shot's first two seconds while it waits in the "
             "decode buffer, fewer when the shot is due on screen sooner, and "

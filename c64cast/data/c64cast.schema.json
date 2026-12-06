@@ -703,7 +703,7 @@
         },
         "auto_fit": {
           "type": "boolean",
-          "description": "Per-source adaptive color fit for video + slideshow scenes: stretch the source's contrast + saturation to fill the C64 gamut (faithful \u2014 hue preserved). A slideshow fits each image; a video converges on its opening frames and refits at shot cuts (auto_fit_shots), or fits from the whole-file pre-scan that force_palette or hardware_palette = \"source\" runs. Ignored by webcam scenes.",
+          "description": "Per-source adaptive color fit for video + slideshow scenes: stretch the source's contrast + saturation to fill the C64 gamut (faithful \u2014 hue preserved). A slideshow fits each image; a video converges on its opening frames and refits at shot cuts (auto_fit_shots), or fits from the whole-file pre-scan that force_palette or a fitted hardware_palette runs. Ignored by webcam scenes.",
           "default": true
         },
         "auto_fit_strength": {
@@ -768,7 +768,7 @@
         },
         "hardware_palette_shots": {
           "type": "boolean",
-          "description": "With hardware_palette = 'source', give each shot of a video its own 16 colors instead of one set for the whole video: they are fitted to up to the shot's first two seconds while it waits in the decode buffer, fewer when the shot is due on screen sooner, and change on its first frame. A new set also comes where the picture drifts away from the current one, as in a dissolve. Shots shorter than 1.5 s on an Ultimate (1.35 s in a display mode other than a double-buffered bitmap one), or 0.5 s on a Kawari, keep the colors of the shot before. A Kawari follows shots only behind a TeensyROM+, in kawari160 or a double-buffered bitmap display mode; elsewhere a video keeps one palette. Video scenes only.",
+          "description": "With hardware_palette = 'auto' or 'source', give each shot of a video its own 16 colors instead of one set for the whole video: they are fitted to up to the shot's first two seconds while it waits in the decode buffer, fewer when the shot is due on screen sooner, and change on its first frame. A new set also comes where the picture drifts away from the current one, as in a dissolve. Shots shorter than 1.5 s on an Ultimate (1.35 s in a display mode other than a double-buffered bitmap one), or 0.5 s on a Kawari, keep the colors of the shot before. A Kawari follows shots only behind a TeensyROM+, in kawari160 or a double-buffered bitmap display mode; elsewhere a video keeps one palette. Video scenes only.",
           "default": true
         },
         "dither": {
@@ -2494,7 +2494,7 @@
               },
               "auto_fit": {
                 "type": "boolean",
-                "description": "Per-source adaptive color fit for video + slideshow scenes: stretch the source's contrast + saturation to fill the C64 gamut (faithful \u2014 hue preserved). A slideshow fits each image; a video converges on its opening frames and refits at shot cuts (auto_fit_shots), or fits from the whole-file pre-scan that force_palette or hardware_palette = \"source\" runs. Ignored by webcam scenes.",
+                "description": "Per-source adaptive color fit for video + slideshow scenes: stretch the source's contrast + saturation to fill the C64 gamut (faithful \u2014 hue preserved). A slideshow fits each image; a video converges on its opening frames and refits at shot cuts (auto_fit_shots), or fits from the whole-file pre-scan that force_palette or a fitted hardware_palette runs. Ignored by webcam scenes.",
                 "default": true
               },
               "auto_fit_strength": {
@@ -2559,7 +2559,7 @@
               },
               "hardware_palette_shots": {
                 "type": "boolean",
-                "description": "With hardware_palette = 'source', give each shot of a video its own 16 colors instead of one set for the whole video: they are fitted to up to the shot's first two seconds while it waits in the decode buffer, fewer when the shot is due on screen sooner, and change on its first frame. A new set also comes where the picture drifts away from the current one, as in a dissolve. Shots shorter than 1.5 s on an Ultimate (1.35 s in a display mode other than a double-buffered bitmap one), or 0.5 s on a Kawari, keep the colors of the shot before. A Kawari follows shots only behind a TeensyROM+, in kawari160 or a double-buffered bitmap display mode; elsewhere a video keeps one palette. Video scenes only.",
+                "description": "With hardware_palette = 'auto' or 'source', give each shot of a video its own 16 colors instead of one set for the whole video: they are fitted to up to the shot's first two seconds while it waits in the decode buffer, fewer when the shot is due on screen sooner, and change on its first frame. A new set also comes where the picture drifts away from the current one, as in a dissolve. Shots shorter than 1.5 s on an Ultimate (1.35 s in a display mode other than a double-buffered bitmap one), or 0.5 s on a Kawari, keep the colors of the shot before. A Kawari follows shots only behind a TeensyROM+, in kawari160 or a double-buffered bitmap display mode; elsewhere a video keeps one palette. Video scenes only.",
                 "default": true
               },
               "dither": {
