@@ -30,6 +30,24 @@ practice not read at all. Releases that ask nothing of anyone leave it out.
 Entries for the next release are one file each under `changelog.d/` (its
 README.md has the format), and are collected here when the release is cut.
 
+## [0.6.2] - 2026-12-05
+
+### Highlights
+
+- **Restarting c64cast right after a run on a TeensyROM+ keeps everything
+  working.** A run started within a second or two of the last one no longer
+  loses physical-keyboard control, the PAL/NTSC setting or the Kawari's colors.
+
+### Fixed
+
+- **A TeensyROM+ run started right after another no longer loses the keyboard
+  and the Kawari's colors.** The TR menu announces the SID it loads after a
+  reset, and a run that began within a second or two of the previous run's
+  closing reset could read that announcement as a reply. It then assumed
+  firmware without memory reads: no physical-keyboard control, NTSC timing on
+  a PAL machine, and the stock palette instead of the Kawari's. c64cast now
+  ignores the announcement.
+
 ## [0.6.1] - 2026-12-05
 
 ### Highlights
@@ -6673,7 +6691,8 @@ host-side code, real hardware for the pipeline. The one platform difference wort
 knowing is that `SIGHUP` config reload is POSIX-only; `POST /reload` on the
 control plane does the same thing everywhere.
 
-[Unreleased]: https://github.com/kfox/c64cast/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/kfox/c64cast/compare/v0.6.2...HEAD
+[0.6.2]: https://github.com/kfox/c64cast/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/kfox/c64cast/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/kfox/c64cast/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/kfox/c64cast/compare/v0.5.1...v0.5.2
