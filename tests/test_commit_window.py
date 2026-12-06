@@ -541,6 +541,27 @@ class CommitBudgetTest(unittest.TestCase):
                 own = next(t for n, t in events if n == "palette")
                 self.assertLessEqual(last, latest_safe_read_line(worst_case_cycles(own)))
 
+    def test_a_kawari_hires_flip_starts_its_palette_copy_before_the_picture(self):
+        def prime(mem):
+            mem[modes_irq.PALETTE_CUE_ADDR] = 1
+            mem[FRAME_TRACKER_ADDR + modes_irq.KAWARI_HIRES_TRACKER_OFF_READY] = 1
+
+        own = {
+            line: stamps[-1]
+            for line in range(FIRST_BADLINE)
+            if (
+                stamps := [
+                    t
+                    for name, t in run_commit(
+                        modes_irq.KAWARI_HIRES_FLIP_IRQ_HANDLER, prime=prime, line=line
+                    )
+                    if name == "palette"
+                ]
+            )
+        }
+        last = max(own)
+        self.assertLessEqual(last, latest_safe_read_line(worst_case_cycles(own[last])))
+
     def test_the_full_window_was_too_long_for_mhires(self):
         """Pins the measurement behind MHIRES_COMMIT_LAST_SAFE_LINE: the
         shared window's end, which the flip-only handlers keep, cannot carry

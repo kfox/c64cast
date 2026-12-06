@@ -38,7 +38,9 @@ from c64cast.video.modes_irq import (
     HOSTDMA_SWAP_IRQ_HANDLER,
     HOSTDMA_SWAP_REPORTING_IRQ_HANDLER,
     HOSTDMA_TRACKER_OFF_READY,
+    KAWARI_HIRES_COMMIT_LAST_SAFE_LINE,
     KAWARI_HIRES_FLIP_IRQ_HANDLER,
+    KAWARI_HIRES_TRACKER_OFF_READY,
     PAGE_FLIP_COMMIT_LAST_SAFE_LINE,
     PALETTE_CUE_ADDR,
     ULTIMATE_PALETTE_CUE,
@@ -153,6 +155,8 @@ class _HandlerHarness:
         self._run_field(mem, RASTER_VBLANK_LINE)
         self.assertEqual(writes, [(self.FLIP_REG, self.FLIP_TO)])
 
+
+class _UltimateCueHarness(_HandlerHarness):
     def _watch_ultimate(self, mem) -> list[tuple[int, int]]:
         """Every flip write and UCI control write, in order."""
         writes: list[tuple[int, int]] = []
@@ -181,7 +185,7 @@ class _HandlerHarness:
         self.assertEqual(mem[PALETTE_CUE_ADDR], ULTIMATE_PALETTE_CUE)
 
 
-class HostdmaGateTest(_HandlerHarness, unittest.TestCase):
+class HostdmaGateTest(_UltimateCueHarness, unittest.TestCase):
     CODE = HOSTDMA_SWAP_IRQ_HANDLER
     READY_OFF = HOSTDMA_TRACKER_OFF_READY
     TRACKER = [BG0, DD00_BANK_2, 0x00]
@@ -217,21 +221,53 @@ class HostdmaGateTest(_HandlerHarness, unittest.TestCase):
         self.assertFalse(self._still_staged(mem))
 
 
-class KawariHiresGateTest(HostdmaGateTest):
+class KawariHiresGateTest(_HandlerHarness, unittest.TestCase):
     CODE = KAWARI_HIRES_FLIP_IRQ_HANDLER
+    READY_OFF = KAWARI_HIRES_TRACKER_OFF_READY
     FLIP_REG = kawari.HIRES_BLOCK
     FLIP_TO = 2
-    TRACKER = [BG0, FLIP_TO, 0x00]
+    TRACKER = [FLIP_TO, 0x00]
+
+    def test_commits_only_inside_the_window(self):
+        last = KAWARI_HIRES_COMMIT_LAST_SAFE_LINE
+        for lines, commits in (
+            ((*IN_WINDOW[:-1], last), True),
+            ((last + 1, *OUT_OF_WINDOW), False),
+        ):
+            for line in lines:
+                with self.subTest(line=line):
+                    mem = self._memory()
+                    self._stage(mem)
+                    self._run_field(mem, line)
+                    self.assertEqual(self._committed(mem), commits)
+                    self.assertEqual(self._still_staged(mem), not commits)
+
+    def test_another_irq_source_flips_nothing(self):
+        mem = self._memory()
+        self._stage(mem)
+        self._run_field(mem, RASTER_VBLANK_LINE, raster=False)
+        self.assertFalse(self._committed(mem))
+
+    def test_a_frame_still_being_copied_waits(self):
+        for register in (kawari.DMA_COUNT, kawari.DMA_COUNT + 1):
+            with self.subTest(register=hex(register)):
+                mem = self._memory()
+                self._stage(mem)
+                mem[register] = 1
+                self._run_field(mem, RASTER_VBLANK_LINE)
+                self.assertFalse(self._committed(mem))
+                mem[register] = 0
+                self._run_field(mem, RASTER_VBLANK_LINE)
+                self.assertTrue(self._committed(mem))
 
     def test_the_vic_bank_is_left_alone(self):
         mem = self._memory()
         self._stage(mem)
         self._run_field(mem, RASTER_VBLANK_LINE)
-        self.assertTrue(self._committed(mem))
         self.assertEqual(mem[0xDD00], DD00_BANK_0)
 
 
-class FlickerGateTest(_HandlerHarness, unittest.TestCase):
+class FlickerGateTest(_UltimateCueHarness, unittest.TestCase):
     CODE = FLICKER_SWAP_IRQ_HANDLER
     READY_OFF = FLICKER_TRACKER_OFF_READY
     TRACKER = [BG0, DD00_BANK_2, 0x00, 0x00, D018_HIRES_PAGE_A, D018_HIRES_PAGE_B]

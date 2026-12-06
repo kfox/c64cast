@@ -188,6 +188,7 @@ _REGIONS: tuple[Region, ...] = (
             mi.FLICKER_SWAP_IRQ_HANDLER,
             mi.HOSTDMA_SWAP_REPORTING_IRQ_HANDLER,
             mi.FLICKER_SWAP_REPORTING_IRQ_HANDLER,
+            mi.KAWARI_HIRES_FLIP_IRQ_HANDLER,
         ),
         f"{_MI}:BANK_SWAP_IRQ_HANDLER_ADDR",
     ),

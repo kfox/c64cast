@@ -445,27 +445,114 @@ class HiresTest(unittest.TestCase):
         fake.stock = True
         self.assertFalse(found.enter_hires(kawari.HIRES_160X200, 1))
         self.assertFalse(found.fill_vram(0, 16, 0))
-        self.assertFalse(found.copy_from_dram(0x6000, 0, 16))
 
     def test_a_fill_sets_only_its_range(self):
         fake = FakeKawari()
         self.assertTrue(_a_kawari(fake).fill_vram(0x4000, 0x10, 0xAB))
         self.assertEqual(fake.vram[0x3FFF:0x4011], b"\0" + b"\xab" * 0x10 + b"\0")
 
-    def test_a_copy_reads_the_bank_dd00_selects(self):
+    def test_a_copy_reads_its_source_from_any_bank(self):
         fake = FakeKawari()
-        fake.ram[0xDD00] = 0x96  # bank 1
-        fake.ram[0x6000:0x6004] = b"\x12\x34\x56\x78"
-        fake.ram[0x2000:0x2004] = b"\xee" * 4
-        self.assertTrue(_a_kawari(fake).copy_from_dram(0x6000, 0x8000, 4))
-        self.assertEqual(fake.vram[0x8000:0x8004], b"\x12\x34\x56\x78")
+        _a_kawari(fake).enter_hires(kawari.HIRES_160X200, 1)
+        for src in (0x2000, 0x6000, 0xA000, 0xE000):
+            with self.subTest(src=hex(src)):
+                fake.ram[src : src + 4] = bytes([src >> 8, 2, 3, 4])
+                for address, data in kawari.dram_copy_spans(src, 0x8000, 4):
+                    fake.write_memory(f"{address:04X}", data.hex())
+                self.assertEqual(fake.vram[0x8000:0x8004], bytes([src >> 8, 2, 3, 4]))
 
     def test_a_dma_that_never_finishes_gives_up(self):
         fake = FakeKawari(stall_dma=True)
         found = _a_kawari(fake)
         with mock.patch.object(kawari, "DMA_WAIT_S", 0.01):
-            self.assertFalse(found.copy_from_dram(0x6000, 0, 4))
             self.assertFalse(found.fill_vram(0, 4, 0))
+
+
+class HiresPaletteTest(unittest.TestCase):
+    """The palette while a hires picture shows: every operation leaves the
+    registers active with both ports set to DMA, which the flip IRQ needs."""
+
+    def setUp(self):
+        self.bus = FakeKawari()
+        self.chip = _a_kawari(self.bus)
+        self.chip.enter_hires(kawari.HIRES_160X200, 1)
+        self.channels = [(i * 5) % 64 for i in range(kawari.PALETTE_CHANNELS)]
+        self.composite = [20 + i for i in range(16)] + [16 * i for i in range(16)] + list(range(16))
+        self._assert_ready_for_flips()
+
+    def _assert_ready_for_flips(self):
+        self.assertTrue(self.bus.active)
+        self.assertEqual(self.bus.flags, kawari.FLAGS_BOTH_PORTS_DMA)
+
+    def _flip_with_a_cue(self):
+        from c64cast.hw.asm6502 import assemble
+
+        code = assemble(kawari.COPY_HIRES_PALETTE_ASM, 0)
+        a = at = 0
+        while at < len(code):
+            operand = code[at + 1] | code[at + 2] << 8
+            if code[at] == 0xA9:  # LDA #
+                a, at = code[at + 1], at + 2
+            elif code[at] == 0xAD:  # LDA absolute
+                a, at = self.bus.ram[operand], at + 3
+            else:
+                self.assertEqual(code[at], 0x8D)  # STA absolute
+                self.bus._write(operand, a)
+                at += 3
+
+    def test_a_written_palette_lands_and_flips_go_on(self):
+        self.assertEqual(
+            self.chip.write_palette(self.channels, self.composite),
+            (*self.channels, *self.composite),
+        )
+        self._assert_ready_for_flips()
+
+    def test_a_palette_is_not_written_over_a_running_copy(self):
+        self.bus.dma_count = 8000
+        with mock.patch.object(kawari, "DMA_WAIT_S", 0.01):
+            self.assertIsNone(self.chip.write_palette(self.channels))
+        self._assert_ready_for_flips()
+
+    def test_a_staged_palette_shows_at_the_cued_flip(self):
+        spare_and_between = (*kawari._SPARE_OFFSETS, *kawari._BETWEEN_OFFSETS)
+        kept = [self.bus.overlay[o] for o in spare_and_between]
+        before = self.bus.palette_6bit()
+        for composite, shown in ((None, _COMPOSITE), (self.composite, self.composite)):
+            with self.subTest(composite=composite is not None):
+                self.assertTrue(self.chip.stage_palette(self.channels, lambda: False, composite))
+                self._assert_ready_for_flips()
+                self.assertEqual(self.bus.palette_6bit(), before)
+                # A frame's copy reuses every register between the staging and
+                # the cue.
+                for address, data in kawari.dram_copy_spans(0xE000, 0x4000, 8000):
+                    self.bus.write_memory(f"{address:04X}", data.hex())
+                self._flip_with_a_cue()
+                self.assertEqual(self.bus.palette_6bit(), self.channels)
+                self.assertEqual(self.bus.composite(), shown)
+                self.assertEqual([self.bus.overlay[o] for o in spare_and_between], kept)
+                self.assertTrue(self.chip.check_palette(self.channels, composite))
+                self.assertTrue(self.bus.active)
+                self.chip.write_palette(before)
+
+    def test_staging_waits_for_a_running_copy(self):
+        self.bus.dma_count = 8000
+        with mock.patch.object(kawari, "DMA_WAIT_S", 0.01):
+            self.assertFalse(self.chip.stage_palette(self.channels, lambda: False))
+        self.assertEqual(self.bus.dma_count, 8000)
+
+    def test_a_table_the_link_lost_is_not_staged(self):
+        write = self.bus.write_memory
+
+        def lossy(address: str, data_hex: str) -> None:
+            if int(address, 16) != kawari.HIRES_PALETTE_STAGING:
+                write(address, data_hex)
+
+        with mock.patch.object(self.bus, "write_memory", lossy):
+            self.assertFalse(self.chip.stage_palette(self.channels, lambda: False))
+
+    def test_a_dropped_palette_leaves_the_registers_active(self):
+        self.chip.drop_palette()
+        self._assert_ready_for_flips()
 
 
 class _KawariApi(FakeKawari):

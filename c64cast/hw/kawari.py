@@ -18,9 +18,12 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 
+from .c64 import CIA2
+from .spans import Span
 from .uci import MemoryBus
 
 log = logging.getLogger(__name__)
@@ -103,6 +106,31 @@ COPY_STAGED_PALETTE_ASM = f"""
             STA ${VIDEO_MEM_1_VAL:04X}
 """
 
+# Where a shot's table waits in C64 RAM on its way to PALETTE_SLOT while a
+# hires picture shows: VIC bank 1, clear of the DAC audio ring and of the half
+# frame kawari160 stages below it. The table's length follows it, since only a
+# Kawari whose composite registers take a write gets the longer one.
+HIRES_PALETTE_STAGING = 0x7F40
+HIRES_PALETTE_COUNT = HIRES_PALETTE_STAGING + COMPOSITE_COPY_BYTES
+# The copy COPY_STAGED_PALETTE_ASM starts, with nothing set up ahead of it, for
+# a hires picture's flip: the frame copies in between reuse every register
+# `stage_palette` would have set. Clobbers A.
+COPY_HIRES_PALETTE_ASM = "".join(
+    f"""
+            LDA {value}
+            STA ${register:04X}"""
+    for register, value in (
+        (VIDEO_MEM_FLAGS, f"#${FLAGS_BOTH_PORTS_DMA | FLAGS_OVERLAY:02X}"),
+        (VIDEO_MEM_2_ADDR, f"#${PALETTE_SLOT & 0xFF:02X}"),
+        (VIDEO_MEM_2_ADDR + 1, f"#${PALETTE_SLOT >> 8:02X}"),
+        (DMA_COUNT, f"${HIRES_PALETTE_COUNT:04X}"),
+        (DMA_COUNT + 1, "#$00"),
+        (VIDEO_MEM_1_ADDR, f"#${OVERLAY_PALETTE_RGB:02X}"),
+        (VIDEO_MEM_1_ADDR + 1, "#$00"),
+        (VIDEO_MEM_1_VAL, f"#${DMA_COPY_VMEM:02X}"),
+    )
+)
+
 _PALETTE_OFFSETS = tuple(
     OVERLAY_PALETTE_RGB + 4 * color + channel
     for color in range(PALETTE_COLORS)
@@ -155,12 +183,35 @@ class KawariInfo:
         return bool(self.cap_lo & CAP_HIRES)
 
 
+_VIC_BANKS = (
+    CIA2.PORT_A_BANK_0,
+    CIA2.PORT_A_BANK_1,
+    CIA2.PORT_A_BANK_2,
+    CIA2.PORT_A_BANK_3,
+)
+
+
+def dram_copy_spans(src: int, dest: int, count: int) -> list[Span]:
+    """The writes that start copying `count` bytes of C64 RAM at `src` to
+    video memory at `dest`, the trigger last. They select `src`'s VIC bank, so
+    they are for a hires picture, which no VIC bank shows through."""
+    return [
+        (CIA2.PORT_A, bytes([_VIC_BANKS[src >> 14]])),
+        (VIDEO_MEM_FLAGS, bytes([FLAGS_BOTH_PORTS_DMA])),
+        (DMA_COUNT, count.to_bytes(2, "little")),
+        (VIDEO_MEM_2_ADDR, (src & 0x3FFF).to_bytes(2, "little")),
+        (VIDEO_MEM_1_ADDR, dest.to_bytes(2, "little") + bytes([DMA_COPY_DRAM])),
+    ]
+
+
 class Kawari:
     """The run's one way into a Kawari's extra registers.
 
     Every user shares port A, port B and $D03F, so two of them interleaving
-    would corrupt each other's addresses; each operation holds the lock from
-    activation to deactivation.
+    would corrupt each other's addresses; each operation holds the lock until
+    it is done. Outside a hires mode it locks the registers again behind
+    itself. While one shows they stay active with both ports set to DMA, which
+    is what the flip IRQ's block store and copy-count test need.
 
     Each palette operation takes the 48 6-bit RGB channels (R, G, B for colors
     0-15) and, on a Kawari whose `info.composite` is set, the 48 composite
@@ -170,6 +221,7 @@ class Kawari:
         self._bus = bus
         self.info = info
         self._lock = threading.Lock()
+        self._hires = False
 
     def with_info(self, info: KawariInfo) -> Kawari:
         """This Kawari, taken to be in the state `info` describes."""
@@ -179,12 +231,15 @@ class Kawari:
         self, channels: Sequence[int], composite: Sequence[int] | None = None
     ) -> tuple[int, ...] | None:
         """Write the palette and read it back, channels then composite values,
-        or None when the Kawari would not activate or a read went unanswered.
-        Deactivated again either way."""
+        or None when the Kawari would not activate, a hires copy did not finish
+        or a read went unanswered."""
         writes = _palette_writes(channels, composite)
         bus = self._bus
         with self._lock:
             if not _activate(bus):
+                return None
+            # The overlay flag would redirect a frame copy still running.
+            if self._hires and not _wait_for_dma(bus):
                 return None
             try:
                 _write_flags(bus, FLAGS_OVERLAY)
@@ -194,7 +249,7 @@ class Kawari:
                     _write_overlay(bus, offset, value)
                 read = _read_palette(bus, writes)
             finally:
-                _deactivate(bus)
+                self._release()
         return read
 
     def stage_palette(
@@ -203,11 +258,12 @@ class Kawari:
         stop: Callable[[], bool],
         composite: Sequence[int] | None = None,
     ) -> bool:
-        """Put the palette in video memory and set up the copy that
-        `COPY_STAGED_PALETTE_ASM` starts. False when the Kawari would not
-        activate or `stop` cut the staging short; `drop_palette` then owes it
-        a deactivate. Left active either way: the copy is the C64's three
-        writes, and the registers must hold this setup until it has run."""
+        """Put the palette in video memory for the copy a flip starts:
+        `COPY_STAGED_PALETTE_ASM`, whose registers this sets up and which must
+        hold that setup until it has run, or `COPY_HIRES_PALETTE_ASM` while a
+        hires picture shows. False when the Kawari would not take it or `stop`
+        cut the staging short; `drop_palette` then owes it a deactivate. Left
+        active either way."""
         table = bytearray(PALETTE_BYTES)
         table[3::4] = bytes(self.info.palette_spare)
         for i, value in enumerate(channels):
@@ -217,6 +273,8 @@ class Kawari:
             table += bytes(v & mask for v, mask in zip(composite, _COMPOSITE_MASKS, strict=True))
         bus = self._bus
         with self._lock:
+            if self._hires:
+                return not stop() and self._stage_hires_palette(bytes(table))
             if not _activate(bus):
                 return False
             _write_flags(bus, FLAGS_PORT_A_INC)
@@ -233,14 +291,34 @@ class Kawari:
             bus.flush()
         return True
 
+    def _stage_hires_palette(self, table: bytes) -> bool:
+        """By way of C64 RAM, in one write and one copy: a write a byte to the
+        data register would hold the frames back for longer than a frame."""
+        bus = self._bus
+        staged = table.ljust(COMPOSITE_COPY_BYTES, b"\0") + bytes([len(table)])
+        bus.write_memory(f"{HIRES_PALETTE_STAGING:04X}", staged.hex())
+        bus.flush()
+        # `check_palette` does not read a hires palette back, so this is where
+        # a write the link lost shows.
+        if bus.read_memory(HIRES_PALETTE_STAGING, len(staged)) != staged:
+            return False
+        if not _wait_for_dma(bus):
+            return False
+        for address, data in dram_copy_spans(HIRES_PALETTE_STAGING, PALETTE_SLOT, len(table)):
+            bus.write_memory(f"{address:04X}", data.hex())
+        return _wait_for_dma(bus)
+
     def check_palette(
         self, channels: Sequence[int], composite: Sequence[int] | None = None
     ) -> bool:
-        """Whether the palette now holds `channels` and `composite`;
-        deactivates either way."""
+        """Whether the palette now holds `channels` and `composite`. Not read
+        back while a hires picture shows, where the reads would stall it for
+        0.1 s or more."""
         writes = _palette_writes(channels, composite)
         bus = self._bus
         with self._lock:
+            if self._hires:
+                return True
             try:
                 _write_flags(bus, FLAGS_OVERLAY)
                 read = _read_palette(bus, writes)
@@ -250,27 +328,37 @@ class Kawari:
 
     def drop_palette(self) -> None:
         with self._lock:
-            _deactivate(self._bus)
+            if not self._hires:
+                _deactivate(self._bus)
 
     def enter_hires(self, mode: int, block: int) -> bool:
-        """Show `mode` from video memory block `block`. Left active, so a C64
-        raster IRQ can write the block register at each flip. False when the
-        Kawari would not activate."""
+        """Show `mode` from video memory block `block`, and keep the extra
+        registers active until `leave_hires`. False when the Kawari would not
+        activate."""
         bus = self._bus
         with self._lock:
             if not _activate(bus):
                 return False
             bus.write_memory(f"{HIRES_BLOCK:04X}", f"{block:02X}")
             bus.write_memory(f"{HIRES_MODE:04X}", f"{mode:02X}")
-            bus.flush()
+            self._hires = True
+            self._release()
         return True
 
     def leave_hires(self) -> None:
         bus = self._bus
         with self._lock:
+            self._hires = False
             if _activate(bus):
                 bus.write_memory(f"{HIRES_MODE:04X}", "0000")
             _deactivate(bus)
+
+    @contextmanager
+    def frame_copies(self) -> Iterator[None]:
+        """Keep every other user off the registers while a hires frame's
+        copies (`dram_copy_spans`) are set up and waited on."""
+        with self._lock:
+            yield
 
     def fill_vram(self, dest: int, count: int, value: int) -> bool:
         """Set `count` bytes of video memory from `dest` to `value`. False
@@ -286,20 +374,12 @@ class Kawari:
             bus.write_memory(f"{VIDEO_MEM_1_VAL:04X}", f"{DMA_FILL_VMEM:02X}")
             return _wait_for_dma(bus)
 
-    def copy_from_dram(self, src: int, dest: int, count: int) -> bool:
-        """Copy `count` bytes of C64 RAM at `src`, in the VIC bank $DD00
-        selects, to video memory at `dest`. False when the Kawari would not
-        activate or the copy did not finish."""
-        bus = self._bus
-        with self._lock:
-            if not _activate(bus):
-                return False
-            _write_flags(bus, FLAGS_BOTH_PORTS_DMA)
-            _write_word(bus, VIDEO_MEM_1_ADDR, dest)
-            _write_word(bus, VIDEO_MEM_2_ADDR, src)
-            _write_word(bus, DMA_COUNT, count)
-            bus.write_memory(f"{VIDEO_MEM_1_VAL:04X}", f"{DMA_COPY_DRAM:02X}")
-            return _wait_for_dma(bus)
+    def _release(self) -> None:
+        if self._hires:
+            _write_flags(self._bus, FLAGS_BOTH_PORTS_DMA)
+            self._bus.flush()
+        else:
+            _deactivate(self._bus)
 
 
 def _palette_writes(
