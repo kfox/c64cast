@@ -46,8 +46,10 @@ from c64cast.hw.teensyrom_api import TeensyROMBackend
 from c64cast.hw.teensyrom_dma import (
     DRIVE_SD,
     TOK_ACK,
+    TOK_BAD_SID,
     TOK_FAIL,
     TOK_FW_FULL,
+    TOK_GOOD_SID,
     TOK_READ_C64_MEM,
     TOK_RETRY,
     TOK_WRITE_REU,
@@ -151,6 +153,21 @@ class FramingTest(unittest.TestCase):
         self.client.write_segment(0xD020, b"\x0e")
         # 0x64FB, addr $D020, len 1, data 0x0E
         self.assertEqual(self.t.sent, bytes([0x64, 0xFB, 0xD0, 0x20, 0x00, 0x01, 0x0E]))
+
+    def test_a_sid_load_token_ahead_of_the_ack_is_skipped(self):
+        for sid_token in (TOK_GOOD_SID, TOK_BAD_SID):
+            with self.subTest(token=hex(sid_token)):
+                self.t.queue_token(sid_token)
+                self.t.queue_token(TOK_ACK)
+                self.client.write_segment(0xC000, b"\x01")
+                self.t.queue_token(TOK_ACK)
+                self.client.write_segment(0xC001, b"\x02")
+
+    def test_a_sid_load_token_ahead_of_a_read_reply_is_skipped(self):
+        self.t.queue_token(TOK_GOOD_SID)
+        self.t.queue_token(TOK_ACK)
+        self.t.queue_raw(b"\xe2\xfc")
+        self.assertEqual(self.client.read_segment(0xFFFC, 2), b"\xe2\xfc")
 
     def test_write_segment_nak_raises(self):
         self.t.queue_token(TOK_FAIL)

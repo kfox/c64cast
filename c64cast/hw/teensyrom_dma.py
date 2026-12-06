@@ -33,8 +33,10 @@ command, and every command is acknowledged (`AckToken 0x64CC` / `FailToken
 Wire byte order is asymmetric — see `TRClient._u16` / `_read_token`.
 
 The TR also emits unsolicited status text/tokens around reset + menu
-transitions (e.g. a GoodSID token after boot); `TRClient._drain_stale` clears
-those before control commands so they aren't misread as an ack.
+transitions; `TRClient._drain_stale` clears those before control commands so
+they aren't misread as an ack. The menu's SID-load tokens (GoodSID after a
+reset boots it) can arrive at any point, so `TRClient._read_token` skips them
+wherever a reply is read.
 
 Two transports share the framing via the `TRTransport` byte-I/O interface:
 `SerialTransport` (pyserial, the `tr` extra) and `TcpTransport` (stdlib
@@ -81,6 +83,8 @@ TOK_FW_CHECK = 0x64E0
 TOK_ACK = 0x64CC
 TOK_FAIL = 0x9B7F
 TOK_RETRY = 0x9B7E
+TOK_BAD_SID = 0x9B80
+TOK_GOOD_SID = 0x9B81
 TOK_FW_MINIMAL = 0x64E1
 TOK_FW_FULL = 0x64E2
 
@@ -808,9 +812,18 @@ class TRClient:
         )
 
     def _read_token(self) -> int:
-        """Read a 16-bit reply token. Replies are little-endian (LSB first)."""
-        lo, hi = self.transport.recv_exact(2)
-        return lo | (hi << 8)
+        """Read a 16-bit reply token. Replies are little-endian (LSB first).
+
+        The menu sends a SID-load token whenever it loads a SID, which it does
+        on its own after a reset boots it, without any command: a run started
+        within a second or two of another's closing reset gets it where its
+        first replies are due. No command c64cast sends is answered with one."""
+        while True:
+            lo, hi = self.transport.recv_exact(2)
+            tok = lo | (hi << 8)
+            if tok not in (TOK_GOOD_SID, TOK_BAD_SID):
+                return tok
+            log.debug("teensyrom: skipped the menu's SID-load token 0x%04X", tok)
 
     def _drain_stale(self, quiet_s: float = 0.3) -> None:
         """Discard any unsolicited bytes sitting in the receive buffer before
