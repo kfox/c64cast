@@ -30,6 +30,38 @@ practice not read at all. Releases that ask nothing of anyone leave it out.
 Entries for the next release are one file each under `changelog.d/` (its
 README.md has the format), and are collected here when the release is cut.
 
+## [0.6.1] - 2026-12-05
+
+### Highlights
+
+- **Video no longer stays gray after a shot's colors fail to load.** On a
+  Kawari or an Ultimate with `hardware_palette = "source"`, a shot palette that
+  failed to load partway through a video used to leave that shot's colors on
+  the machine for the rest of the run, which could turn the rest of a film
+  mostly gray. The machine's own palette now goes back on.
+
+- **A TeensyROM+ on Ethernet rides out network stalls.** A stall of a couple
+  of seconds no longer leaves the link answering the wrong commands, which
+  could pause, skip or change the palette mode as if SHIFT, C= or CTRL had been
+  pressed. Playback picks up again within seconds, with sound and picture still
+  in step.
+
+### Fixed
+
+- When a shot's palette push failed partway through a video (for example over a stalled link), c64cast stopped pushing palettes but left the last shot's colors on the Ultimate or Kawari. The rest of the video was then drawn for the machine's own palette and shown through that shot's. It now puts the machine's own palette back when it stops pushing, and says so if that fails too.
+
+- **A TeensyROM+ on Ethernet no longer gets out of step after a network stall.**
+  When the network held the link for more than about two seconds, the replies it
+  had held arrived after c64cast had stopped waiting for them and were read as
+  the answers to later commands. The keyboard poller could then see SHIFT, C= or
+  CTRL held down that nobody pressed, and cycle the picture's color style (into
+  grayscale and back), pause the show or skip a scene. c64cast now opens a new
+  connection when a command's reply does not come, so a late reply can no longer
+  be read as another command's.
+  The keyboard poller also counts SHIFT, C= or CTRL as pressed only when two
+  polls in a row see it while the link is healthy, so a press now has to last
+  0.1 to 0.2 s.
+
 ## [0.6.0] - 2026-11-28
 
 ### Highlights
@@ -6641,7 +6673,8 @@ host-side code, real hardware for the pipeline. The one platform difference wort
 knowing is that `SIGHUP` config reload is POSIX-only; `POST /reload` on the
 control plane does the same thing everywhere.
 
-[Unreleased]: https://github.com/kfox/c64cast/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/kfox/c64cast/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/kfox/c64cast/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/kfox/c64cast/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/kfox/c64cast/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/kfox/c64cast/compare/v0.5.0...v0.5.1
