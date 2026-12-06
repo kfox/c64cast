@@ -758,14 +758,13 @@
         },
         "hardware_palette": {
           "type": "string",
-          "description": "Re-choose the machine's own 16 colors for each scene. 'source' fits 11 of them to the scene's content (the black, white and three grays stay the machine's) and pushes them to the machine before the scene paints; quantization, dither and fades then aim at exactly those colors, and the machine's palette is put back before the next scene that does not use it, and at exit. Against those colors, the built-in shaping meant for the machine's palette is left out: the saturation lift, the default channel_boost and the built-in gold band; a channel_boost or hue_corrections the config sets still apply. Video and slideshow scenes only, since they can see their content first. Needs an Ultimate 64 on firmware 3.15a or newer, a C64 Ultimate on 1.2.1 or newer, or a C64 whose VIC-II is a Kawari with a configurable RGB palette; elsewhere it is skipped with a warning. Cannot be combined with force_palette or flicker_tolerance. 'auto' is 'source' wherever it can be: it is quietly off on a machine that cannot push colors and on a scene using force_palette or flicker_tolerance. 'default' is 'auto' for a kawari160 scene and 'off' for any other. Quick playback defaults to 'auto'.",
+          "description": "Re-choose the machine's own 16 colors for each scene. 'source' fits 11 of them to the scene's content (the black, white and three grays stay the machine's) and pushes them to the machine before the scene paints; quantization, dither and fades then aim at exactly those colors, and the machine's palette is put back before the next scene that does not use it, and at exit. Against those colors, the built-in shaping meant for the machine's palette is left out: the saturation lift, the default channel_boost and the built-in gold band; a channel_boost or hue_corrections the config sets still apply. Video and slideshow scenes only, since they can see their content first. Needs an Ultimate 64 on firmware 3.15a or newer, a C64 Ultimate on 1.2.1 or newer, or a C64 whose VIC-II is a Kawari with a configurable RGB palette; elsewhere it is skipped with a warning. Cannot be combined with force_palette or flicker_tolerance. 'auto' (default) is 'source' wherever it can be: it is quietly off on a machine that cannot push colors and on a scene using overlays, force_palette or flicker_tolerance. 'off' keeps the machine's own colors.",
           "enum": [
-            "default",
-            "off",
+            "auto",
             "source",
-            "auto"
+            "off"
           ],
-          "default": "default"
+          "default": "auto"
         },
         "hardware_palette_shots": {
           "type": "boolean",
@@ -2550,14 +2549,13 @@
               },
               "hardware_palette": {
                 "type": "string",
-                "description": "Re-choose the machine's own 16 colors for each scene. 'source' fits 11 of them to the scene's content (the black, white and three grays stay the machine's) and pushes them to the machine before the scene paints; quantization, dither and fades then aim at exactly those colors, and the machine's palette is put back before the next scene that does not use it, and at exit. Against those colors, the built-in shaping meant for the machine's palette is left out: the saturation lift, the default channel_boost and the built-in gold band; a channel_boost or hue_corrections the config sets still apply. Video and slideshow scenes only, since they can see their content first. Needs an Ultimate 64 on firmware 3.15a or newer, a C64 Ultimate on 1.2.1 or newer, or a C64 whose VIC-II is a Kawari with a configurable RGB palette; elsewhere it is skipped with a warning. Cannot be combined with force_palette or flicker_tolerance. 'auto' is 'source' wherever it can be: it is quietly off on a machine that cannot push colors and on a scene using force_palette or flicker_tolerance. 'default' is 'auto' for a kawari160 scene and 'off' for any other. Quick playback defaults to 'auto'.",
+                "description": "Re-choose the machine's own 16 colors for each scene. 'source' fits 11 of them to the scene's content (the black, white and three grays stay the machine's) and pushes them to the machine before the scene paints; quantization, dither and fades then aim at exactly those colors, and the machine's palette is put back before the next scene that does not use it, and at exit. Against those colors, the built-in shaping meant for the machine's palette is left out: the saturation lift, the default channel_boost and the built-in gold band; a channel_boost or hue_corrections the config sets still apply. Video and slideshow scenes only, since they can see their content first. Needs an Ultimate 64 on firmware 3.15a or newer, a C64 Ultimate on 1.2.1 or newer, or a C64 whose VIC-II is a Kawari with a configurable RGB palette; elsewhere it is skipped with a warning. Cannot be combined with force_palette or flicker_tolerance. 'auto' (default) is 'source' wherever it can be: it is quietly off on a machine that cannot push colors and on a scene using overlays, force_palette or flicker_tolerance. 'off' keeps the machine's own colors.",
                 "enum": [
-                  "default",
-                  "off",
+                  "auto",
                   "source",
-                  "auto"
+                  "off"
                 ],
-                "default": "default"
+                "default": "auto"
               },
               "hardware_palette_shots": {
                 "type": "boolean",

@@ -1010,11 +1010,12 @@ force_palette_colors = 16
 # white and the three grays stay the machine's own) and pushes them to the
 # Ultimate before the scene paints, then puts the machine's palette back
 # before the next scene that does not use it, and at exit. Needs an Ultimate 64
-# on firmware 3.15a+ or a C64 Ultimate on 1.2.1+; anything else is skipped with a warning. Not with
-# force_palette or flicker_tolerance. "auto" is "source" wherever it can be,
-# and quietly off elsewhere; quick playback (`c64cast MEDIA…`) defaults to it.
-# "default" is "auto" for a kawari160 scene and "off" for any other.
-hardware_palette = "default"
+# on firmware 3.15a+, a C64 Ultimate on 1.2.1+, or a VIC-II Kawari with a
+# configurable palette; anything else is skipped with a warning. Not with
+# force_palette or flicker_tolerance. "auto" (the default) is "source" wherever
+# it can be, and quietly off elsewhere and in a scene with overlays. "off" keeps
+# the machine's own colors.
+hardware_palette = "auto"
 #
 # hardware_palette_shots: with hardware_palette = "source", each shot of a
 # video gets its own 16 colors, fitted to its first two seconds and changed on

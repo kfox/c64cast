@@ -13,7 +13,7 @@ import numpy as np
 from test_kawari import FakeKawari
 
 from c64cast.app import scene_factory
-from c64cast.app.config import Config, SceneCfg, scene_color
+from c64cast.app.config import Config, SceneCfg
 from c64cast.hw import kawari
 from c64cast.hw.backend import C64Backend
 from c64cast.video.modes import kawari160 as k160
@@ -316,19 +316,3 @@ class WiringTest(unittest.TestCase):
             s = SceneCfg(type="generative", audio_source="sid", file=tune.name, display="kawari160")
             with self.assertRaisesRegex(ValueError, "IRQ"):
                 scene_factory._validate_generative(s, cfg)
-
-    def test_its_scenes_choose_their_own_colors_unless_told_not_to(self):
-        for authored, scene_key, display, wanted in (
-            ("default", None, "kawari160", "auto"),
-            ("default", None, "mhires", "default"),
-            ("off", None, "kawari160", "off"),
-            ("default", "off", "kawari160", "off"),
-            ("off", "default", "kawari160", "auto"),
-        ):
-            with self.subTest(authored=authored, scene=scene_key, display=display):
-                cfg = Config()
-                cfg.color.hardware_palette = authored
-                color = {} if scene_key is None else {"hardware_palette": scene_key}
-                s = SceneCfg(type="video", display=display, color=color)
-                self.assertEqual(scene_color(cfg, s).hardware_palette, wanted)
-                self.assertEqual(cfg.color.hardware_palette, authored)

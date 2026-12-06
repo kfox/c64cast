@@ -299,7 +299,7 @@ Every name c64cast answers to — 476 of them — and the pages that discuss eac
 <!-- table: index -->
 | Term | See |
 |---|---|
-| `kawari160` | [The Seven Display Modes (3)](04-display-pipeline.md#the-seven-display-modes), [Choosing the Sixteen — `hardware_palette` (3)](04-display-pipeline.md#choosing-the-sixteen--hardware_palette), [`blank` (B)](21-appendix-b-scene-types.md#blank) |
+| `kawari160` | [The Seven Display Modes (3)](04-display-pipeline.md#the-seven-display-modes), [`blank` (B)](21-appendix-b-scene-types.md#blank), [`generative` (B)](21-appendix-b-scene-types.md#generative) |
 
 ## L
 

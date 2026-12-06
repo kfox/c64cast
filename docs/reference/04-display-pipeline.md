@@ -423,10 +423,10 @@ c64cast change the sixteen themselves, for the length of a scene:
 
 ```toml
 [color]
-hardware_palette = "source"   # "default" | "off" | "auto"
+hardware_palette = "auto"   # "source" | "off"
 ```
 
-With `"source"`, a `video` or `slideshow` scene fits the palette to its own
+With `"auto"`, the default, or `"source"`, a `video` or `slideshow` scene fits the palette to its own
 content before it paints, pushes it to the machine, and points the whole
 pipeline at it — the nearest-color search, `dither`, `color_match` and the
 fades all aim at exactly what the machine now emits. Black, white and the three
@@ -447,17 +447,15 @@ error falls to about a third of what the Ultimate's own table gives.
 | **Not with** | `force_palette`, which also re-chooses a scene's colors, or a `flicker_tolerance` other than `"off"`, whose blends are measured against the machine's fixed palette. The configuration is refused, in a performance clip's `color` too |
 | **Needs** | An Ultimate 64 on firmware 3.15a or newer or a C64 Ultimate on 1.2.1 or newer, with the Command Interface on; or a C64 whose VIC-II is a Kawari whose capabilities include a configurable RGB palette. A C64 Ultimate on 1.1.0, older firmware, any other machine, an ensemble, and `--skip-probe` all render exactly as without it, after one warning saying why |
 
-Set it per scene in a `[scenes.color]` sub-table to use it on one video and not
-the next.
+Set it to `"off"` in a `[scenes.color]` sub-table to keep the machine's colors
+for one video and not the next.
 
 `"auto"` is `"source"` wherever it can be. Where `"source"` would warn (another
 machine, older firmware, an ensemble, `--skip-probe`) it logs at info instead,
 and next to `force_palette` or a `flicker_tolerance` it is off for that scene
-rather than refused. Quick playback defaults to `"auto"`, below the machine
-settings, so a `[color]` table saved there still wins.
-
-`"default"`, the value when nothing sets it, is `"auto"` for a `kawari160`
-scene and `"off"` for any other.
+rather than refused. It is also off for a scene with overlays: their colored
+text would take the nearest fitted color, which can be too dark to read and
+changes with every shot. `"source"` fits the colors there too.
 
 ## Motion Smoothing and Fades
 
