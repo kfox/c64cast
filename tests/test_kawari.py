@@ -17,11 +17,20 @@ import numpy as np
 from c64cast.app.config import Config, SceneCfg
 from c64cast.hw import hardware_palette as hp
 from c64cast.hw import hw_provision, kawari
+from c64cast.hw.kawari_composite import CompositeModel
 from c64cast.video import modes_irq
 
 # 6-bit channels as the hardware reported them, with a set high bit on white's
 # unused upper bits to show they are masked off.
 _PALETTE_6BIT = [(0, 0, 0), (0xFF, 63, 63), (43, 10, 10), (24, 54, 51)] + [(8, 16, 32)] * 12
+# Composite values as a Kawari Large on firmware 1.19 reported them: 16
+# lumas, 16 phases, 16 amplitudes.
+_COMPOSITE = (
+    [8, 63, 42, 55, 45, 51, 37, 59, 45, 37, 51, 42, 50, 59, 50, 55]
+    + [0, 0, 80, 208, 32, 160, 241, 128, 96, 112, 80, 0, 0, 160, 241, 0]
+    + [0, 0, 13, 10, 12, 11, 11, 15, 15, 11, 12, 0, 0, 13, 13, 0]
+)
+_BLACK_LEVEL, _BURST = 0x0C, 0x0C
 
 
 class FakeKawari:
@@ -30,6 +39,9 @@ class FakeKawari:
     `stale_unlocks` is how many unlock sequences are ignored before one takes:
     on hardware the first after a deactivate never did. A write to overlay
     offset `drop_offset` is lost, as a TeensyROM+ write the link absorbed is.
+    Without `composite_registers`, the composite registers ignore writes and
+    a read of one answers with the last byte read, as on a build without
+    them or one whose EEPROM bank names another chip model.
 
     Video memory, port A's auto-increment and the VMEM copy (into the overlay
     too) follow the Kawari's register doc; `copies` counts the copies. Any
@@ -49,6 +61,7 @@ class FakeKawari:
         drop_offset: int | None = None,
         version: tuple[int, int] = (1, 17),
         lose_trigger: bool = False,
+        composite_registers: bool = True,
     ):
         self.stock = stock
         self.overlay_reads_answered = overlay_reads_answered
@@ -63,6 +76,10 @@ class FakeKawari:
         self.overlay[kawari.OVERLAY_VERSION : kawari.OVERLAY_VERSION + 2] = bytes(version)
         self.overlay[kawari.OVERLAY_CAP_LO] = cap_lo
         self.overlay[kawari.OVERLAY_VARIANT : kawari.OVERLAY_VARIANT + 6] = b"MAINLG"
+        self.overlay[kawari.OVERLAY_LUMA : kawari.OVERLAY_COMPOSITE_END] = bytes(_COMPOSITE)
+        self.overlay[0x80:0x82] = bytes([_BLACK_LEVEL, _BURST])
+        self.composite_registers = composite_registers
+        self.last_read = 0
         for i, rgb in enumerate(_PALETTE_6BIT):
             self.overlay[
                 kawari.OVERLAY_PALETTE_RGB + 4 * i : kawari.OVERLAY_PALETTE_RGB + 4 * i + 3
@@ -130,7 +147,7 @@ class FakeKawari:
         elif addr == kawari.VIDEO_MEM_1_VAL and self.flags & kawari.FLAGS_OVERLAY:
             if self.port_addr == self.drop_offset:
                 self.drop_offset = None
-            else:
+            elif self._takes(self.port_addr & 0xFF):
                 self.overlay[self.port_addr & 0xFF] = value
         elif addr == kawari.VIDEO_MEM_1_VAL:
             self.vram[self.port_addr] = value
@@ -144,10 +161,14 @@ class FakeKawari:
         for i in range(self.dma_count):
             value = self.vram[(self.port_b_addr + i) & 0xFFFF]
             if self.flags & kawari.FLAGS_OVERLAY:
-                self.overlay[(self.port_addr + i) & 0xFF] = value
+                if self._takes((self.port_addr + i) & 0xFF):
+                    self.overlay[(self.port_addr + i) & 0xFF] = value
             else:
                 self.vram[(self.port_addr + i) & 0xFFFF] = value
         self.dma_count = 0
+
+    def _takes(self, offset: int) -> bool:
+        return self.composite_registers or not _is_composite(offset)
 
     def read_memory(self, address: int, length: int, timeout: float = 1.0) -> bytes | None:
         if not _KAWARI_REGISTERS[0] <= address <= _KAWARI_REGISTERS[1]:
@@ -163,7 +184,9 @@ class FakeKawari:
                 if self.overlay_reads_answered == 0:
                     return None
                 self.overlay_reads_answered -= 1
-            return bytes([self.overlay[self.port_addr & 0xFF]])
+            if self._takes(self.port_addr & 0xFF):
+                self.last_read = self.overlay[self.port_addr & 0xFF]
+            return bytes([self.last_read])
         return b"\xff" * length
 
     def flush(self) -> None:
@@ -171,6 +194,9 @@ class FakeKawari:
 
     def palette_6bit(self) -> list[int]:
         return [self.overlay[o] & kawari.CHANNEL_MAX for o in kawari._PALETTE_OFFSETS]
+
+    def composite(self) -> list[int]:
+        return list(self.overlay[kawari.OVERLAY_LUMA : kawari.OVERLAY_COMPOSITE_END])
 
     def commit(self) -> None:
         """Run the page flips' palette cue (modes_irq._PAGE_FLIP_CUE) on a
@@ -201,6 +227,10 @@ class FakeKawari:
 
 
 _KAWARI_REGISTERS = (0xD02F, 0xD03F)
+
+
+def _is_composite(offset: int) -> bool:
+    return kawari.OVERLAY_LUMA <= offset < kawari.OVERLAY_COMPOSITE_END
 
 
 class ProbeTest(unittest.TestCase):
@@ -310,6 +340,62 @@ class WritePaletteTest(unittest.TestCase):
         self.assertIsNone(self.chip.write_palette(self.table))
 
 
+class CompositeProbeTest(unittest.TestCase):
+    def test_reads_the_composite_values_when_the_registers_take_a_write(self):
+        bus = FakeKawari()
+        found = kawari.probe(bus)
+        assert found is not None
+        self.assertEqual(found.info.composite, tuple(_COMPOSITE))
+        self.assertEqual(found.info.between, tuple(bus.overlay[0x80:0xA0]))
+
+    def test_registers_that_ignore_a_write_are_left_alone(self):
+        found = kawari.probe(FakeKawari(composite_registers=False))
+        assert found is not None
+        self.assertIsNone(found.info.composite)
+
+    def test_a_kawari_without_composite_output_is_not_asked(self):
+        found = kawari.probe(FakeKawari(cap_lo=0b11001010))
+        assert found is not None
+        self.assertIsNone(found.info.composite)
+
+    def test_an_unanswered_composite_read_leaves_the_composite_output_alone(self):
+        # 84 reads describe the Kawari, 80 more its composite values and the
+        # bytes between, and the 165th is the register the write test flips.
+        for answered in (100, 164):
+            with self.subTest(answered=answered):
+                bus = FakeKawari(overlay_reads_answered=answered)
+                found = kawari.probe(bus)
+                assert found is not None
+                self.assertIsNone(found.info.composite)
+                self.assertEqual(bus.composite(), _COMPOSITE)
+
+    def test_the_probe_leaves_the_composite_values_as_they_were(self):
+        bus = FakeKawari()
+        kawari.probe(bus)
+        self.assertEqual(bus.composite(), _COMPOSITE)
+        self.assertFalse(bus.persist_while_active)
+
+
+class WriteCompositeTest(unittest.TestCase):
+    def setUp(self):
+        self.bus = FakeKawari()
+        found = kawari.probe(self.bus)
+        assert found is not None
+        self.chip = found
+        self.table = [(7 * i) % 64 for i in range(kawari.PALETTE_CHANNELS)]
+        self.composite = [20 + i for i in range(16)] + [16 * i for i in range(16)] + list(range(16))
+
+    def test_writes_both_tables_and_reads_them_back(self):
+        back = self.chip.write_palette(self.table, self.composite)
+        self.assertEqual(back, (*self.table, *self.composite))
+        self.assertEqual(self.bus.composite(), self.composite)
+
+    def test_a_dropped_composite_write_shows_in_the_read_back(self):
+        self.bus.drop_offset = kawari.OVERLAY_PHASE + 3
+        back = self.chip.write_palette(self.table, self.composite)
+        self.assertNotEqual(back, (*self.table, *self.composite))
+
+
 class _KawariApi(FakeKawari):
     profile = SimpleNamespace(supports_read=True, supports_system_mode=False, family="tr")
     kawari: kawari.Kawari | None = None
@@ -410,9 +496,9 @@ class KawariWriterTest(unittest.TestCase):
         found = kawari.probe(self.bus)
         assert found is not None
         with self.assertLogs("c64cast.hw.hardware_palette", level="WARNING"):
-            machine = hp.put_back_a_dead_runs_kawari_palette(found, self.record)
-        assert machine is not None
-        np.testing.assert_array_equal(machine, self.machine)
+            back = hp.put_back_a_dead_runs_kawari_palette(found, self.record)
+        assert back is not None
+        np.testing.assert_array_equal(hp._kawari_bgr(back), self.machine)
         self.assertEqual(self.bus.palette_6bit(), [c & 63 for rgb in _PALETTE_6BIT for c in rgb])
         self.assertFalse(self.record.exists())
 
@@ -437,6 +523,132 @@ class KawariWriterTest(unittest.TestCase):
         assert machine is not None
         np.testing.assert_array_equal(machine, self.machine)
         self.assertFalse(self.record.exists())
+
+
+class KawariCompositeWriterTest(unittest.TestCase):
+    """A Kawari whose composite registers take a write gets each table on
+    both outputs."""
+
+    def setUp(self):
+        self.bus = FakeKawari()
+        found = kawari.probe(self.bus)
+        assert found is not None
+        self.chip = found
+        self.record = Path(tempfile.mkdtemp()) / "kawari-palette.json"
+        self.machine = _bgr(_PALETTE_6BIT)
+        self.scene = self.machine.copy()
+        self.scene[8] = (kawari.to_8bit(10), kawari.to_8bit(30), kawari.to_8bit(60))
+        self.writer = hp.KawariPaletteWriter(self.chip, self.record, playback_reads=self.bus)
+
+    def _model_for(self, table_bgr: np.ndarray) -> list[int]:
+        model = CompositeModel(self.chip.info.palette_rgb, _COMPOSITE)
+        return list(model.composite_for(table_bgr[:, ::-1]))
+
+    def test_a_push_sends_the_composite_values_its_colors_need(self):
+        self.assertTrue(self.writer.push(self.scene))
+        self.assertEqual(self.bus.composite(), self._model_for(self.scene))
+        self.assertNotEqual(self.bus.composite(), _COMPOSITE)
+
+    def test_pushing_the_machines_table_back_restores_its_composite_values(self):
+        self.writer.push(self.scene)
+        self.writer.push(self.machine)
+        self.assertEqual(self.bus.composite(), _COMPOSITE)
+
+    def test_a_dropped_composite_write_fails_the_push(self):
+        self.bus.drop_offset = kawari.OVERLAY_LUMA + 8
+        self.assertFalse(self.writer.push(self.scene))
+
+    def test_without_composite_registers_only_the_rgb_table_changes(self):
+        bus = FakeKawari(composite_registers=False)
+        found = kawari.probe(bus)
+        assert found is not None
+        writer = hp.KawariPaletteWriter(found, self.record, playback_reads=bus)
+        self.assertTrue(writer.push(self.scene))
+        self.assertEqual(bus.composite(), _COMPOSITE)
+        self.assertNotIn("machine_composite", json.loads(self.record.read_text()))
+
+    def test_without_composite_registers_a_shot_copies_only_the_rgb_table(self):
+        bus = FakeKawari(composite_registers=False)
+        found = kawari.probe(bus)
+        assert found is not None
+        writer = hp.KawariPaletteWriter(found, self.record, playback_reads=bus)
+        between = bytes(bus.overlay[0x80:0xA0])
+        writer.load(self.scene, lambda: False)
+        bus.cue()
+        writer.go(True)
+        bus.commit()
+        writer.ack(True)
+        self.assertEqual(bus.palette_6bit(), hp._kawari_channels(self.scene))
+        self.assertEqual(bytes(bus.overlay[0x80:0xA0]), between)
+        self.assertEqual(bus.composite(), _COMPOSITE)
+
+    def test_staging_both_tables_takes_longer_to_load(self):
+        self.assertEqual(self.writer.load_time_s, hp.COMPOSITE_LOAD_TIME_S)
+        bus = FakeKawari(composite_registers=False)
+        found = kawari.probe(bus)
+        assert found is not None
+        rgb_only = hp.KawariPaletteWriter(found, self.record, playback_reads=bus)
+        self.assertLess(rgb_only.load_time_s, hp.COMPOSITE_LOAD_TIME_S)
+
+    def test_a_run_that_died_has_its_composite_values_put_back(self):
+        self.writer.push(self.scene)
+        self.assertEqual(json.loads(self.record.read_text())["machine_composite"], _COMPOSITE)
+        found = kawari.probe(self.bus)
+        assert found is not None
+        with self.assertLogs("c64cast.hw.hardware_palette", level="WARNING"):
+            back = hp.put_back_a_dead_runs_kawari_palette(found, self.record)
+        assert back is not None
+        self.assertEqual(self.bus.composite(), _COMPOSITE)
+        self.assertEqual(back.info.composite, tuple(_COMPOSITE))
+
+    def test_a_record_with_a_short_composite_list_is_ignored(self):
+        self.writer.push(self.scene)
+        saved = json.loads(self.record.read_text())
+        saved["machine_composite"] = saved["machine_composite"][:-1]
+        self.record.write_text(json.dumps(saved))
+        found = kawari.probe(self.bus)
+        assert found is not None
+        self.assertIsNone(hp.put_back_a_dead_runs_kawari_palette(found, self.record))
+
+    def test_a_dead_runs_palette_goes_back_where_the_composite_registers_no_longer_take_a_write(
+        self,
+    ):
+        self.writer.push(self.scene)
+        self.bus.composite_registers = False
+        found = kawari.probe(self.bus)
+        assert found is not None
+        with self.assertLogs("c64cast.hw.hardware_palette", level="WARNING"):
+            back = hp.put_back_a_dead_runs_kawari_palette(found, self.record)
+        assert back is not None
+        self.assertIsNone(back.info.composite)
+        np.testing.assert_array_equal(hp._kawari_bgr(back), self.machine)
+        self.assertFalse(self.record.exists())
+
+    def test_a_shot_changes_both_tables_in_one_copy(self):
+        self.writer.load(self.scene, lambda: False)
+        self.bus.cue()
+        self.writer.go(True)
+        self.bus.commit()
+        self.writer.ack(True)
+        self.assertEqual(self.bus.copies, 1)
+        self.assertEqual(self.bus.palette_6bit(), hp._kawari_channels(self.scene))
+        self.assertEqual(self.bus.composite(), self._model_for(self.scene))
+
+    def test_a_shots_copy_leaves_the_bytes_between_the_tables_as_they_were(self):
+        between = bytes(self.bus.overlay[0x80:0xA0])
+        self.writer.load(self.scene, lambda: False)
+        self.bus.cue()
+        self.bus.commit()
+        self.assertEqual(bytes(self.bus.overlay[0x80:0xA0]), between)
+
+    def test_a_composite_value_the_copy_lost_fails_the_ack(self):
+        self.writer.load(self.scene, lambda: False)
+        self.bus.cue()
+        self.writer.go(True)
+        self.bus.commit()
+        self.bus.overlay[kawari.OVERLAY_AMPLITUDE + 8] ^= 1
+        with self.assertRaises(RuntimeError):
+            self.writer.ack(True)
 
 
 class ShotPushTest(unittest.TestCase):
@@ -571,9 +783,9 @@ class ShotPushTest(unittest.TestCase):
         found = kawari.probe(self.bus)
         assert found is not None
         with self.assertLogs("c64cast.hw.hardware_palette", level="WARNING"):
-            machine = hp.put_back_a_dead_runs_kawari_palette(found, self.record)
-        assert machine is not None
-        np.testing.assert_array_equal(machine, self.machine)
+            back = hp.put_back_a_dead_runs_kawari_palette(found, self.record)
+        assert back is not None
+        np.testing.assert_array_equal(hp._kawari_bgr(back), self.machine)
         self.assertEqual(self.bus.palette_6bit(), hp._kawari_channels(self.machine))
 
 

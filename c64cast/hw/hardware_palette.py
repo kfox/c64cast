@@ -12,6 +12,7 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, cast
 
@@ -19,6 +20,7 @@ import numpy as np
 
 from c64cast.app.config import ColorCfg, Config, scene_and_clip_cfgs, scene_color
 from c64cast.hw import kawari, uci
+from c64cast.hw.kawari_composite import CompositeModel
 from c64cast.video.modes_irq import KAWARI_PALETTE_CUE, ULTIMATE_PALETTE_CUE
 
 if TYPE_CHECKING:
@@ -38,6 +40,9 @@ _PUSH_ATTEMPTS = 2
 # held out of its raster window by a long host write a field more.
 COPY_WAIT_S = 0.5
 COPY_POLL_S = 0.01
+# A Kawari's `load` with its composite values too: 144 bytes staged one write
+# each instead of 64, measured at 0.16-0.17 s over a TeensyROM+ (TCP).
+COMPOSITE_LOAD_TIME_S = 0.17
 # Longer than a REU dispatcher takes from a frame's arm to its commit, so a
 # Kawari's `ack` rarely has to wait for the cue to clear.
 ARM_TO_COMMIT_S = 0.1
@@ -179,7 +184,9 @@ class UltimatePaletteWriter:
 class KawariPaletteWriter:
     """A VIC-II Kawari with a configurable RGB palette, through its overlay
     registers. Every push is read back, because the TeensyROM+ link absorbs a
-    failed write rather than raising.
+    failed write rather than raising. Where its composite colors can be set
+    too (`KawariInfo.composite`), each table goes to both outputs, through
+    `CompositeModel`.
 
     A shot's table is staged in video memory by `load` and copied into the
     palette by the double buffer's swap IRQ, in the commit that shows the
@@ -211,10 +218,14 @@ class KawariPaletteWriter:
         self._chip = chip
         self._record = record
         self._machine = _kawari_bgr(chip)
+        self._model = _composite_model(chip)
+        if self._model is not None:
+            self.load_time_s = COMPOSITE_LOAD_TIME_S
         # What the Kawari may be showing: one table, or more while a copy's
         # outcome is unknown.
         self._may_show = [self._machine.copy()]
         self._staged: np.ndarray | None = None
+        self._staged_composite: tuple[int, ...] | None = None
 
     def read_machine(self) -> np.ndarray | None:
         # A record that still matches means the put-back at detection failed:
@@ -232,7 +243,7 @@ class KawariPaletteWriter:
 
     def push(self, table_bgr: np.ndarray) -> bool:
         table = np.asarray(table_bgr, dtype=np.uint8).reshape(16, 3)
-        if not _write_kawari(self._chip, table):
+        if not _write_kawari(self._chip, table, self._model):
             log.debug("hardware_palette: the Kawari's palette did not read back as written")
             return False
         self._may_show = [table]
@@ -243,7 +254,8 @@ class KawariPaletteWriter:
         table = np.asarray(table_bgr, dtype=np.uint8).reshape(16, 3)
         self._note(*self._may_show, table)
         self._staged = table
-        return self._chip.stage_palette(_kawari_channels(table), stop)
+        self._staged_composite = _composite(self._model, table)
+        return self._chip.stage_palette(_kawari_channels(table), stop, self._staged_composite)
 
     def ack_delay_s(self, cued: bool) -> float:
         return ARM_TO_COMMIT_S
@@ -260,7 +272,7 @@ class KawariPaletteWriter:
                 f"the C64 did not start the shot's palette copy within {COPY_WAIT_S:.1f} s"
             )
         staged, self._staged = self._staged, None
-        if not self._chip.check_palette(_kawari_channels(staged)):
+        if not self._chip.check_palette(_kawari_channels(staged), self._staged_composite):
             raise RuntimeError("the Kawari's palette did not read back as the shot's table")
         self._may_show = [staged]
         self._note(staged)
@@ -294,10 +306,12 @@ class KawariPaletteWriter:
         if all(np.array_equal(table, self._machine) for table in shows):
             _forget(self._record)
             return
-        record = {
+        record: dict[str, object] = {
             "machine": self._machine.tolist(),
             "shows": [table.tolist() for table in shows],
         }
+        if self._chip.info.composite is not None:
+            record["machine_composite"] = list(self._chip.info.composite)
         try:
             self._record.parent.mkdir(parents=True, exist_ok=True)
             atomic_write_text(self._record, json.dumps(record))
@@ -310,22 +324,30 @@ class KawariPaletteWriter:
             )
 
 
-def put_back_a_dead_runs_kawari_palette(chip: kawari.Kawari, record: Path) -> np.ndarray | None:
-    """The palette (BGR) a run that ended early found on the Kawari, once the
-    Kawari shows it again; None when no run left its colors there, or when the
-    Kawari would not take it back, in which case the record stays."""
+def put_back_a_dead_runs_kawari_palette(chip: kawari.Kawari, record: Path) -> kawari.Kawari | None:
+    """`chip` as it was when a run that ended early found it, once the Kawari
+    shows that palette again; None when no run left its colors there, or when
+    the Kawari would not take it back, in which case the record stays."""
     left = _left_by_a_run(record, _kawari_bgr(chip))
     if left is None:
         return None
+    machine, composite = left
     log.warning(
         "hardware_palette: the Kawari still shows the colors a run that "
         "ended early pushed; putting back the palette that run found"
     )
-    if not _write_kawari(chip, left):
+    if chip.info.composite is None:
+        composite = None
+    channels = _kawari_channels(machine)
+    if chip.write_palette(channels, composite) != (*channels, *(composite or ())):
         log.warning("hardware_palette: the Kawari did not take that palette back")
         return None
     _forget(record)
-    return left
+    rgb = tuple((int(r), int(g), int(b)) for b, g, r in machine)
+    info = replace(chip.info, palette_rgb=rgb)
+    if composite is not None:
+        info = replace(info, composite=composite)
+    return chip.with_info(info)
 
 
 def _kawari_bgr(chip: kawari.Kawari) -> np.ndarray:
@@ -337,16 +359,36 @@ def _kawari_channels(table_bgr: np.ndarray) -> list[int]:
     return [kawari.to_6bit(int(v)) for row in table_bgr for v in row[::-1]]
 
 
-def _write_kawari(chip: kawari.Kawari, table_bgr: np.ndarray) -> bool:
+def _composite_model(chip: kawari.Kawari) -> CompositeModel | None:
+    if chip.info.composite is None:
+        return None
+    return CompositeModel(chip.info.palette_rgb, chip.info.composite)
+
+
+def _composite(model: CompositeModel | None, table_bgr: np.ndarray) -> tuple[int, ...] | None:
+    return None if model is None else model.composite_for(table_bgr[:, ::-1])
+
+
+def _write_kawari(chip: kawari.Kawari, table_bgr: np.ndarray, model: CompositeModel | None) -> bool:
     channels = _kawari_channels(table_bgr)
-    return chip.write_palette(channels) == tuple(channels)
+    composite = _composite(model, table_bgr)
+    return chip.write_palette(channels, composite) == (*channels, *(composite or ()))
 
 
-def _left_by_a_run(record: Path, found: np.ndarray) -> np.ndarray | None:
+def _left_by_a_run(
+    record: Path, found: np.ndarray
+) -> tuple[np.ndarray, tuple[int, ...] | None] | None:
+    """The palette (BGR) and composite values a run that ended early found,
+    when the Kawari still shows one of that run's tables."""
     try:
         saved = json.loads(record.read_text())
         shows = np.asarray(saved["shows"], dtype=np.uint8).reshape(-1, 16, 3)
         machine = np.asarray(saved["machine"], dtype=np.uint8).reshape(16, 3)
+        composite = saved.get("machine_composite")
+        if composite is not None:
+            composite = tuple(int(v) for v in composite)
+            if len(composite) != kawari.COMPOSITE_BYTES:
+                raise ValueError("machine_composite")
     except FileNotFoundError:
         return None
     except (OSError, ValueError, KeyError, TypeError):
@@ -356,7 +398,7 @@ def _left_by_a_run(record: Path, found: np.ndarray) -> np.ndarray | None:
         # The machine was power-cycled, or its palette changed, since.
         _forget(record)
         return None
-    return machine
+    return machine, composite
 
 
 def _forget(record: Path) -> None:

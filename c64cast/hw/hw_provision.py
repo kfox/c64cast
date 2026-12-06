@@ -1027,7 +1027,7 @@ def detect_kawari(cfg: Config, api: object) -> kawari.Kawari | None:
     ):
         found = kawari.probe(api)  # type: ignore[arg-type]
     if found is not None and found.info.configurable_rgb:
-        found = _undo_a_dead_runs_palette(found, api)
+        found = _undo_a_dead_runs_palette(found)
     if found is not None:
         info = found.info
         log.info(
@@ -1041,22 +1041,17 @@ def detect_kawari(cfg: Config, api: object) -> kawari.Kawari | None:
     return found
 
 
-def _undo_a_dead_runs_palette(found: kawari.Kawari, api: object) -> kawari.Kawari:
+def _undo_a_dead_runs_palette(found: kawari.Kawari) -> kawari.Kawari:
     """`found`, unless a run that ended early left its colors on it; then a
     `Kawari` whose palette is the one that run found, now back on the machine,
     so `host_palette = "auto"` and `[color].hardware_palette` both take it as
     the machine's own."""
-    from dataclasses import replace
-
     from c64cast.app.paths import kawari_palette_record_path
 
     from .hardware_palette import put_back_a_dead_runs_kawari_palette
 
     own = put_back_a_dead_runs_kawari_palette(found, kawari_palette_record_path())
-    if own is None:
-        return found
-    rgb = tuple((int(r), int(g), int(b)) for b, g, r in own)
-    return kawari.Kawari(api, replace(found.info, palette_rgb=rgb))  # type: ignore[arg-type]
+    return found if own is None else own
 
 
 def resolve_palette(cfg: Config, api: object) -> None:
