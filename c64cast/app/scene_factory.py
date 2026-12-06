@@ -160,9 +160,9 @@ _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 #: Cap on a scene name taken from a media file's own metadata.
 MAX_SCENE_NAME_CHARS = 120
 
-# `_DISPLAY_CHOICES` minus "blank" (nothing to paint into) and "random" (not a
-# mode): what `display = "random"` picks from and what every "pick a real mode"
-# refusal quotes.
+# `_DISPLAY_CHOICES` minus "blank" (nothing to paint into), "random" (not a
+# mode) and "kawari160" (needs a Kawari): what `display = "random"` picks from
+# and what every "pick a real mode" refusal quotes.
 QUANTIZING_DISPLAYS = ("mhires", "hires", "hires_edges", "mcm", "petscii")
 
 
