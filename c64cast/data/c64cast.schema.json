@@ -117,7 +117,7 @@
         },
         "dma_slicing": {
           "type": "string",
-          "description": "While $D418-DAC audio plays, write C64 memory with WriteC64Spans, which DMAs in slices and lets the 6510 run between them, so a write no longer halts the CPU across the NMI sample player's ticks. 'auto' (the default) starts each slice right after the player's sample store, sized to end before its next tick, when the firmware can, and otherwise writes with the single-halt WriteC64Mem; 'locked' is 'auto' that warns when the firmware cannot. 'on' slices without the lock, at dma_slice_bytes with dma_slice_gap_us between slices, and warns if the firmware lacks WriteC64Spans: it loses fewer ticks than WriteC64Mem, but its lower throughput drops short-lived bitmap video frames. 'off' always uses WriteC64Mem. With no sample player running every write stays on WriteC64Mem.",
+          "description": "While $D418-DAC audio plays, write C64 memory with WriteC64Spans, which DMAs in slices and lets the 6510 run between them, so a write no longer halts the CPU across the NMI sample player's ticks. 'auto' (the default) starts each slice right after the player's sample store, sized to end before its next tick, when the firmware can, and otherwise writes with the single-halt WriteC64Mem; 'locked' is 'auto' that warns when the firmware cannot. 'on' slices without the lock, at dma_slice_bytes with dma_slice_gap_us between slices, and warns if the firmware lacks WriteC64Spans: it loses fewer ticks than WriteC64Mem, but its lower throughput drops short-lived bitmap video frames. 'off' always uses WriteC64Mem. With no sample player running no write is sliced.",
           "enum": [
             "auto",
             "locked",

@@ -642,6 +642,17 @@ class SlicingBackendTest(unittest.TestCase):
         self.assertEqual(sent.count(_MEM_TOK), 2)
         self.assertIn(_MEM_TOK + bytes([0x64, 0x00, 0x04, 0x00]), sent)
 
+    def test_slice_zero_sends_spans_in_segments_on_writec64mem(self):
+        b, t = self._backend(slice_bytes=0)
+        b.note_nmi_consumer(True)
+        for _ in range(3):
+            t.queue_token(TOK_ACK)
+        b.write_spans([(0x6000, bytes(tr_dma.SPANS_SEGMENT_BYTES * 2)), (0xC700, b"\x01")])
+        sent = bytes(t.sent)
+        self.assertNotIn(_SPANS_TOK, sent)
+        self.assertEqual(sent.count(_MEM_TOK), 3)
+        self.assertEqual(b.stats["errors"], 0)
+
     def test_a_refused_segment_is_carried_by_writec64mem(self):
         b, t = self._backend()
         b.note_nmi_consumer(True)
@@ -1324,11 +1335,17 @@ class LockedSlicingBackendTest(unittest.TestCase):
 
     def test_refused_spans_go_one_write_each(self):
         b, _ = self._locked()
-        spans = [(0x6000, bytes(b._lock[1] * 100 if b._lock else 0)), (0xC700, b"\x01")]
+        self._assert_refused_once(b, tr_dma.TRSpansRefused("held"))
+
+    def test_spans_refused_for_a_held_snoop_are_not_asked_for_again(self):
+        b, _ = self._locked()
+        self._assert_refused_once(b, tr_dma.TRNak(tr_dma.SNOOP_IN_USE))
+
+    def _assert_refused_once(self, b: TeensyROMBackend, refusal: Exception):
+        assert b._lock is not None
+        spans = [(0x6000, bytes(b._lock[1] * 100)), (0xC700, b"\x01")]
         with (
-            mock.patch.object(
-                b.tr, "write_spans", side_effect=tr_dma.TRSpansRefused("held")
-            ) as ask,
+            mock.patch.object(b.tr, "write_spans", side_effect=refusal) as ask,
             mock.patch.object(b.tr, "write_segment") as segment,
             self.assertLogs("c64cast.hw.teensyrom_api", level="INFO"),
         ):

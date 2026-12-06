@@ -439,7 +439,7 @@ class TeensyROMBackend(_SidPlayerMixin, _StubRunnerBackend):
 
     def note_nmi_consumer(self, active: bool, store: NmiSampleStore | None = None) -> None:
         # Slicing spares only an NMI consumer and costs ~2.4x in bulk
-        # throughput, so with none running every write stays on WriteC64Mem.
+        # throughput, so with none running no write is sliced.
         self._nmi_consumer = active
         lock = self._lock_for(store) if active and self._lock_capable else None
         if lock is None and self._lock is None:
@@ -532,6 +532,8 @@ class TeensyROMBackend(_SidPlayerMixin, _StubRunnerBackend):
         """(slice bytes, gap) and the lock store `write_spans` uses now, or
         None to send each span as a write of its own."""
         if self._spans is None or self._spans_backing_off():
+            return None
+        if self._slice_unlocked and self._spans[0] == 0:
             return None
         if not self._nmi_consumer:
             return (0, 0), None

@@ -17,6 +17,7 @@ import numpy as np
 from c64cast.app.config import Config, SceneCfg
 from c64cast.hw import hardware_palette as hp
 from c64cast.hw import hw_provision, kawari
+from c64cast.hw.c64 import CIA2
 from c64cast.hw.kawari_composite import CompositeModel
 from c64cast.video import modes_irq
 
@@ -460,6 +461,66 @@ class HiresTest(unittest.TestCase):
                 for address, data in kawari.dram_copy_spans(src, 0x8000, 4):
                     fake.write_memory(f"{address:04X}", data.hex())
                 self.assertEqual(fake.vram[0x8000:0x8004], bytes([src >> 8, 2, 3, 4]))
+
+    def test_a_fill_outside_hires_locks_the_registers_again(self):
+        for stall in (False, True):
+            with self.subTest(stall=stall), mock.patch.object(kawari, "DMA_WAIT_S", 0.01):
+                fake = FakeKawari(stall_dma=stall)
+                self.assertEqual(_a_kawari(fake).fill_vram(0x4000, 4, 0), not stall)
+                self.assertFalse(fake.active)
+
+    def test_leaving_turns_hires_off_after_a_lost_write(self):
+        fake = FakeKawari()
+        found = _a_kawari(fake)
+        found.enter_hires(kawari.HIRES_160X200, 1)
+        write = fake.write_memory
+        lost: list[str] = []
+
+        def lossy(address: str, data_hex: str) -> None:
+            if int(address, 16) == kawari.HIRES_MODE and not lost:
+                lost.append(data_hex)
+            else:
+                write(address, data_hex)
+
+        with mock.patch.object(fake, "write_memory", lossy):
+            found.leave_hires()
+        self.assertTrue(lost)
+        self.assertEqual((fake.hires_mode, fake.active), (0, False))
+
+    def test_leaving_over_a_dead_link_says_the_picture_may_stay(self):
+        fake = FakeKawari()
+        found = _a_kawari(fake)
+        found.enter_hires(kawari.HIRES_160X200, 1)
+        with (
+            mock.patch.object(fake, "read_memory", return_value=None),
+            mock.patch.object(fake, "write_memory"),
+            self.assertLogs("c64cast.hw.kawari", "WARNING") as cm,
+        ):
+            found.leave_hires()
+        self.assertIn("hires", cm.output[0])
+
+    def test_leaving_selects_vic_bank_0_behind_a_late_palette(self):
+        # A video's shot pusher stops after its display mode is torn down, so
+        # it can stage a palette once the flip IRQ's teardown has pinned bank 0.
+        fake = FakeKawari()
+        found = _a_kawari(fake)
+        found.enter_hires(kawari.HIRES_160X200, 1)
+        fake.ram[CIA2.PORT_A] = CIA2.PORT_A_BANK_0
+        self.assertTrue(found.stage_palette([0] * kawari.PALETTE_CHANNELS, lambda: False))
+        found.leave_hires()
+        self.assertEqual(fake.ram[CIA2.PORT_A], CIA2.PORT_A_BANK_0)
+
+    def test_an_unanswered_read_sends_no_unlock_to_active_registers(self):
+        fake = FakeKawari()
+        found = _a_kawari(fake)
+        found.enter_hires(kawari.HIRES_160X200, 1)
+        read = fake.read_memory
+        answers = iter([None])
+        with mock.patch.object(
+            fake, "read_memory", lambda a, n, timeout=1.0: next(answers, read(a, n))
+        ):
+            self.assertIsNotNone(found.write_palette([0] * kawari.PALETTE_CHANNELS))
+        self.assertEqual(fake.unlock_bytes_while_active, 0)
 
     def test_a_dma_that_never_finishes_gives_up(self):
         fake = FakeKawari(stall_dma=True)

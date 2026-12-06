@@ -428,8 +428,7 @@ class TeensyromCfg:
             "dma_slice_gap_us between slices, and warns if the firmware lacks "
             "WriteC64Spans: it loses fewer ticks than WriteC64Mem, but its lower "
             "throughput drops short-lived bitmap video frames. 'off' always uses "
-            "WriteC64Mem. With no sample player running every write stays on "
-            "WriteC64Mem.",
+            "WriteC64Mem. With no sample player running no write is sliced.",
             "choices": _TR_DMA_SLICING_CHOICES,
         },
     )

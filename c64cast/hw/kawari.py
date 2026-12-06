@@ -66,6 +66,7 @@ HIRES_ENABLE = 0x10
 # which only take bus cycles from the DRAM copies.
 HIRES_160X200 = 0x80 | HIRES_ENABLE
 HIRES_BLOCK_BYTES = 0x4000
+HIRES_OFF_TRIES = 3
 CHIP_MODELS = ("6567R8", "6569R3", "6567R56A", "6569R1")
 PALETTE_COLORS = 16
 PALETTE_CHANNELS = PALETTE_COLORS * 3
@@ -346,11 +347,17 @@ class Kawari:
         return True
 
     def leave_hires(self) -> None:
+        """Turn the hires mode off, confirmed by a read, since it would hide
+        every later scene. VIC bank 0 is selected again too: a palette can
+        still be staged after the flip IRQ's teardown has selected it."""
         bus = self._bus
         with self._lock:
+            if not self._hires:
+                return
             self._hires = False
-            if _activate(bus):
-                bus.write_memory(f"{HIRES_MODE:04X}", "0000")
+            bus.write_memory(f"{CIA2.PORT_A:04X}", f"{CIA2.PORT_A_BANK_0:02X}")
+            if not _turn_hires_off(bus):
+                log.warning("Kawari: its hires mode may still be on, hiding what follows")
             _deactivate(bus)
 
     @contextmanager
@@ -367,12 +374,15 @@ class Kawari:
         with self._lock:
             if not _activate(bus):
                 return False
-            _write_flags(bus, FLAGS_BOTH_PORTS_DMA)
-            _write_word(bus, VIDEO_MEM_1_ADDR, dest)
-            _write_word(bus, DMA_COUNT, count)
-            bus.write_memory(f"{VIDEO_MEM_2_ADDR:04X}", f"{value & 0xFF:02X}")
-            bus.write_memory(f"{VIDEO_MEM_1_VAL:04X}", f"{DMA_FILL_VMEM:02X}")
-            return _wait_for_dma(bus)
+            try:
+                _write_flags(bus, FLAGS_BOTH_PORTS_DMA)
+                _write_word(bus, VIDEO_MEM_1_ADDR, dest)
+                _write_word(bus, DMA_COUNT, count)
+                bus.write_memory(f"{VIDEO_MEM_2_ADDR:04X}", f"{value & 0xFF:02X}")
+                bus.write_memory(f"{VIDEO_MEM_1_VAL:04X}", f"{DMA_FILL_VMEM:02X}")
+                return _wait_for_dma(bus)
+            finally:
+                self._release()
 
     def _release(self) -> None:
         if self._hires:
@@ -456,16 +466,14 @@ def _activate(bus: MemoryBus) -> bool:
     $D03F that reads $FF gets the sequence. On hardware the first sequence
     after a deactivate does not take, while the second always has; a stock
     VIC-II reads $FF through both."""
-    flags = bus.read_memory(VIDEO_MEM_FLAGS, 1)
-    if flags and flags[0] != LOCKED:
-        return True
-    for _attempt in range(2):
-        for ch in UNLOCK:
-            bus.write_memory(f"{VIDEO_MEM_FLAGS:04X}", f"{ch:02X}")
-        bus.flush()
+    for sequences_left in (2, 1, 0):
         flags = bus.read_memory(VIDEO_MEM_FLAGS, 1)
         if flags and flags[0] != LOCKED:
             return True
+        if flags and sequences_left:
+            for ch in UNLOCK:
+                bus.write_memory(f"{VIDEO_MEM_FLAGS:04X}", f"{ch:02X}")
+            bus.flush()
     return False
 
 
@@ -556,6 +564,17 @@ def _read_composite(bus: MemoryBus) -> tuple[tuple[int, ...], tuple[int, ...]] |
 
 def _write_overlay(bus: MemoryBus, offset: int, value: int) -> None:
     bus.write_memory(f"{VIDEO_MEM_1_ADDR:04X}", f"{offset:02X}00{value:02X}")
+
+
+def _turn_hires_off(bus: MemoryBus) -> bool:
+    for _attempt in range(HIRES_OFF_TRIES):
+        if not _activate(bus):
+            return False
+        bus.write_memory(f"{HIRES_MODE:04X}", "0000")
+        bus.flush()
+        if bus.read_memory(HIRES_MODE, 1) == b"\0":
+            return True
+    return False
 
 
 def _clear_hires(bus: MemoryBus) -> None:
