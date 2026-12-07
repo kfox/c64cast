@@ -53,6 +53,9 @@ _CUT_LEVELS = 20.0
 _SHARED_SWITCH_MARGIN = 0.05
 _FIT_PASSES = 3
 _FIT_PASSES_AFTER_CUT = 8
+# How much cheaper, in the quantizer's distance summed over a cell, another
+# character must be for the cell to leave its last one between cuts.
+_CHAR_SWITCH_MARGIN = 500.0
 
 _ONE_HOT = np.eye(4, dtype=np.float32)
 _CELLS = np.arange(SCREEN.N_CELLS)
@@ -120,10 +123,16 @@ def pick_cell_colors(cells: np.ndarray, shared: np.ndarray) -> np.ndarray:
     return per_color.argmin(axis=1)
 
 
-def _assign_chars(costs: np.ndarray, codes: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Each cell's cheapest character, and what it costs."""
+def _assign_chars(
+    costs: np.ndarray, codes: np.ndarray, held: np.ndarray | None
+) -> tuple[np.ndarray, np.ndarray]:
+    """Each cell's character and what it costs: its `held` one unless the
+    cheapest is clearly cheaper."""
     cost = costs @ _ONE_HOT[codes].reshape(N_CHARS, -1).T
     chars = cost.argmin(axis=1)
+    if held is not None:
+        keep = cost[_CELLS, held] <= cost[_CELLS, chars] + _CHAR_SWITCH_MARGIN
+        chars = np.where(keep, held, chars)
     return chars, cost[_CELLS, chars]
 
 
@@ -133,17 +142,19 @@ class CharsetFitter:
 
     def __init__(self) -> None:
         self.codes: np.ndarray | None = None
+        self._chars: np.ndarray | None = None
 
-    def fit(self, code_costs: np.ndarray, passes: int) -> np.ndarray:
+    def fit(self, code_costs: np.ndarray, *, cut: bool) -> np.ndarray:
         """Redraw the characters for `code_costs`, what each of the four codes
         costs at each pixel as (cells, 32, 4), and return each cell's."""
         ideal = code_costs.argmin(axis=2)
         costs = (code_costs - code_costs.min(axis=2, keepdims=True)).reshape(SCREEN.N_CELLS, -1)
+        held = None if cut else self._chars
         codes = self.codes
         if codes is None:
             codes = ideal[np.linspace(0, SCREEN.N_CELLS - 1, N_CHARS).astype(int)]
-        for _ in range(passes):
-            chars, errors = _assign_chars(costs, codes)
+        for _ in range(_FIT_PASSES_AFTER_CUT if cut else _FIT_PASSES):
+            chars, errors = _assign_chars(costs, codes, held)
             members = np.zeros((N_CHARS, SCREEN.N_CELLS), dtype=np.float32)
             members[chars, _CELLS] = 1.0
             used = members.any(axis=1)
@@ -155,7 +166,8 @@ class CharsetFitter:
             worst = worst[errors[worst] > 0.0]
             codes[idle[: len(worst)]] = ideal[worst]
         self.codes = codes
-        return _assign_chars(costs, codes)[0]
+        self._chars, _ = _assign_chars(costs, codes, held)
+        return self._chars
 
 
 def pack_charset(codes: np.ndarray) -> np.ndarray:
@@ -270,8 +282,7 @@ class DMCMDisplayMode(ShapedPixelDisplayMode, BitmapDisplayMode):
         own = pick_cell_colors(cells, shared)
         cell_palettes = np.column_stack([np.broadcast_to(shared, (SCREEN.N_CELLS, 3)), own])
         chars = self._charset.fit(
-            np.take_along_axis(cells, cell_palettes[:, None, :], axis=2),
-            _FIT_PASSES_AFTER_CUT if cut else _FIT_PASSES,
+            np.take_along_axis(cells, cell_palettes[:, None, :], axis=2), cut=cut
         )
         assert self._charset.codes is not None
         return {

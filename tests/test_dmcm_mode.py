@@ -127,9 +127,26 @@ class CharsetFitterTest(unittest.TestCase):
         wanted = shapes[np.arange(SCREEN.N_CELLS) % 200]
         costs = 1.0 - np.eye(4, dtype=np.float32)[wanted]
         fitter = CharsetFitter()
-        chars = fitter.fit(costs, 8)
+        chars = fitter.fit(costs, cut=True)
         assert fitter.codes is not None
         np.testing.assert_array_equal(fitter.codes[chars], wanted)
+
+    def test_a_cell_leaves_its_character_only_for_a_clearly_better_one_or_at_a_cut(self):
+        wanted = np.zeros((SCREEN.N_CELLS, 32), dtype=int)
+        wanted[SCREEN.N_CELLS // 2 :] = 3
+        moved = wanted.copy()
+        moved[0] = 3
+        for pixel_cost, cut, leaves in (
+            (10.0, False, False),
+            (20.0, False, True),
+            (10.0, True, True),
+        ):
+            with self.subTest(pixel_cost=pixel_cost, cut=cut):
+                fitter = CharsetFitter()
+                wrong = pixel_cost * (1.0 - np.eye(4, dtype=np.float32))
+                before = fitter.fit(wrong[wanted], cut=True)[0]
+                after = fitter.fit(wrong[moved], cut=cut)[0]
+                self.assertEqual(after != before, leaves)
 
 
 class PushTest(unittest.TestCase):
