@@ -384,6 +384,11 @@ class WiringTest(unittest.TestCase):
         mode = scene_factory._build_display_mode("kawari320")
         self.assertIsInstance(mode, hires.Kawari320DisplayMode)
 
+    def test_color_match_auto_is_perceptual_for_both(self):
+        for display in ("kawari160", "kawari320"):
+            with self.subTest(display=display):
+                self.assertTrue(scene_factory.resolve_color_match("auto", display))
+
     def test_only_a_slideshow_takes_the_320_mode(self):
         for scene_type in ("webcam", "video", "generative", "wled", "blank"):
             with (

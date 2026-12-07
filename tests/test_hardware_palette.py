@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+import time
 import unittest
 from typing import Any, cast
 from unittest import mock
@@ -975,6 +976,34 @@ class SlideshowPushTest(unittest.TestCase):
         self.assertIsNone(self.scene._slide_pusher)
         self.assertEqual(self.control.load.call_count, 1)
         self.assertEqual(self.control.show.call_count, 3)
+
+    def test_loading_a_slides_colors_does_not_use_up_its_time(self):
+        self._on_a_kawari()
+        loaded_at = []
+        self.control.load.side_effect = lambda *_: loaded_at.append(time.time()) or True
+        self.scene.setup()
+        self.addCleanup(self.scene.teardown)
+        with mock.patch("c64cast.scenes.scenes._render_with_overlays"):
+            self._next_slide()
+        self.assertGreaterEqual(self.scene._image_start, loaded_at[0])
+
+    def test_a_kawari_that_cannot_cue_a_change_gets_plain_pushes(self):
+        for owner, attribute in (
+            (self.control, "follows_shots"),
+            (self.mode, "cues_palette_changes"),
+        ):
+            with self.subTest(lacking=attribute):
+                self._on_a_kawari()
+                setattr(owner, attribute, False)
+                self.control.show.reset_mock()
+                self.scene.setup()
+                try:
+                    with mock.patch("c64cast.scenes.scenes._render_with_overlays"):
+                        self._next_slide()
+                finally:
+                    self.scene.teardown()
+                self.control.load.assert_not_called()
+                self.assertEqual(self.control.show.call_count, 2)
 
     def test_teardown_releases_the_palette_without_pushing(self):
         self.scene.setup()
