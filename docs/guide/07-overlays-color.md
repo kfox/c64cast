@@ -9,10 +9,10 @@ it gets there: how a modern picture becomes something a 1982 graphics chip
 can display, what choices you have along the way, and how to stack
 information on top of whatever is playing.
 
-## The Seven Display Modes
+## The Eight Display Modes
 
 The VIC-II can arrange its screen in several ways, and each is a different
-bargain between resolution and color. c64cast exposes seven, chosen with a
+bargain between resolution and color. c64cast exposes eight, chosen with a
 scene's `display` setting.
 
 | Mode | Resolution | The trade |
@@ -24,6 +24,7 @@ scene's `display` setting.
 | `mcm` | 80×50 | Multicolor characters, using an uploaded character set |
 | `blank` | none | A solid canvas, for overlays to paint on |
 | `kawari160` | 160×200 | Any color at any pixel. Needs a VIC-II Kawari and a TeensyROM+ |
+| `kawari320` | 320×200 | The same at full resolution, for slideshows only |
 
 The important thing to understand about the C64 is that its color limits
 are *spatial*, not global. All sixteen colors are available at once, but
@@ -52,6 +53,10 @@ choice you make by name, connected through a TeensyROM+; `random` and
 quick playback never pick it, and a scene that asks for it on any other
 machine is skipped with a message saying why. The Kawari's own picture
 hides the ordinary screen, so text overlays are not available on it.
+
+**`kawari320` is the same idea at full resolution**, for photographs. Each
+slide gets 320×200 pixels of any color and sixteen colors of its own, which
+change together with the picture. Only a slideshow can use it.
 
 ![Figure 4-1. One frame, rendered in four different display modes.](img/fig-4-1-modes.png)
 

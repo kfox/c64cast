@@ -94,7 +94,7 @@ display mode without either of them knowing what a display mode is.
 
 ![Figure 3-1. The twelve steps, and where each setting enters. Everything above step 8 still has the frame in full color.](img/fig-3-1-pipeline.png)
 
-## The Seven Display Modes
+## The Eight Display Modes
 
 A display mode is a *choice about the VIC-II*, and each one trades resolution
 against color differently.
@@ -108,6 +108,7 @@ against color differently.
 | `hires_edges` | 320×200 | as `hires`, over detected edges |
 | `mhires` | 160×200 | a shared background + 3 colors per 4×8 cell |
 | `kawari160` | 160×200 | any of the 16 colors at every pixel |
+| `kawari320` | 320×200 | any of the 16 colors at every pixel, slideshows only |
 
 **`petscii`** builds the picture out of the machine's own character set: each
 cell takes a glyph chosen by brightness and a color chosen by hue. It is the
@@ -178,6 +179,12 @@ takes `dither`, `dither_strength`, `color_match` and the `[color]`
 shaping keys but has no cells for `palette_mode` or `cell_strategy` to
 fill. The preview window and recordings do not draw it, and a generative
 scene with `audio_source = "sid"` cannot use it.
+
+**`kawari320`** is the Kawari's 320×200 mode, with the same color freedom, the
+same requirements and the same settings. Only a `slideshow` scene accepts it:
+a frame is 32000 bytes, twice what can be kept staged in C64 memory, so every
+new picture is sent whole. That takes about 60 ms, and a slide already on
+screen is not sent again. A scene fade steps about fifteen times a second.
 
 Two of these modes accept `palette_mode`, which decides how those per-cell
 slots are filled:

@@ -1085,7 +1085,7 @@ def _flicker_swap(inserted: bytes) -> bytes:
 
 
 HOSTDMA_SWAP_IRQ_HANDLER = _hostdma_swap(_PAGE_FLIP_CUE)
-# The flip of a Kawari's 160x200 picture between two blocks of its own video
+# The flip of a Kawari's hires picture between two blocks of its own video
 # memory. The count test holds an armed frame back until the Kawari has finished
 # copying it in, so the host need not wait for the last copy before it arms.
 # Only a TeensyROM+ drives this mode, so there is no Ultimate cue to take and

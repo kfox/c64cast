@@ -773,7 +773,7 @@
         },
         "dither": {
           "type": "string",
-          "description": "Spatial dither applied before nearest-palette quantization on mhires/mcm/hires/kawari160. 'auto' picks the best method that's actually useful for the scene: floyd-steinberg (highest quality) for static scenes (slideshow), blue_noise (vectorized, temporally stable \u2014 no added shimmer, and no Bayer grid structure) for motion scenes (video/webcam/generative). Any value can be forced on any scene; floyd-steinberg/atkinson are a Python-level per-pixel loop and can shimmer frame-to-frame on motion; 'ordered' (Bayer) is the older motion default and still available if the cross-hatch pattern is wanted (see docs/caveats.md).",
+          "description": "Spatial dither applied before nearest-palette quantization on mhires/mcm/hires/kawari160/kawari320. 'auto' picks the best method that's actually useful for the scene: floyd-steinberg (highest quality) for static scenes (slideshow), blue_noise (vectorized, temporally stable \u2014 no added shimmer, and no Bayer grid structure) for motion scenes (video/webcam/generative). Any value can be forced on any scene; floyd-steinberg/atkinson are a Python-level per-pixel loop and can shimmer frame-to-frame on motion; 'ordered' (Bayer) is the older motion default and still available if the cross-hatch pattern is wanted (see docs/caveats.md).",
           "enum": [
             "auto",
             "none",
@@ -791,7 +791,7 @@
         },
         "color_match": {
           "type": "string",
-          "description": "Color space for the nearest-palette match on the quantizing modes (mcm/mhires/hires/petscii/kawari160). 'perceptual' measures nearest-color in CIE-Lab (perceptually uniform \u2014 picks the color the eye calls closest, e.g. a warm gray \u2192 orange/brown, not muddy gray). 'rgb' is the classic brightness-weighted BGR metric. Both keep the channel_boost + gray-penalty shaping; only the distance space differs. 'auto' (default) picks perceptual on every quantizing mode (a no-op on hires edges / blank, which pick no colors).",
+          "description": "Color space for the nearest-palette match on the quantizing modes (mcm/mhires/hires/petscii/kawari160/kawari320). 'perceptual' measures nearest-color in CIE-Lab (perceptually uniform \u2014 picks the color the eye calls closest, e.g. a warm gray \u2192 orange/brown, not muddy gray). 'rgb' is the classic brightness-weighted BGR metric. Both keep the channel_boost + gray-penalty shaping; only the distance space differs. 'auto' (default) picks perceptual on every quantizing mode (a no-op on hires edges / blank, which pick no colors).",
           "enum": [
             "auto",
             "rgb",
@@ -1602,7 +1602,7 @@
             "default": "webcam"
           },
           "display": {
-            "description": "VIC-II display mode. Unset resolves per scene type: 'mhires' for video (richest bitmap mode, suits arbitrary film/photo content) and 'hires_edges' for webcam/blank/slideshow/generative (tuned for live Canny-edge stylization). waveform and midi are bitmap-only (both ignore this); slideshow also accepts 'random'. generative renders a frame so any quantizing mode works (not 'blank'/'random'). 'kawari160' is 160x200 with any of the 16 colors at every pixel, and needs a VIC-II Kawari driven through a TeensyROM+.",
+            "description": "VIC-II display mode. Unset resolves per scene type: 'mhires' for video (richest bitmap mode, suits arbitrary film/photo content) and 'hires_edges' for webcam/blank/slideshow/generative (tuned for live Canny-edge stylization). waveform and midi are bitmap-only (both ignore this); slideshow also accepts 'random'. generative renders a frame so any quantizing mode works (not 'blank'/'random'). 'kawari160' is 160x200 with any of the 16 colors at every pixel, and needs a VIC-II Kawari driven through a TeensyROM+. 'kawari320' is the same at 320x200, for slideshow scenes only.",
             "anyOf": [
               {
                 "type": "string",
@@ -1613,6 +1613,7 @@
                   "mcm",
                   "mhires",
                   "kawari160",
+                  "kawari320",
                   "blank",
                   "random"
                 ]
@@ -2564,7 +2565,7 @@
               },
               "dither": {
                 "type": "string",
-                "description": "Spatial dither applied before nearest-palette quantization on mhires/mcm/hires/kawari160. 'auto' picks the best method that's actually useful for the scene: floyd-steinberg (highest quality) for static scenes (slideshow), blue_noise (vectorized, temporally stable \u2014 no added shimmer, and no Bayer grid structure) for motion scenes (video/webcam/generative). Any value can be forced on any scene; floyd-steinberg/atkinson are a Python-level per-pixel loop and can shimmer frame-to-frame on motion; 'ordered' (Bayer) is the older motion default and still available if the cross-hatch pattern is wanted (see docs/caveats.md).",
+                "description": "Spatial dither applied before nearest-palette quantization on mhires/mcm/hires/kawari160/kawari320. 'auto' picks the best method that's actually useful for the scene: floyd-steinberg (highest quality) for static scenes (slideshow), blue_noise (vectorized, temporally stable \u2014 no added shimmer, and no Bayer grid structure) for motion scenes (video/webcam/generative). Any value can be forced on any scene; floyd-steinberg/atkinson are a Python-level per-pixel loop and can shimmer frame-to-frame on motion; 'ordered' (Bayer) is the older motion default and still available if the cross-hatch pattern is wanted (see docs/caveats.md).",
                 "enum": [
                   "auto",
                   "none",
@@ -2582,7 +2583,7 @@
               },
               "color_match": {
                 "type": "string",
-                "description": "Color space for the nearest-palette match on the quantizing modes (mcm/mhires/hires/petscii/kawari160). 'perceptual' measures nearest-color in CIE-Lab (perceptually uniform \u2014 picks the color the eye calls closest, e.g. a warm gray \u2192 orange/brown, not muddy gray). 'rgb' is the classic brightness-weighted BGR metric. Both keep the channel_boost + gray-penalty shaping; only the distance space differs. 'auto' (default) picks perceptual on every quantizing mode (a no-op on hires edges / blank, which pick no colors).",
+                "description": "Color space for the nearest-palette match on the quantizing modes (mcm/mhires/hires/petscii/kawari160/kawari320). 'perceptual' measures nearest-color in CIE-Lab (perceptually uniform \u2014 picks the color the eye calls closest, e.g. a warm gray \u2192 orange/brown, not muddy gray). 'rgb' is the classic brightness-weighted BGR metric. Both keep the channel_boost + gray-penalty shaping; only the distance space differs. 'auto' (default) picks perceptual on every quantizing mode (a no-op on hires edges / blank, which pick no colors).",
                 "enum": [
                   "auto",
                   "rgb",
@@ -3107,7 +3108,8 @@
                     "mcm",
                     "petscii",
                     "random",
-                    "kawari160"
+                    "kawari160",
+                    "kawari320"
                   ]
                 }
               }

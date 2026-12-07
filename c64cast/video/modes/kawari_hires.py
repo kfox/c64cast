@@ -1,0 +1,237 @@
+"""Pictures with any of 16 colors at every pixel, drawn by a VIC-II Kawari."""
+
+from __future__ import annotations
+
+import logging
+import time
+from typing import Any, ClassVar
+
+import numpy as np
+
+from c64cast.hw.backend import C64Backend
+from c64cast.hw.c64 import VIC
+from c64cast.hw.kawari import (
+    DMA_COUNT,
+    DMA_WAIT_S,
+    HIRES_160X200,
+    HIRES_320X200,
+    Kawari,
+    dram_copy_spans,
+)
+from c64cast.hw.spans import Span, changed_spans
+from c64cast.video.modes_irq import (
+    FRAME_TRACKER_ADDR,
+    KAWARI_HIRES_FLIP_IRQ_HANDLER,
+    KAWARI_HIRES_TRACKER_LEN,
+    KAWARI_HIRES_TRACKER_OFF_READY,
+    arming_span,
+    install_bank_swap_irq,
+    mask_irq_sources,
+    uninstall_bank_swap_irq,
+)
+
+from .bitmap import COMMIT_POLL_INTERVAL_S, COMMIT_WAIT_TIMEOUT_S
+from .packed import PackedComposeBuffers, PackedPixelDisplayMode
+
+log = logging.getLogger(__name__)
+
+PART_BYTES = 8000
+# Where a frame's parts are staged, in turn: VIC bank 1 above the DAC audio
+# ring, and bank 3 under the KERNAL. The Kawari's copy reads C64 RAM through
+# the VIC's address path, so the char ROM would shadow $x1000 of banks 0 and 2.
+STAGING_ADDRS = (0x6000, 0xE000)
+# How long copying a part takes, so it is not polled for before it can be done.
+PART_COPY_S = 0.0125
+_READY_ADDR = FRAME_TRACKER_ADDR + KAWARI_HIRES_TRACKER_OFF_READY
+# Display on, 25 rows, the kernal's text-mode default.
+_D011_TEXT = 0x1B
+
+
+class KawariHiresDisplayMode(PackedPixelDisplayMode):
+    """Each pixel any of the 16 colors, from a Kawari's video memory.
+
+    A frame crosses C64 RAM in `PART_BYTES` parts, and the Kawari copies each
+    into whichever of two video memory blocks is off screen; a raster IRQ then
+    flips to it. A frame the same as the last one is not sent again."""
+
+    hires_mode: ClassVar[int]
+    # The two values of $D038 the picture flips between, and how much video
+    # memory each step of that register moves it by.
+    blocks: ClassVar[tuple[int, int]]
+    block_bytes: ClassVar[int]
+
+    def __init__(self, **picture: Any):
+        super().__init__(**picture)
+        self._kawari: Kawari | None = None
+        self._hooked = False
+        self._shown = 0
+        # The last frame armed, or None when it may not have got there whole.
+        self._sent: np.ndarray | None = None
+        self._armed = False
+        self._failure_logged = False
+
+    @property
+    def frame_bytes(self) -> int:
+        width, height = self.frame_target_size
+        return width * height // 2
+
+    @property
+    def _parts(self) -> int:
+        return self.frame_bytes // PART_BYTES
+
+    @property
+    def cues_palette_changes(self) -> bool:
+        return self._hooked
+
+    def setup(self, api: C64Backend) -> None:
+        super().setup(api)
+        found = api.kawari
+        if found is None or not found.info.has_hires:
+            raise RuntimeError(
+                f"display = '{self.name}' needs a VIC-II Kawari with its hires modes, "
+                "and none was found on this machine"
+            )
+        if api.profile.family != "tr":
+            # Every copy and flip is waited on by reading the C64, and an
+            # Ultimate II+ answers each read with a REST round trip.
+            raise RuntimeError(
+                f"display = '{self.name}' needs a TeensyROM+ connection: it reads "
+                "the C64 to wait on every copy, and only the TeensyROM+ reads fast enough"
+            )
+        self._kawari = found
+        self._hooked = True
+        self._shown = 0
+        self._sent = None
+        self._armed = False
+        self._palette_cue = 0
+        mask_irq_sources(api, drain_reu_copy=api.profile.supports_reu)
+        api.write_memory(f"{VIC.D020_BORDER:04X}", "00")
+        # Bit 7 is bit 8 of the raster compare. The TeensyROM+ boot can leave
+        # it set, which moves the flip IRQ's line off the bottom of the frame.
+        api.write_memory(f"{VIC.D011_CONTROL_1:04X}", f"{_D011_TEXT:02X}")
+        for block in self.blocks:
+            if not found.fill_vram(block * self.block_bytes, self.frame_bytes, 0):
+                raise RuntimeError("the Kawari did not clear its video memory")
+        if not found.enter_hires(self.hires_mode, self.blocks[self._shown]):
+            raise RuntimeError(f"the Kawari would not enter its {self.name} mode")
+        install_bank_swap_irq(
+            api, KAWARI_HIRES_FLIP_IRQ_HANDLER, KAWARI_HIRES_TRACKER_LEN, audio_pump_active=False
+        )
+
+    def teardown(self, api: C64Backend) -> None:
+        if not self._hooked:
+            return
+        self._hooked = False
+        uninstall_bank_swap_irq(api, drain_reu_copy=False)
+        if self._kawari is not None:
+            self._kawari.leave_hires()
+        api.invalidate_cache()
+
+    def push(self, api: C64Backend, buffers: PackedComposeBuffers) -> None:
+        assert self._kawari is not None
+        pixels = buffers["pixels"]
+        if self._already_sent(pixels):
+            if not self._await_flip(api):
+                self._sent = None
+            return
+        known, self._sent = self._sent, None
+        mark = api.write_loss_mark()
+        # The only copy of the last frame that can still be running is its
+        # final part's, which reads the other staging area.
+        api.write_spans(self._stage(api, known, pixels, 0))
+        if not self._await_flip(api):
+            return
+        hidden = 1 - self._shown
+        block = self.blocks[hidden]
+        last = self._parts - 1
+        with self._kawari.frame_copies():
+            for part in range(last):
+                api.write_spans(self._copy(block, part))
+                started = time.monotonic()
+                api.write_spans(self._stage(api, known, pixels, part + 1))
+                if not self._await_copy(api, started) or api.writes_lost_since(mark):
+                    return
+            arm = arming_span(bytes([block, 1]), cue=self._take_palette_cue())
+            api.write_spans([*self._copy(block, last), arm])
+        if api.writes_lost_since(mark):
+            return
+        self._sent = pixels.copy()
+        self._armed = True
+        self._shown = hidden
+
+    def _already_sent(self, pixels: np.ndarray) -> bool:
+        if self._palette_cue or self._sent is None:
+            return False
+        return np.array_equal(self._sent, pixels)
+
+    def _stage(
+        self, api: C64Backend, known: np.ndarray | None, pixels: np.ndarray, part: int
+    ) -> list[Span]:
+        """The writes that put `part` in its staging area: only the changed
+        bytes, where the area still holds the same part of the last frame."""
+        address = STAGING_ADDRS[part % len(STAGING_ADDRS)]
+        span = slice(part * PART_BYTES, (part + 1) * PART_BYTES)
+        if known is None or self._parts > len(STAGING_ADDRS):
+            return [(address, pixels[span].tobytes())]
+        return changed_spans(known[span], pixels[span], address, api.span_window_bytes)
+
+    def _copy(self, block: int, part: int) -> list[Span]:
+        dest = block * self.block_bytes + part * PART_BYTES
+        return dram_copy_spans(STAGING_ADDRS[part % len(STAGING_ADDRS)], dest, PART_BYTES)
+
+    def _await_flip(self, api: C64Backend) -> bool:
+        """Hold the next frame until the IRQ has shown the last one, so it
+        goes into the block that has left the screen. False when it never
+        did, and the last frame is then withdrawn: the IRQ holds it for as
+        long as the copy that feeds it has not finished."""
+        if not self._armed:
+            return True
+        deadline = time.monotonic() + COMMIT_WAIT_TIMEOUT_S
+        while api.read_memory(_READY_ADDR, 1) != b"\0":
+            if time.monotonic() >= deadline:
+                api.write_memory(f"{_READY_ADDR:04X}", "00")
+                self._armed = False
+                self._shown = 1 - self._shown
+                self._log_failed_copy()
+                return False
+            time.sleep(COMMIT_POLL_INTERVAL_S)
+        self._armed = False
+        return True
+
+    def _await_copy(self, api: C64Backend, started: float) -> bool:
+        time.sleep(max(0.0, started + PART_COPY_S - time.monotonic()))
+        while api.read_memory(DMA_COUNT, 2) != b"\0\0":
+            if time.monotonic() >= started + DMA_WAIT_S:
+                self._log_failed_copy()
+                return False
+        return True
+
+    def _log_failed_copy(self) -> None:
+        if self._failure_logged:
+            return
+        self._failure_logged = True
+        log.warning("%s: a copy into the Kawari's video memory did not finish", self.name)
+
+
+class Kawari160DisplayMode(KawariHiresDisplayMode):
+    """160x200, where only the bytes that changed cross the link."""
+
+    name = "kawari160"
+    frame_target_size = (160, 200)
+    hires_mode = HIRES_160X200
+    # Clear of block 0, whose first 256 bytes are the overlay, and of block 3,
+    # where a shot's palette is staged (kawari.PALETTE_SLOT).
+    blocks = (1, 2)
+    block_bytes = 0x4000
+
+
+class Kawari320DisplayMode(KawariHiresDisplayMode):
+    """320x200, for stills: every new picture crosses the link whole."""
+
+    name = "kawari320"
+    frame_target_size = (320, 200)
+    hires_mode = HIRES_320X200
+    # The first picture starts under the overlay, which only redirects accesses
+    # made with FLAGS_OVERLAY set; the second ends below kawari.PALETTE_SLOT.
+    blocks = (0, 1)
+    block_bytes = 0x8000

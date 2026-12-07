@@ -101,6 +101,7 @@ ONLINE_FIT_WARMUP_FRAMES = 48
 # Decoding a video's first FIT_S seconds, fitting them and loading the table
 # take ~2 s; the first frame waits up to this long to show its own colors.
 FIRST_SHOT_PALETTE_WAIT_S = 4.0
+SLIDE_PALETTE_WAIT_S = 2.0
 
 AV_LAG_LOG_INTERVAL_S = 2.0
 # Following the measured drain with the bitmap+DAC tempo compensation
@@ -562,15 +563,20 @@ class _HardwarePrescan(NamedTuple):
     frames: list[np.ndarray]
 
 
-def _push_source_palette(scene: Scene, control: HardwarePalette, frames: list[np.ndarray]) -> None:
-    """Fit the machine's colors to `frames` as the scene's display mode will
-    quantize them, and push the result. Any fit or forced map the mode needs
-    must already be installed, since the shaping reads them."""
+def _shaped_for_fit(scene: Scene, frames: list[np.ndarray]) -> list[np.ndarray]:
+    """A sample of `frames` as the scene's display mode will quantize them.
+    Any fit or forced map the mode needs must already be installed, since the
+    shaping reads them."""
     assert scene.display_mode is not None
     sampler = FrameSampler()
     for f in frames:
         sampler.add(f)
-    shaped = [scene.display_mode.quantizer_input(f, fitted=True) for f in sampler.frames]
+    return [scene.display_mode.quantizer_input(f, fitted=True) for f in sampler.frames]
+
+
+def _push_source_palette(scene: Scene, control: HardwarePalette, frames: list[np.ndarray]) -> None:
+    """Fit the machine's colors to `frames` and push the result."""
+    shaped = _shaped_for_fit(scene, frames)
     table = derive_hardware_palette(
         shaped, control.machine_palette, channel_bits=control.channel_bits
     )
@@ -1173,6 +1179,7 @@ class SlideshowScene(MediaFileMixin, Scene):
         self.start_time: float = 0.0
         self._prepared = False
         self._hw_palette: HardwarePalette | None = None
+        self._slide_pusher: ShotPusher | None = None
         self._decoder: ThreadPoolExecutor | None = None
         self._upcoming: tuple[str, Future[np.ndarray | None]] | None = None
 
@@ -1367,6 +1374,7 @@ class SlideshowScene(MediaFileMixin, Scene):
         # while the "UP NEXT" card is on screen.
         self._hw_palette = _scene_hardware_palette(self.api, self._color, self.display_mode)
         self._push_slide_palette()
+        self._start_cued_palettes()
         self._queue_next_slide()
 
     def _push_slide_palette(self) -> None:
@@ -1375,6 +1383,42 @@ class SlideshowScene(MediaFileMixin, Scene):
             # The push can take most of a second, which is not the slide's.
             self._image_start = time.time()
 
+    def _start_cued_palettes(self) -> None:
+        """Where a Kawari's flip can start a palette change, have each later
+        slide's colors arrive with its picture. A plain push would recolor the
+        old slide until the new one is dithered and sent."""
+        control, mode = self._hw_palette, self.display_mode
+        if control is None or mode is None or control.goes_from_host:
+            return
+        if not (control.follows_shots and mode.cues_palette_changes):
+            return
+        from c64cast.hw.hardware_palette import ShotPusher
+
+        cue = partial(mode.cue_palette_change, control.frame_cue)
+        self._slide_pusher = ShotPusher(control, cue)
+        self._slide_pusher.start()
+
+    def _prepare_slide_palette(self) -> PaletteShot | None:
+        """The new slide's colors, loaded for the render that shows it, or
+        None when they were pushed outright."""
+        pusher = self._slide_pusher
+        if pusher is None:
+            self._push_slide_palette()
+            return None
+        assert self._current_picture is not None
+        shot = PaletteShot(0.0)
+        shot.frames = _shaped_for_fit(self, [self._current_picture])
+        pusher.ready(shot)
+        if not pusher.wait_loaded(SLIDE_PALETTE_WAIT_S):
+            # The link refused the load, as it will for every slide once
+            # pushing has been given up on.
+            self._slide_pusher = None
+            pusher.stop()
+            self._push_slide_palette()
+            return None
+        self._image_start = time.time()
+        return shot
+
     @property
     def pushes_hardware_palette(self) -> bool:
         """Whether setting this scene up pushes colors of its own."""
@@ -1382,10 +1426,13 @@ class SlideshowScene(MediaFileMixin, Scene):
 
     def teardown(self) -> None:
         control, self._hw_palette = self._hw_palette, None
+        pusher, self._slide_pusher = self._slide_pusher, None
         steps: list[tuple[str, Callable[[], object]]] = [
             ("slide decoder stop", self._stop_decoder),
             ("base teardown", super().teardown),
         ]
+        if pusher is not None:
+            steps.append(("slide palette pushes stop", pusher.stop))
         if control is not None:
             steps.append(("hardware palette release", control.release))
         run_teardown_steps(log, type(self).__name__, steps)
@@ -1395,11 +1442,12 @@ class SlideshowScene(MediaFileMixin, Scene):
             return False
         if self._current_img is None:
             return False
+        new_colors: PaletteShot | None = None
         if (current_time - self._image_start) >= self.image_duration_s:
             self._advance_image()
             if self.is_done or self._current_img is None:
                 return False
-            self._push_slide_palette()
+            new_colors = self._prepare_slide_palette()
             self._queue_next_slide()
         img = self._current_img
         if self.show_frame_numbers:
@@ -1410,7 +1458,15 @@ class SlideshowScene(MediaFileMixin, Scene):
             img = _annotate_frame_number(img, label)
         img = self._apply_osd(img)
         assert self.display_mode is not None
-        _render_with_overlays(self.display_mode, self.api, img, self.overlays, current_time, self)
+        pusher = self._slide_pusher
+        pushes_colors = pusher is not None and pusher.before_render(new_colors)
+        try:
+            _render_with_overlays(
+                self.display_mode, self.api, img, self.overlays, current_time, self
+            )
+        finally:
+            if pusher is not None and pushes_colors:
+                pusher.after_render()
         return True
 
 

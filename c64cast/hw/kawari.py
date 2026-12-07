@@ -30,8 +30,8 @@ log = logging.getLogger(__name__)
 
 DMA_COUNT = 0xD035  # lo then hi, while both ports are set to DMA
 HIRES_MODE = 0xD037
-# Bits 1-0 pick the 16K block of video memory a 160x200 or 640x200 picture
-# is fetched from.
+# Bits 1-0 pick the 16K block of video memory a 160x200 or 640x200 picture is
+# fetched from, and bit 0 alone the 32K half a 320x200 one is.
 HIRES_BLOCK = 0xD038
 VIDEO_MEM_1_ADDR = 0xD039  # port A address, lo then hi
 VIDEO_MEM_1_VAL = 0xD03B
@@ -62,10 +62,10 @@ CAP_COMPOSITE = 0x04
 CAP_CONFIG_RGB = 0x08
 CAP_HIRES = 0x80
 HIRES_ENABLE = 0x10
-# Mode 100 in bits 7-5. Bit 3 would bring back the legacy modes' badlines,
+# Modes 010 and 100 in bits 7-5. Bit 3 would bring back the legacy modes' badlines,
 # which only take bus cycles from the DRAM copies.
+HIRES_320X200 = 0x40 | HIRES_ENABLE
 HIRES_160X200 = 0x80 | HIRES_ENABLE
-HIRES_BLOCK_BYTES = 0x4000
 HIRES_OFF_TRIES = 3
 CHIP_MODELS = ("6567R8", "6569R3", "6567R56A", "6569R1")
 PALETTE_COLORS = 16
@@ -108,8 +108,8 @@ COPY_STAGED_PALETTE_ASM = f"""
 """
 
 # Where a shot's table waits in C64 RAM on its way to PALETTE_SLOT while a
-# hires picture shows: VIC bank 1, clear of the DAC audio ring and of the half
-# frame kawari160 stages below it. The table's length follows it, since only a
+# hires picture shows: VIC bank 1, clear of the DAC audio ring and of the part
+# of a frame a hires mode stages below it. The table's length follows it, since only a
 # Kawari whose composite registers take a write gets the longer one.
 HIRES_PALETTE_STAGING = 0x7F40
 HIRES_PALETTE_COUNT = HIRES_PALETTE_STAGING + COMPOSITE_COPY_BYTES

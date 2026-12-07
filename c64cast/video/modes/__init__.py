@@ -2,7 +2,7 @@
 
 Each mode owns the conversion from an OpenCV BGR frame to the byte layout the
 VIC-II expects, plus the register pokes that put the chip into that mode. One
-module per mode (`petscii`/`blank`/`mcm`/`hires`/`mhires`/`kawari160`) over two mid-bases
+module per mode (`petscii`/`blank`/`mcm`/`hires`/`mhires`/`kawari_hires`) over two mid-bases
 (`char`, `bitmap`) and the shared machinery + `DisplayMode` base in `base`.
 
 The live-tunable pick knobs re-exported here are value snapshots. Their
@@ -108,5 +108,6 @@ from .hires import (
     HiresDisplayMode as HiresDisplayMode,
 )
 from .mhires import MultiHiresDisplayMode as MultiHiresDisplayMode
-from .kawari160 import Kawari160DisplayMode as Kawari160DisplayMode
+from .kawari_hires import Kawari160DisplayMode as Kawari160DisplayMode
+from .kawari_hires import Kawari320DisplayMode as Kawari320DisplayMode
 # isort: on

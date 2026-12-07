@@ -259,7 +259,6 @@ _NOT_A_REGION: dict[str, str] = {
     "c64cast.hw.c64:KERNAL_CIA1_LATCH_PAL": "a CIA #1 timer latch value, not an address",
     f"{_MI}:REU_VIDEO_SLOT_STRIDE": "the distance between REU staging slots, not an address",
     "c64cast.hw.c64:KERNAL_CIA1_LATCH_NTSC": "a CIA #1 timer latch value, not an address",
-    "c64cast.hw.kawari:HIRES_BLOCK_BYTES": "the size of a Kawari video memory block, not an address",
     "c64cast.hw.vdc_rom:FRAMEBUF_ADDR": (
         "the frame staging buffer in C128 RAM, used only by the native-128-mode "
         "VDC cartridge, which never runs the C64-mode audio handlers"
