@@ -110,11 +110,11 @@ its palette is re-chosen. Smoothing damps that at the cost of slight
 after-images. `"auto"` uses `0.3` for video and `0.1` for everything else.
 Raise it for calm footage; lower it for fast motion.
 
-**`input_smoothing`** also applies only to `mhires`. It steadies film grain on
+**`input_smoothing`** applies to `mhires` and `dmcm`. It steadies film grain on
 still areas by blending each unmoving pixel with its recent past, and leaves
 moving pixels alone. `"auto"` turns it on for video; `0` turns it off.
 
-**`sharpen`**, also `mhires` only, crisps soft footage by sharpening its edges,
+**`sharpen`**, `mhires` only, crisps soft footage by sharpening its edges,
 at the cost of a little extra shimmer along them. `"auto"` uses `0.3` for
 video, turns it off while a palette fitted to the source is showing, and turns
 it off for everything else; `0` turns it off. Lower it for a

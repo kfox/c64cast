@@ -147,7 +147,7 @@ eight palette entries, because the high bit of color memory is what marks the
 cell as multicolor in the first place. Cheap on the wire like `petscii`,
 with real color and no glyph character.
 
-**`dmcm`** is `mcm`'s color arrangement at four times the detail: each 4×8 cell
+**`dmcm`** is `mcm`'s color arrangement at eight times the detail: each 4×8 cell
 draws with the three shared backgrounds and its own foreground at every pixel.
 A character set holds 256 characters and the screen has 1000 cells, so every
 frame gets a set of its own, fitted so that cells that look alike share a
@@ -155,7 +155,7 @@ character. A busy picture loses fine detail to that sharing, and a plain one
 loses little. A frame is 4 KB against `mhires`'s 10: on a TeensyROM+ with
 audio on the DAC, video plays at 20 frames a second where `mhires` plays at 10.
 Page flips keep it from tearing, as on the bitmap modes. Every `dither` method
-but `none` is drawn as `ordered`, whose pattern repeats in each cell, because
+but `none` is drawn as `ordered`, whose pattern repeats every two cells, because
 any other gives every cell a pattern of its own and runs out of characters.
 It has no use for `palette_mode` or `cell_strategy`, and text overlays refuse
 it, since no letters are left in its character set.
@@ -523,7 +523,7 @@ It scales the bias `motion_smoothing` sets, so it does nothing at
 
 Grain on a flat area that sits between two palette colors flips its pixels
 from one to the other every frame. `[color].input_smoothing` steadies them
-before `mhires` quantizes: each pixel that has barely moved is blended with
+before `mhires` or `dmcm` quantizes: each pixel that has barely moved is blended with
 its own recent history, keeping that share of it, from 0 to 1. The blend fades
 out as the pixel moves, so motion is not smeared.
 
@@ -532,7 +532,7 @@ out as the pixel moves, so motion is not smeared.
 | `"auto"` | The default: `0.8` for video scenes, off for webcam, generative and slideshow scenes |
 | `0` | Off |
 
-It affects only `mhires`.
+It affects only `mhires` and `dmcm`.
 
 ### `sharpen`
 

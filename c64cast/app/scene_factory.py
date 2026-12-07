@@ -1199,7 +1199,7 @@ def _validate_slideshow(s: SceneCfg, cfg: Config) -> DisplayMode:
     if display == "blank":
         raise ValueError(
             "slideshow scene cannot use display = 'blank' (no place "
-            "to paint the image — pick mhires/hires/hires_edges/mcm/"
+            "to paint the image — pick mhires/hires/hires_edges/mcm/dmcm/"
             "petscii, or use display = 'random')."
         )
     return _display_mode_for_scene(display, s, cfg)

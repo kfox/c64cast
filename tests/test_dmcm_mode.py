@@ -8,6 +8,7 @@ import numpy as np
 from _fakes import FakeAPI
 
 from c64cast.app import scene_factory
+from c64cast.app.config import Config
 from c64cast.hw.c64 import SCREEN, VIC, VIC_BANK_0, VIC_BANK_2
 from c64cast.scenes.setup_progress import bar_style_for
 from c64cast.video.framebuffer import Framebuffer
@@ -75,7 +76,6 @@ class ComposeTest(unittest.TestCase):
     def test_a_cut_picks_all_three_shared_colors_at_once(self):
         mode = _exact_mode()
         mode.compose(_bands(8, 9, 10))
-        mode.compose(_bands(13, 14, 15))
         self.assertEqual(set(mode.compose(_bands(13, 14, 15))["bg"].tolist()), {13, 14, 15})
 
     def test_a_revisited_scene_starts_over(self):
@@ -99,6 +99,18 @@ class ComposeTest(unittest.TestCase):
         self.assertFalse(np.array_equal(drawn["none"], drawn["ordered"]))
         np.testing.assert_array_equal(drawn["blue_noise"], drawn["ordered"])
         np.testing.assert_array_equal(drawn["floyd-steinberg"], drawn["ordered"])
+
+    def test_input_smoothing_keeps_a_still_pixel_near_its_past(self):
+        dim, brighter = (np.full((200, 320, 3), level, dtype=np.uint8) for level in (100, 102))
+        moved = {}
+        for strength in (0.0, 0.8):
+            mode = _exact_mode(input_smoothing=strength)
+            mode.compose(dim)
+            before = mode._last_input
+            mode.compose(brighter)
+            assert before is not None and mode._last_input is not None
+            moved[strength] = float((mode._last_input - before).mean())
+        self.assertAlmostEqual(moved[0.8], 0.2 * moved[0.0], places=3)
 
     def test_a_full_fade_is_black_and_still_multicolor(self):
         mode = _exact_mode()
@@ -225,6 +237,12 @@ class WiringTest(unittest.TestCase):
         mode = scene_factory._build_display_mode("dmcm", input_smoothing=0.8)
         assert isinstance(mode, DMCMDisplayMode)
         self.assertEqual(mode._input_smoothing, 0.8)
+
+    def test_a_tempo_measured_on_a_bitmap_mode_is_not_used(self):
+        cfg = Config()
+        cfg.audio.dac_bitmap_tempo_hires = 0.8
+        cfg.audio.dac_bitmap_tempo_mhires = 0.9
+        self.assertIsNone(scene_factory._video_tempo_scale(cfg, DMCMDisplayMode(), dac_audio=True))
 
     def test_dither_resolves_to_ordered_unless_off(self):
         resolve = scene_factory.resolve_dither_method
