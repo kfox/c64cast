@@ -148,26 +148,26 @@ film, and that is sometimes exactly what you want.
 ### Changing the Machine's Own Colors
 
 An Ultimate 64 on firmware 3.15a or newer, or a C64 Ultimate on 1.2.1 or newer,
-can do something no real Commodore can: show sixteen colors of c64cast's choosing. Turn it on and each video and
-slideshow image gets a palette fitted to what it actually contains, with
-black, white and the grays left alone:
+can do something no real Commodore can: show sixteen colors of c64cast's
+choosing. So can a C64 whose VIC-II is a Kawari with a configurable palette.
+There, each video and slideshow image gets a palette fitted to what it actually
+contains, with black, white and the grays left alone. To keep the machine's own
+colors instead:
 
 ```toml
 [color]
-hardware_palette = "source"
+hardware_palette = "off"
 ```
 
 A sunset can spend its eleven free colors on oranges and reds instead of
 making do with one orange and a brown. The machine's own palette comes back
-before any scene that does not use the setting, and when c64cast exits. On any other machine, or older firmware, the setting is skipped with a
-warning and the show looks as it always has. It cannot be combined with
-`force_palette` or `flicker_tolerance`.
+before any scene that does not use the setting, and when c64cast exits.
 
-`hardware_palette = "auto"` does the same wherever it can and stays quiet
-where it can't: no warning on another machine, and no refusal next to
-`force_palette` or `flicker_tolerance`, which then keep the machine's palette.
-Quick playback (`c64cast clip.mp4`) uses `"auto"` unless your machine settings
-say otherwise. A `kawari160` scene does too, unless you set it to `"off"`.
+The default, `"auto"`, quietly keeps the machine's palette on any other machine
+or older firmware, and in a scene that uses `force_palette`, `flicker_tolerance`
+or overlays, whose colored text could turn too dark to read. `"source"` insists:
+it fits the colors under overlays too, warns where the machine can't do it, and
+refuses a config that combines it with `force_palette` or `flicker_tolerance`.
 [The Programmer's Reference Guide](https://github.com/kfox/c64cast/blob/main/docs/reference/04-display-pipeline.md#choosing-the-sixteen--hardware_palette)
 has the details.
 

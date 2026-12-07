@@ -212,9 +212,7 @@ class OfflineMhires:
         self.picture_mask = np.ones(REFERENCE_SIZE[::-1], bool)
         if self.fit is not None:
             self.mode.set_color_fit(self.fit)
-        elif self.color.auto_fit and not (
-            self.color.force_palette or self.color.hardware_palette != "off"
-        ):
+        elif self.color.auto_fit and not self.color.force_palette:
             self.mode.set_color_fit(None)
             self._online = ColorFitAccumulator(strength=1.0)
 

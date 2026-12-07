@@ -1973,7 +1973,7 @@ class ColorCfg:
             "C64 gamut (faithful — hue preserved). A slideshow fits each image; "
             "a video converges on its opening frames and refits at shot cuts "
             "(auto_fit_shots), or fits from the whole-file "
-            'pre-scan that force_palette or hardware_palette = "source" runs. '
+            "pre-scan that force_palette or a fitted hardware_palette runs. "
             "Ignored by webcam scenes."
         },
     )
@@ -2072,7 +2072,7 @@ class ColorCfg:
         },
     )
     hardware_palette: str = field(
-        default="default",
+        default="auto",
         metadata={
             "help": "Re-choose the machine's own 16 colors for each scene. "
             "'source' fits 11 of them to the scene's content (the black, "
@@ -2090,18 +2090,17 @@ class ColorCfg:
             "C64 whose VIC-II is a Kawari with a configurable RGB palette; "
             "elsewhere it is skipped with a warning. "
             "Cannot be combined with force_palette or flicker_tolerance. "
-            "'auto' is 'source' wherever it can be: it is quietly off on a "
-            "machine that cannot push colors and on a scene using "
-            "force_palette or flicker_tolerance. 'default' is 'auto' for a "
-            "kawari160 scene and 'off' for any other. Quick playback defaults "
-            "to 'auto'.",
+            "'auto' (default) is 'source' wherever it can be: it is quietly "
+            "off on a machine that cannot push colors and on a scene using "
+            "overlays, force_palette or flicker_tolerance. 'off' keeps the machine's "
+            "own colors.",
             "choices": HARDWARE_PALETTE_CHOICES,
         },
     )
     hardware_palette_shots: bool = field(
         default=True,
         metadata={
-            "help": "With hardware_palette = 'source', give each shot of a video "
+            "help": "With hardware_palette = 'auto' or 'source', give each shot of a video "
             "its own 16 colors instead of one set for the whole video: they are "
             "fitted to up to the shot's first two seconds while it waits in the "
             "decode buffer, fewer when the shot is due on screen sooner, and "
@@ -4038,14 +4037,18 @@ def scene_color(cfg: Config, s: SceneCfg) -> ColorCfg:
     apply_master_defaults uses for the machine-settings cascade) would treat
     such an override as unauthored and let the global value win instead.
 
+    A scene with overlays keeps the machine's colors under
+    `hardware_palette = "auto"`: light blue text fitted to a dark shot is too
+    dark to read.
+
     Returns `cfg.color` itself (no copy) when the scene changes nothing — the
     common case, and it keeps every such scene sharing one object.
     `hue_corrections` is an all-or-nothing replace: a scene that sets it swaps
     the whole list rather than extending the global's."""
-    own_colors = s.display == "kawari160" and (
-        s.color.get("hardware_palette", cfg.color.hardware_palette) == "default"
+    keeps_machine_colors = bool(s.overlays) and (
+        s.color.get("hardware_palette", cfg.color.hardware_palette) == "auto"
     )
-    if not s.color and not own_colors:
+    if not s.color and not keeps_machine_colors:
         return cfg.color
     color = copy.deepcopy(cfg.color)
     raw = dict(s.color)
@@ -4053,8 +4056,8 @@ def scene_color(cfg: Config, s: SceneCfg) -> ColorCfg:
     _apply_section(color, raw, "scenes.color")
     if hue_corrections is not None:
         color.hue_corrections = [dict(hc) for hc in hue_corrections]
-    if own_colors:
-        color.hardware_palette = "auto"
+    if keeps_machine_colors:
+        color.hardware_palette = "off"
     _validate_force_palette(color)
     return color
 
