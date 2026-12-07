@@ -411,6 +411,26 @@ class Kawari320Test(unittest.TestCase):
         self.assertEqual(self._show(second), self.BYTES)
         self.assertEqual(self._show(first), self.BYTES)
 
+    def test_after_a_push_that_lost_a_write_both_blocks_are_sent_whole(self):
+        first, second = self.first["pixels"], self.second["pixels"]
+        self._show(first)
+        self._show(second)
+        self.machine.lose_address = hires.STAGING_ADDRS[1]
+        self.mode.push(_api(self.machine), {"pixels": ~first})
+        self.assertEqual(self.machine.ram[_READY], 0)
+        self.machine.lose_address = None
+        self.assertEqual(self._show(first), self.BYTES)
+        self.assertEqual(self._show(second), self.BYTES)
+
+    def test_a_second_setup_sends_both_blocks_whole(self):
+        first, second = self.first["pixels"], self.second["pixels"]
+        self._show(first)
+        self._show(second)
+        self.mode.teardown(_api(self.machine))
+        self.mode.setup(_api(self.machine))
+        self.assertEqual(self._show(first), self.BYTES)
+        self.assertEqual(self._show(second), self.BYTES)
+
 
 class TeardownTest(unittest.TestCase):
     def test_turns_hires_off_and_locks_the_kawari(self):
