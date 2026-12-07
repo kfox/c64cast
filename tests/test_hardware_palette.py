@@ -932,6 +932,50 @@ class SlideshowPushTest(unittest.TestCase):
         first, second = (c.args[0] for c in self.control.show.call_args_list)
         self.assertFalse(np.array_equal(first, second))
 
+    def _on_a_kawari(self):
+        self.control.follows_shots = True
+        self.control.goes_from_host = False
+        self.control.frame_cue = hp.KawariPaletteWriter.frame_cue
+        self.control.ack_delay_s.side_effect = lambda cued: 0.0
+        self.mode.cues_palette_changes = True
+
+    def _next_slide(self):
+        self.scene._image_start -= self.scene.image_duration_s
+        self.scene.process_frame(self.scene._image_start + self.scene.image_duration_s)
+
+    def test_on_a_kawari_a_slides_colors_wait_for_its_picture(self):
+        self._on_a_kawari()
+        order = []
+        self.control.load.side_effect = lambda *_: order.append("load") or True
+        self.control.adopt.side_effect = lambda *_: order.append("adopt") or True
+        self.mode.cue_palette_change.side_effect = lambda cue: order.append("cue")
+        self.control.go.side_effect = lambda cued: order.append("go")
+        self.scene.setup()
+        self.addCleanup(self.scene.teardown)
+        with mock.patch(
+            "c64cast.scenes.scenes._render_with_overlays",
+            side_effect=lambda *_: order.append("render"),
+        ):
+            self._next_slide()
+        self.assertEqual(order, ["load", "adopt", "cue", "render", "go"])
+        self.mode.cue_palette_change.assert_called_once_with(hp.KawariPaletteWriter.frame_cue)
+        self.assertEqual(self.control.show.call_count, 1)
+
+    def test_a_slide_whose_colors_do_not_load_is_pushed_outright_from_then_on(self):
+        self._on_a_kawari()
+        self.control.load.return_value = False
+        self.scene.setup()
+        self.addCleanup(self.scene.teardown)
+        with (
+            mock.patch("c64cast.scenes.scenes._render_with_overlays"),
+            mock.patch("c64cast.scenes.scenes.SLIDE_PALETTE_WAIT_S", 0.2),
+        ):
+            self._next_slide()
+            self._next_slide()
+        self.assertIsNone(self.scene._slide_pusher)
+        self.assertEqual(self.control.load.call_count, 1)
+        self.assertEqual(self.control.show.call_count, 3)
+
     def test_teardown_releases_the_palette_without_pushing(self):
         self.scene.setup()
         self.scene.teardown()

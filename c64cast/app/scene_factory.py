@@ -80,6 +80,7 @@ from c64cast.video.modes import (
     DisplayMode,
     HiresDisplayMode,
     Kawari160DisplayMode,
+    Kawari320DisplayMode,
     MCMDisplayMode,
     MultiHiresDisplayMode,
     PETSCIIDisplayMode,
@@ -161,7 +162,7 @@ _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 MAX_SCENE_NAME_CHARS = 120
 
 # `_DISPLAY_CHOICES` minus "blank" (nothing to paint into), "random" (not a
-# mode) and "kawari160" (needs a Kawari): what `display = "random"` picks from
+# mode) and the two that need a Kawari: what `display = "random"` picks from
 # and what every "pick a real mode" refusal quotes.
 QUANTIZING_DISPLAYS = ("mhires", "hires", "hires_edges", "mcm", "petscii")
 
@@ -437,8 +438,9 @@ def _build_display_mode(
             flicker_max_luma_delta=color.flicker_max_luma_delta,
             flicker_score_pairs=color.flicker_score_pairs,
         )
-    if name == "kawari160":
-        return Kawari160DisplayMode(
+    if name in ("kawari160", "kawari320"):
+        kawari_mode = Kawari160DisplayMode if name == "kawari160" else Kawari320DisplayMode
+        return kawari_mode(
             channel_boost=channel_boost,
             dark_tone_taper=color.dark_tone_taper,
             gray_penalty=color.gray_penalty,
@@ -454,7 +456,7 @@ def _build_display_mode(
         return BlankDisplayMode(border=border, background=background, use_reu_staged=use_reu_staged)
     raise ValueError(
         f"unknown display mode {name!r} "
-        "(want: hires_edges, hires, petscii, mcm, mhires, kawari160, blank)"
+        "(want: hires_edges, hires, petscii, mcm, mhires, kawari160, kawari320, blank)"
     )
 
 
@@ -1667,7 +1669,7 @@ COLOR_MATCH_CHOICES: tuple[str, ...] = ("auto", *COLOR_MATCH_MODES)
 # modes that make a genuine nearest-of-16 decision. The others pick no colors, so
 # the setting is a no-op and auto resolves to rgb.
 _COLOR_MATCH_AUTO_PERCEPTUAL: frozenset[str] = frozenset(
-    {"mcm", "mhires", "hires", "petscii", "kawari160"}
+    {"mcm", "mhires", "hires", "petscii", "kawari160", "kawari320"}
 )
 
 
@@ -2294,6 +2296,12 @@ def validate_scene_cfg(
 
     if s.duration_s is not None and s.duration_s < 0:
         raise ValueError(f"duration_s must be >= 0 (0 = run forever), got {s.duration_s!r}")
+
+    if s.display == "kawari320" and s.type != "slideshow":
+        raise ValueError(
+            f"display = 'kawari320' is only supported on slideshow scenes, not {s.type!r}: "
+            "every new picture is sent whole, which is too slow for motion. Use 'kawari160'."
+        )
 
     validate = _VALIDATORS.get(s.type)
     if validate is None:

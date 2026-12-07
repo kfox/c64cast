@@ -241,6 +241,13 @@ _MODES: tuple[ModeDoc, ...] = (
         False,
         "160×200, any of the 16 colors at every pixel; needs a VIC-II Kawari on a TeensyROM+.",
     ),
+    ModeDoc(
+        "kawari320",
+        "kawari320",
+        True,
+        False,
+        "320×200, any of the 16 colors at every pixel; slideshows only, same hardware.",
+    ),
     ModeDoc("mcm", "mcm", False, False, "80×50 multicolor character mode (uploaded 2×2 charset)."),
     ModeDoc("petscii", "petscii", False, True, "40×25 PETSCII char mode (luma→glyph, hue→color)."),
     ModeDoc(
@@ -277,7 +284,7 @@ _SCENE_TYPES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
         "slideshow",
         "Cycle through still images, each stylized through a display mode.",
-        ("mhires", "hires", "hires_edges", "mcm", "petscii", "random", "kawari160"),
+        ("mhires", "hires", "hires_edges", "mcm", "petscii", "random", "kawari160", "kawari320"),
     ),
     (
         "launcher",
@@ -977,6 +984,7 @@ def render_compat() -> str:
         "hires": "hires",
         "mhires": "mhire",
         "kawari160": "ka160",
+        "kawari320": "ka320",
         "mcm": "mcm",
         "petscii": "petsc",
         "blank": "blank",

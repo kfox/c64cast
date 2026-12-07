@@ -1,5 +1,5 @@
-"""video/modes/kawari160.py: a 160x200 sixteen-color picture on a VIC-II
-Kawari, staged in C64 RAM and copied into its video memory."""
+"""video/modes/kawari_hires.py: sixteen-color pictures on a VIC-II Kawari,
+staged in C64 RAM and copied into its video memory."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from c64cast.app import scene_factory
 from c64cast.app.config import Config, SceneCfg
 from c64cast.hw import kawari
 from c64cast.hw.backend import C64Backend
-from c64cast.video.modes import kawari160 as k160
+from c64cast.video.modes import kawari_hires as hires
 from c64cast.video.modes import packed
 from c64cast.video.modes.packed import pack_pixels
 from c64cast.video.modes_irq import (
@@ -27,6 +27,8 @@ from c64cast.video.modes_irq import (
 )
 
 _READY = FRAME_TRACKER_ADDR + KAWARI_HIRES_TRACKER_OFF_READY
+FRAME_BYTES = 16000
+BLOCKS = hires.Kawari160DisplayMode.blocks
 
 
 class _Machine(FakeKawari):
@@ -52,7 +54,7 @@ class _Machine(FakeKawari):
             if address == self.lose_address:
                 self.losses += 1
                 continue
-            if any(a <= address < a + k160.HALF_BYTES for a in k160.HALF_ADDRS):
+            if any(a <= address < a + hires.PART_BYTES for a in hires.STAGING_ADDRS):
                 self.staged_bytes += len(data)
             self.write_memory(f"{address:04X}", data.hex())
 
@@ -79,11 +81,14 @@ def _api(machine: _Machine) -> C64Backend:
     return cast(C64Backend, machine)
 
 
-def _set_up(machine: _Machine) -> k160.Kawari160DisplayMode:
+def _set_up(
+    machine: _Machine,
+    mode_class: type[hires.KawariHiresDisplayMode] = hires.Kawari160DisplayMode,
+) -> hires.KawariHiresDisplayMode:
     found = kawari.probe(machine)
     assert found is not None
     machine.kawari = found
-    mode = k160.Kawari160DisplayMode()
+    mode = mode_class()
     mode.setup(_api(machine))
     return mode
 
@@ -93,23 +98,23 @@ def _frame(color_bgr: tuple[int, int, int]) -> np.ndarray:
 
 
 def _block(machine: _Machine, block: int) -> bytes:
-    start = block * kawari.HIRES_BLOCK_BYTES
-    return bytes(machine.vram[start : start + k160.FRAME_BYTES])
+    start = block * hires.Kawari160DisplayMode.block_bytes
+    return bytes(machine.vram[start : start + FRAME_BYTES])
 
 
 class PackTest(unittest.TestCase):
     def test_the_left_pixel_is_the_high_nibble(self):
-        indices = np.zeros((k160.HEIGHT, k160.WIDTH), dtype=np.int64)
+        indices = np.zeros((200, 160), dtype=np.int64)
         indices[0, 0], indices[0, 1], indices[199, 159] = 2, 7, 5
         packed = pack_pixels(indices)
-        self.assertEqual(len(packed), k160.FRAME_BYTES)
+        self.assertEqual(len(packed), FRAME_BYTES)
         self.assertEqual(packed[0], 0x27)
         self.assertEqual(packed[-1], 0x05)
 
 
 class ComposeTest(unittest.TestCase):
     def test_black_and_white_frames_take_their_own_colors(self):
-        mode = k160.Kawari160DisplayMode()
+        mode = hires.Kawari160DisplayMode()
         self.assertEqual(set(mode.compose(_frame((0, 0, 0)))["pixels"]), {0x00})
         self.assertEqual(set(mode.compose(_frame((255, 255, 255)))["pixels"]), {0x11})
 
@@ -117,16 +122,16 @@ class ComposeTest(unittest.TestCase):
         ramp = np.repeat(np.linspace(0, 255, 640, dtype=np.uint8)[None, :, None], 360, axis=0)
         ramp = np.repeat(ramp, 3, axis=2)
         for perceptual in (False, True):
-            plain = k160.Kawari160DisplayMode(perceptual=perceptual).compose(ramp)["pixels"]
+            plain = hires.Kawari160DisplayMode(perceptual=perceptual).compose(ramp)["pixels"]
             for method in ("ordered", "blue_noise", "floyd-steinberg", "atkinson"):
                 with self.subTest(method=method, perceptual=perceptual):
-                    mode = k160.Kawari160DisplayMode(
+                    mode = hires.Kawari160DisplayMode(
                         dither_method=method, dither_strength=1.0, perceptual=perceptual
                     )
                     self.assertFalse(np.array_equal(mode.compose(ramp)["pixels"], plain))
 
     def test_a_still_picture_is_error_diffused_once(self):
-        mode = k160.Kawari160DisplayMode(dither_method="floyd-steinberg")
+        mode = hires.Kawari160DisplayMode(dither_method="floyd-steinberg")
         still = _frame((100, 100, 100))
         generation = packed.palette_generation()
         with mock.patch.object(packed, "error_diffuse", wraps=packed.error_diffuse) as scan:
@@ -143,9 +148,9 @@ class ComposeTest(unittest.TestCase):
             self.assertEqual(scan.call_count, 4)
 
     def test_a_fade_dims_both_pixels_of_a_byte(self):
-        mode = k160.Kawari160DisplayMode()
+        mode = hires.Kawari160DisplayMode()
         mode.fade_alpha = 0.0
-        faded = mode.apply_fade({"pixels": np.full(k160.FRAME_BYTES, 0x17, dtype=np.uint8)})
+        faded = mode.apply_fade({"pixels": np.full(FRAME_BYTES, 0x17, dtype=np.uint8)})
         self.assertEqual(set(faded["pixels"]), {0x00})
 
 
@@ -154,7 +159,7 @@ class SetupTest(unittest.TestCase):
         machine = _Machine()
         machine.kawari = None
         with self.assertRaisesRegex(RuntimeError, "Kawari"):
-            k160.Kawari160DisplayMode().setup(_api(machine))
+            hires.Kawari160DisplayMode().setup(_api(machine))
 
     def test_needs_the_hires_modes(self):
         with self.assertRaisesRegex(RuntimeError, "hires"):
@@ -175,9 +180,9 @@ class SetupTest(unittest.TestCase):
         machine.vram[:] = b"\x55" * len(machine.vram)
         _set_up(machine)
         self.assertEqual(machine.hires_mode, kawari.HIRES_160X200)
-        self.assertEqual(machine.hires_block, k160.HIRES_BLOCKS[0])
-        for block in k160.HIRES_BLOCKS:
-            self.assertEqual(_block(machine, block), bytes(k160.FRAME_BYTES))
+        self.assertEqual(machine.hires_block, BLOCKS[0])
+        for block in BLOCKS:
+            self.assertEqual(_block(machine, block), bytes(FRAME_BYTES))
 
 
 class PushTest(unittest.TestCase):
@@ -188,7 +193,7 @@ class PushTest(unittest.TestCase):
 
     def test_a_frame_lands_in_the_hidden_block_and_is_armed(self):
         self.mode.push(_api(self.machine), self.white)
-        hidden = k160.HIRES_BLOCKS[1]
+        hidden = BLOCKS[1]
         self.assertEqual(_block(self.machine, hidden), self.white["pixels"].tobytes())
         self.assertEqual(
             bytes(self.machine.ram[FRAME_TRACKER_ADDR : FRAME_TRACKER_ADDR + 2]),
@@ -202,19 +207,38 @@ class PushTest(unittest.TestCase):
         self.mode.push(_api(self.machine), self.white)
         self.machine.flip()
         self.mode.push(_api(self.machine), black)
-        self.assertEqual(_block(self.machine, k160.HIRES_BLOCKS[0]), black["pixels"].tobytes())
-        self.assertEqual(_block(self.machine, k160.HIRES_BLOCKS[1]), self.white["pixels"].tobytes())
+        self.assertEqual(_block(self.machine, BLOCKS[0]), black["pixels"].tobytes())
+        self.assertEqual(_block(self.machine, BLOCKS[1]), self.white["pixels"].tobytes())
 
     def test_only_changed_bytes_cross_the_link(self):
         self.mode.push(_api(self.machine), self.white)
         self.machine.flip()
-        self.assertEqual(self.machine.staged_bytes, k160.FRAME_BYTES)
+        self.assertEqual(self.machine.staged_bytes, FRAME_BYTES)
         pixels = self.white["pixels"].copy()
         pixels[[5, 9000, 9010]] = 0x23
         self.machine.staged_bytes = 0
         self.mode.push(_api(self.machine), {"pixels": pixels})
         self.assertEqual(self.machine.staged_bytes, 1 + 11)
-        self.assertEqual(_block(self.machine, k160.HIRES_BLOCKS[0]), pixels.tobytes())
+        self.assertEqual(_block(self.machine, BLOCKS[0]), pixels.tobytes())
+
+    def test_a_frame_already_showing_is_not_sent_again(self):
+        self.mode.push(_api(self.machine), self.white)
+        self.machine.flip()
+        self.mode.push(_api(self.machine), self.white)
+        self.assertEqual(self.machine.ram[_READY], 0)
+
+    def test_a_repeated_frame_that_never_flipped_is_sent_again(self):
+        self.mode.push(_api(self.machine), self.white)
+        with (
+            mock.patch.object(hires, "COMMIT_WAIT_TIMEOUT_S", 0.01),
+            self.assertLogs("c64cast.video.modes.kawari_hires", "WARNING"),
+        ):
+            self.mode.push(_api(self.machine), self.white)
+        self.assertEqual(self.machine.ram[_READY], 0)
+        self.machine.staged_bytes = 0
+        self.mode.push(_api(self.machine), self.white)
+        self.assertEqual(self.machine.staged_bytes, FRAME_BYTES)
+        self.assertEqual(self.machine.ram[_READY], 1)
 
     def test_a_cue_rides_its_frame_and_no_other(self):
         self.assertTrue(self.mode.cues_palette_changes)
@@ -242,12 +266,12 @@ class PushTest(unittest.TestCase):
         self.machine.flip()
         self.mode.cue_palette_change(KAWARI_PALETTE_CUE)
         black = self.mode.compose(_frame((0, 0, 0)))
-        self.machine.lose_address = k160.HALF_ADDRS[1]
+        self.machine.lose_address = hires.STAGING_ADDRS[1]
         self.mode.push(_api(self.machine), black)
         self.assertEqual(self.machine.ram[_READY], 0)
         self.machine.lose_address = None
         self.mode.push(_api(self.machine), black)
-        self.assertEqual(_block(self.machine, k160.HIRES_BLOCKS[0]), black["pixels"].tobytes())
+        self.assertEqual(_block(self.machine, BLOCKS[0]), black["pixels"].tobytes())
         self.assertEqual(self.machine.ram[PALETTE_CUE_ADDR], KAWARI_PALETTE_CUE)
 
     def test_a_lost_arm_is_not_waited_for(self):
@@ -256,55 +280,125 @@ class PushTest(unittest.TestCase):
         self.machine.lose_address = None
         self.mode.push(_api(self.machine), self.white)
         self.machine.flip()
-        self.assertEqual(self.machine.hires_block, k160.HIRES_BLOCKS[1])
+        self.assertEqual(self.machine.hires_block, BLOCKS[1])
 
     def test_a_copy_that_does_not_finish_arms_nothing_and_is_retried(self):
         self.machine.stall_dma = True
         with (
-            mock.patch.object(k160, "DMA_WAIT_S", 0.01),
-            self.assertLogs("c64cast.video.modes.kawari160", "WARNING"),
+            mock.patch.object(hires, "DMA_WAIT_S", 0.01),
+            self.assertLogs("c64cast.video.modes.kawari_hires", "WARNING"),
         ):
             self.mode.push(_api(self.machine), self.white)
         self.assertEqual(self.machine.ram[_READY], 0)
         self.machine.stall_dma = False
         self.mode.push(_api(self.machine), self.white)
-        self.assertEqual(_block(self.machine, k160.HIRES_BLOCKS[1]), self.white["pixels"].tobytes())
+        self.assertEqual(_block(self.machine, BLOCKS[1]), self.white["pixels"].tobytes())
 
     def test_a_frame_that_never_flips_is_withdrawn(self):
         black = self.mode.compose(_frame((0, 0, 0)))
         self.mode.push(_api(self.machine), self.white)
         with (
-            mock.patch.object(k160, "COMMIT_WAIT_TIMEOUT_S", 0.01),
-            self.assertLogs("c64cast.video.modes.kawari160", "WARNING"),
+            mock.patch.object(hires, "COMMIT_WAIT_TIMEOUT_S", 0.01),
+            self.assertLogs("c64cast.video.modes.kawari_hires", "WARNING"),
         ):
             self.mode.push(_api(self.machine), black)
         self.assertEqual(self.machine.ram[_READY], 0)
         self.mode.push(_api(self.machine), black)
         self.machine.flip()
-        self.assertEqual(self.machine.hires_block, k160.HIRES_BLOCKS[1])
-        self.assertEqual(_block(self.machine, k160.HIRES_BLOCKS[1]), black["pixels"].tobytes())
+        self.assertEqual(self.machine.hires_block, BLOCKS[1])
+        self.assertEqual(_block(self.machine, BLOCKS[1]), black["pixels"].tobytes())
+
+
+class Kawari320Test(unittest.TestCase):
+    """The 320x200 picture, whose four parts take turns in two staging areas."""
+
+    HALF = 0x8000
+    BYTES = 32000
+
+    def setUp(self):
+        self.machine = _Machine()
+        self.machine.vram[:] = b"\x55" * len(self.machine.vram)
+        self.mode = _set_up(self.machine, hires.Kawari320DisplayMode)
+        rng = np.random.default_rng(320)
+        self.first, self.second = (
+            packed.PackedComposeBuffers(pixels=rng.integers(0, 256, self.BYTES, dtype=np.uint8))
+            for _ in range(2)
+        )
+
+    def _picture(self, block: int) -> bytes:
+        return bytes(self.machine.vram[block * self.HALF :][: self.BYTES])
+
+    def test_setup_shows_black_in_the_320x200_mode(self):
+        self.assertEqual(self.machine.hires_mode, kawari.HIRES_320X200)
+        self.assertEqual(self.machine.hires_block, 0)
+        for block in (0, 1):
+            self.assertEqual(self._picture(block), bytes(self.BYTES))
+
+    def test_a_frame_is_320_pixels_wide(self):
+        self.assertEqual(len(self.mode.compose(_frame((0, 0, 0)))["pixels"]), self.BYTES)
+
+    def test_pictures_alternate_between_the_halves_and_spare_the_palette_slot(self):
+        slot = slice(kawari.PALETTE_SLOT, kawari.PALETTE_SLOT + kawari.COMPOSITE_COPY_BYTES)
+        waiting = bytes(self.machine.vram[slot])
+        self.mode.push(_api(self.machine), self.first)
+        self.machine.flip()
+        self.assertEqual(self.machine.hires_block, 1)
+        self.mode.push(_api(self.machine), self.second)
+        self.machine.flip()
+        self.assertEqual(self.machine.hires_block, 0)
+        self.assertEqual(self._picture(1), self.first["pixels"].tobytes())
+        self.assertEqual(self._picture(0), self.second["pixels"].tobytes())
+        self.assertEqual(bytes(self.machine.vram[slot]), waiting)
+
+    def test_a_small_change_still_sends_every_part(self):
+        self.mode.push(_api(self.machine), self.first)
+        self.machine.flip()
+        changed = self.first["pixels"].copy()
+        changed[0] ^= 0xFF
+        self.mode.push(_api(self.machine), {"pixels": changed})
+        self.assertEqual(self._picture(0), changed.tobytes())
 
 
 class TeardownTest(unittest.TestCase):
     def test_turns_hires_off_and_locks_the_kawari(self):
         machine = _Machine()
         mode = _set_up(machine)
-        with mock.patch.object(k160, "uninstall_bank_swap_irq") as uninstall:
+        with mock.patch.object(hires, "uninstall_bank_swap_irq") as uninstall:
             mode.teardown(_api(machine))
         uninstall.assert_called_once()
         self.assertEqual((machine.hires_mode, machine.active), (0, False))
 
     def test_a_mode_never_set_up_touches_nothing(self):
         machine = _Machine()
-        with mock.patch.object(k160, "uninstall_bank_swap_irq") as uninstall:
-            k160.Kawari160DisplayMode().teardown(_api(machine))
+        with mock.patch.object(hires, "uninstall_bank_swap_irq") as uninstall:
+            hires.Kawari160DisplayMode().teardown(_api(machine))
         uninstall.assert_not_called()
 
 
 class WiringTest(unittest.TestCase):
     def test_a_scene_that_names_it_gets_it(self):
         mode = scene_factory._build_display_mode("kawari160")
-        self.assertIsInstance(mode, k160.Kawari160DisplayMode)
+        self.assertIsInstance(mode, hires.Kawari160DisplayMode)
+
+    def test_the_320_mode_is_built_by_name(self):
+        mode = scene_factory._build_display_mode("kawari320")
+        self.assertIsInstance(mode, hires.Kawari320DisplayMode)
+
+    def test_only_a_slideshow_takes_the_320_mode(self):
+        for scene_type in ("webcam", "video", "generative", "wled", "blank"):
+            with (
+                self.subTest(scene_type=scene_type),
+                self.assertRaisesRegex(ValueError, "only supported on slideshow"),
+            ):
+                scene_factory.validate_scene_cfg(
+                    SceneCfg(type=scene_type, display="kawari320"), Config(), audio_enabled=False
+                )
+        with tempfile.NamedTemporaryFile(suffix=".png") as picture:
+            scene_factory.validate_scene_cfg(
+                SceneCfg(type="slideshow", display="kawari320", file=picture.name),
+                Config(),
+                audio_enabled=False,
+            )
 
     def test_random_never_picks_it(self):
         self.assertNotIn("kawari160", scene_factory.QUANTIZING_DISPLAYS)
