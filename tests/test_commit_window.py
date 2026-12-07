@@ -54,6 +54,8 @@ from c64cast.video.modes_irq import (
     BORDER_SHOWN_ADDR,
     BORDER_STALE,
     DD00_BANK_2,
+    DMCM_HOSTDMA_SWAP_IRQ_HANDLER,
+    DMCM_HOSTDMA_SWAP_REPORTING_IRQ_HANDLER,
     FLICKER_SWAP_IRQ_HANDLER,
     FLICKER_SWAP_REPORTING_IRQ_HANDLER,
     FRAME_TRACKER_ADDR,
@@ -66,6 +68,7 @@ from c64cast.video.modes_irq import (
     REU_VIDEO_BITMAP_COLOR_LEN,
     TRACKER_OFF_BORDER,
     bank_swap_irq_handler,
+    dmcm_bank_swap_irq_handler,
 )
 from c64cast.video.palette import C64_PALETTE_BGR
 
@@ -75,6 +78,7 @@ FIRST_BADLINE = 51
 LAST_PICTURE_LINE = FIRST_BADLINE + 25 * 8 - 1  # 250
 CELL_ROW_COLORS = 40
 
+_LONG = HardwareProfile(name="Long", family="fake")
 _SHORT = HardwareProfile(name="Short", family="fake", reu_short_chunks=True)
 _LOSSY = replace(_SHORT, name="Lossy", reu_register_writes_unreliable=True)
 
@@ -91,6 +95,15 @@ DISPATCHERS = (
     ("mhires lossy", bank_swap_irq_handler(_LOSSY, mhires=True, pump=False), True),
     ("hires+pump lossy", bank_swap_irq_handler(_LOSSY, mhires=False, pump=True), False),
     ("mhires+pump lossy", bank_swap_irq_handler(_LOSSY, mhires=True, pump=True), True),
+    *(
+        (
+            f"dmcm{'+pump' if pump else ''} {profile.name}",
+            dmcm_bank_swap_irq_handler(profile, pump=pump),
+            True,
+        )
+        for profile in (_LONG, _SHORT, _LOSSY)
+        for pump in (False, True)
+    ),
 )
 
 
@@ -124,7 +137,7 @@ def prime_page_flip(mem, *, flicker: bool) -> None:
 def run_commit(handler: bytes, *, prime, line: int) -> list[tuple[str, int]]:
     """One raster IRQ at `line` through `handler`, its state set by `prime`.
 
-    Returns each $DD00 / $D020 / $D021 write, the write that starts a Kawari
+    Returns each $DD00 / $D020 / $D021 / $D023 write, the write that starts a Kawari
     palette copy ("palette"), and each REU chunk's end, stamped
     in cycles from the end of the dispatcher's `LDA $D012`, plus a "row0"
     event at the end of the chunk that completes cell row 0's colors. A chunk
@@ -147,6 +160,7 @@ def run_commit(handler: bytes, *, prime, line: int) -> list[tuple[str, int]]:
         ("dd00", CIA2.PORT_A),
         ("d020", 0xD020),
         ("d021", 0xD021),
+        ("d023", 0xD023),
         ("palette", kawari.VIDEO_MEM_1_VAL),
     ):
         mem.subscribe_to_write([address], lambda _a, _v, name=name: pending.append(name))
@@ -462,7 +476,19 @@ HANDLERS = (
     *(
         (name, handler, partial(prime_reu, mhires=mhires), "row0" if mhires else "d020")
         for name, handler, mhires in DISPATCHERS
-        if name.endswith("lossy")
+        if name.endswith("lossy") or name.startswith("dmcm")
+    ),
+    (
+        "dmcm hostdma",
+        DMCM_HOSTDMA_SWAP_IRQ_HANDLER,
+        partial(prime_page_flip, flicker=False),
+        "d023",
+    ),
+    (
+        "dmcm hostdma reporting",
+        DMCM_HOSTDMA_SWAP_REPORTING_IRQ_HANDLER,
+        partial(prime_page_flip, flicker=False),
+        "d023",
     ),
     ("hostdma", HOSTDMA_SWAP_IRQ_HANDLER, partial(prime_page_flip, flicker=False), "dd00"),
     ("flicker", FLICKER_SWAP_IRQ_HANDLER, partial(prime_page_flip, flicker=True), "dd00"),

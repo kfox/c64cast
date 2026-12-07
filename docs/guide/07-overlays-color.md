@@ -9,10 +9,10 @@ it gets there: how a modern picture becomes something a 1982 graphics chip
 can display, what choices you have along the way, and how to stack
 information on top of whatever is playing.
 
-## The Eight Display Modes
+## The Nine Display Modes
 
 The VIC-II can arrange its screen in several ways, and each is a different
-bargain between resolution and color. c64cast exposes eight, chosen with a
+bargain between resolution and color. c64cast exposes nine, chosen with a
 scene's `display` setting.
 
 | Mode | Resolution | The trade |
@@ -22,6 +22,7 @@ scene's `display` setting.
 | `hires_edges` | 320×200 | Outlines only, white on black. Made for live cameras |
 | `petscii` | 40×25 | Built from the Commodore's own characters |
 | `mcm` | 80×50 | Multicolor characters, using an uploaded character set |
+| `dmcm` | 160×200 | `mcm` with the characters redrawn every frame. Smooth video |
 | `blank` | none | A solid canvas, for overlays to paint on |
 | `kawari160` | 160×200 | Any color at any pixel. Needs a VIC-II Kawari and a TeensyROM+ |
 | `kawari320` | 320×200 | The same at full resolution. Best for slideshows |
@@ -44,6 +45,14 @@ hue.
 bright each cell is and a color by its hue. The result is unmistakably a
 Commodore, and because character modes shift far less data than bitmaps, it
 runs at the machine's full frame rate.
+
+**`dmcm` is for video that moves.** It redraws the Commodore's 256 characters
+for every frame, so that together they make a 160×200 picture. That is 4 KB a
+frame where `mhires` sends 10. On a TeensyROM+ with sound, it plays at 20
+frames a second where `mhires` manages 10. The colors are coarser than
+`mhires`: three are shared by the whole screen, and each cell adds one of the
+first eight. If gradients look banded, try `dither_strength = 0.5` under
+`[color]`.
 
 **`kawari160` lifts the spatial limit altogether**, on a C64 whose VIC-II
 is a Kawari. The Kawari draws a 160×200 picture of its own in which every

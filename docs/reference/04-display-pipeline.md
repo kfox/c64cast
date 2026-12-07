@@ -42,7 +42,7 @@ Chain" below.
 
 **4. The frame is downscaled to the mode's grid.** Each display mode consumes
 exactly one resolution: 40×25 for `petscii`, 80×50 for `mcm`, 320×200 for
-`hires`, 160×200 for `mhires`. A video decoder is told that size up front and
+`hires`, 160×200 for `mhires` and `dmcm`. A video decoder is told that size up front and
 downscales during color conversion rather than converting at full resolution
 and throwing the pixels away.
 
@@ -51,7 +51,7 @@ and throwing the pixels away.
 chosen hue bands, and `auto_fit` stretches contrast and saturation to fill the
 palette's gamut using statistics gathered from the source itself.
 Left unset, the gain lifts blue and green by `[1.3, 1.2, 1.0]` on every
-mode, but the stretch differs: `mcm` and `mhires` put the brightest
+mode, but the stretch differs: `mcm`, `dmcm` and `mhires` put the brightest
 highlights at luma 220 (`auto_fit_white_level`), so a lit wall keeps some
 headroom below white, while `petscii` stretches to 255, because it draws
 brightness as glyph coverage and dimming only thins the glyphs. All three
@@ -94,7 +94,7 @@ display mode without either of them knowing what a display mode is.
 
 ![Figure 3-1. The twelve steps, and where each setting enters. Everything above step 8 still has the frame in full color.](img/fig-3-1-pipeline.png)
 
-## The Eight Display Modes
+## The Nine Display Modes
 
 A display mode is a *choice about the VIC-II*, and each one trades resolution
 against color differently.
@@ -104,6 +104,7 @@ against color differently.
 | `petscii` | 40×25 | one glyph and one of 16 colors per cell |
 | `blank` | none | a solid canvas, for overlays |
 | `mcm` | 80×50 | 3 shared backgrounds + one foreground per character cell |
+| `dmcm` | 160×200 | as `mcm`, with 256 characters redrawn every frame |
 | `hires` | 320×200 | 2 colors per 8×8 cell, one bit per pixel |
 | `hires_edges` | 320×200 | as `hires`, over detected edges |
 | `mhires` | 160×200 | a shared background + 3 colors per 4×8 cell |
@@ -145,6 +146,19 @@ character cell's own foreground. The foreground is restricted to the first
 eight palette entries, because the high bit of color memory is what marks the
 cell as multicolor in the first place. Cheap on the wire like `petscii`,
 with real color and no glyph character.
+
+**`dmcm`** is `mcm`'s color arrangement at four times the detail: each 4×8 cell
+draws with the three shared backgrounds and its own foreground at every pixel.
+A character set holds 256 characters and the screen has 1000 cells, so every
+frame gets a set of its own, fitted so that cells that look alike share a
+character. A busy picture loses fine detail to that sharing, and a plain one
+loses little. A frame is 4 KB against `mhires`'s 10: on a TeensyROM+ with
+audio on the DAC, video plays at 20 frames a second where `mhires` plays at 10.
+Page flips keep it from tearing, as on the bitmap modes. Every `dither` method
+but `none` is drawn as `ordered`, whose pattern repeats in each cell, because
+any other gives every cell a pattern of its own and runs out of characters.
+It has no use for `palette_mode` or `cell_strategy`, and text overlays refuse
+it, since no letters are left in its character set.
 
 **`hires`** is a genuine 320×200 bitmap, one bit per pixel, where the bit
 selects between two colors held in the nibbles of that 8×8 cell's screen

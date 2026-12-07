@@ -64,10 +64,10 @@ from c64cast.video.modes_irq import (
     MHIRES_BANK_SWAP_IRQ_HANDLER,
     MHIRES_FRAME_TRACKER_LEN,
     MHIRES_TRACKER_OFF_BG0,
+    MHIRES_TRACKER_OFF_BG1_BG2,
     MHIRES_TRACKER_OFF_BITMAP_REGS,
     MHIRES_TRACKER_OFF_COLOR_REGS,
     MHIRES_TRACKER_OFF_READY_FLAG,
-    MHIRES_TRACKER_OFF_RESERVED,
     MHIRES_TRACKER_OFF_SCREEN_REGS,
     PUMP_BODY_STUB,
     REU_VIDEO_BITMAP_BASE,
@@ -914,7 +914,7 @@ class ReuMHiresTrackerLayoutTest(unittest.TestCase):
         self.assertEqual(MHIRES_TRACKER_OFF_SCREEN_REGS, 7)
         self.assertEqual(MHIRES_TRACKER_OFF_COLOR_REGS, 14)
         self.assertEqual(MHIRES_TRACKER_OFF_BG0, 21)
-        self.assertEqual(MHIRES_TRACKER_OFF_RESERVED, 22)
+        self.assertEqual(MHIRES_TRACKER_OFF_BG1_BG2, 22)
         self.assertEqual(MHIRES_TRACKER_OFF_READY_FLAG, 23)
         self.assertEqual(MHIRES_FRAME_TRACKER_LEN, 24)
         # Ready flag must be the LAST byte so the atomic DMAWRITE arrives
@@ -1186,7 +1186,7 @@ class ReuMHiresPushTest(unittest.TestCase):
         self.assertEqual(blob[regs : regs + 2], b"\x00\x20")
         regs = MHIRES_TRACKER_OFF_SCREEN_REGS
         self.assertEqual(blob[regs : regs + 2], b"\x00\x04")
-        self.assertEqual(blob[MHIRES_TRACKER_OFF_RESERVED], 0)
+        self.assertEqual(blob[MHIRES_TRACKER_OFF_BG1_BG2], 0)
 
     def test_color_regs_target_d800_regardless_of_bank(self):
         # $D800 isn't VIC-banked, so every frame's color DMA hits the same

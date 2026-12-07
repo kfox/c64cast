@@ -659,7 +659,7 @@ that costs you:
 * **Launcher scenes show nothing.** A `.prg`/`.crt` renders on the C64 with no
   host-side pixel writes at all, so the window (and the recording) stay blank.
 * **REU-staged bitmap scenes show black.** With `[video].use_reu_staged`
-  active (the default on a REU-enabled U64 for hires/mhires), frames go out
+  active (the default on a REU-enabled U64 for hires/mhires/dmcm), frames go out
   via `REUWRITE` and a C64-side IRQ DMAs them into the off-screen VIC bank.
   Those writes never reach `add_write_listener`, so the shadow never sees the
   pixels. `[video].use_reu_staged = false` routes them back through host DMA
@@ -1329,7 +1329,8 @@ before quantization. `"ordered"` (the Bayer 8×8 pattern) and `"blue_noise"`
 array op and hold realtime frame rates with no added shimmer — `"auto"` picks
 `"blue_noise"` for every motion scene (video/webcam/generative), since it has
 the same cost and stability as `"ordered"` but no visible grid/cross-hatch
-structure; `"ordered"` stays available as an explicit choice. `"floyd-steinberg"`
+structure; `"ordered"` stays available as an explicit choice. `dmcm` draws
+every method but `"none"` as `"ordered"`. `"floyd-steinberg"`
 and `"atkinson"` are a **sequential per-pixel error-diffusion loop** (`dither.py`):
 each pixel's quantization error is pushed onto its not-yet-visited neighbors,
 which is inherently non-vectorizable (every pixel's candidate distances depend

@@ -11,30 +11,11 @@ from typing import NamedTuple, TypedDict
 import cv2
 import numpy as np
 
-from c64cast.video.dither import DITHER_METHODS, error_diffuse
-from c64cast.video.palette import (
-    C64_PALETTE_BGR,
-    COLOR_MATCH_MODES,
-    DEFAULT_GRAY_PENALTY,
-    PERCEPTUAL_DIST_SCALE,
-    build_fade_lut,
-    palette_generation,
-    quantize_distances_for,
-)
+from c64cast.video.dither import error_diffuse
+from c64cast.video.palette import C64_PALETTE_BGR, build_fade_lut, palette_generation
 
-from .base import (
-    ORDERED_DITHER_OFFSET_FNS,
-    DisplayMode,
-    fade_nibbles,
-    palette_is_fitted,
-    palette_mode_settings,
-    penalty_for_shown_palette,
-    resolve_color_shaping,
-    saturation_for_palette,
-    shape_for_quantize,
-)
-
-_PALETTE_MODE = "percell"
+from .base import fade_nibbles
+from .shaped import ShapedPixelDisplayMode
 
 
 class PackedComposeBuffers(TypedDict):
@@ -56,70 +37,12 @@ def pack_pixels(indices: np.ndarray) -> np.ndarray:
     return (flat[0::2] << 4) | flat[1::2]
 
 
-class PackedPixelDisplayMode(DisplayMode):
-    frame_target_size: tuple[int, int]
+class PackedPixelDisplayMode(ShapedPixelDisplayMode):
     # The legacy screen at $0400/$D800 is hidden, so overlays that write it
     # are refused, and the frame rate is capped like the other bitmaps'.
     is_bitmapped = True
     supports_compose = True
-    LIVE_PARAMS = {"dither_strength": (0.0, 2.0), "auto_fit_strength": (0.0, 1.0)}
-    LIVE_CHOICES = {"dither_method": DITHER_METHODS, "color_match": COLOR_MATCH_MODES}
-
-    def __init__(
-        self,
-        hue_corrections: list[dict] | None = None,
-        hue_corrections_replace: bool = False,
-        channel_boost: list[float] | None = None,
-        dark_tone_taper: bool = True,
-        dither_method: str = "none",
-        dither_strength: float = 0.5,
-        perceptual: bool = False,
-        auto_fit_strength: float = 1.0,
-        auto_fit_white_level: float | None = None,
-        gray_penalty: float = DEFAULT_GRAY_PENALTY,
-    ):
-        self._auto_fit_strength = float(min(1.0, max(0.0, auto_fit_strength)))
-        if auto_fit_white_level is not None:
-            self._auto_fit_white_level = float(auto_fit_white_level)
-        self._sat_factor, self._gray_penalty = palette_mode_settings(
-            _PALETTE_MODE, float(gray_penalty)
-        )
-        self._shaping = resolve_color_shaping(
-            channel_boost, hue_corrections, hue_corrections_replace
-        )
-        self._dark_tone_taper = bool(dark_tone_taper)
-        self._perceptual = bool(perceptual)
-        self._dither_method = dither_method
-        self._dither_strength = dither_strength
-        self._diffused: _Diffused | None = None
-
-    @property
-    def dither_strength(self) -> float:
-        return self._dither_strength
-
-    @dither_strength.setter
-    def dither_strength(self, value: float) -> None:
-        self._dither_strength = float(value)
-
-    def set_dither_method(self, value: str) -> str:
-        self._dither_method = value
-        return f"dither_method={value}"
-
-    def set_color_match(self, value: str) -> str:
-        self._perceptual = value == "perceptual"
-        return f"color_match={value}"
-
-    def quantizer_input(self, img: np.ndarray, *, fitted: bool | None = None) -> np.ndarray:
-        fitted = palette_is_fitted(fitted)
-        boost, hue = self._shaping.for_palette(fitted)
-        return shape_for_quantize(
-            img,
-            self._fit_for_apply(),
-            saturation_for_palette(self._sat_factor, fitted),
-            hue,
-            boost,
-            self._dark_tone_taper,
-        )
+    _diffused: _Diffused | None = None
 
     def compose(self, frame) -> PackedComposeBuffers:
         width, height = self.frame_target_size
@@ -127,14 +50,7 @@ class PackedPixelDisplayMode(DisplayMode):
         shaped = self.quantizer_input(img)
         if self._dither_method in ("floyd-steinberg", "atkinson"):
             return {"pixels": self._error_diffused(shaped)}
-        flat = shaped.reshape(-1, 3)
-        offset_fn = ORDERED_DITHER_OFFSET_FNS.get(self._dither_method)
-        if offset_fn is not None:
-            offset = offset_fn(height, width, self._dither_strength)
-            flat = np.clip(flat + offset.reshape(-1, 1), 0, 255)
-        distances = quantize_distances_for(flat, perceptual=self._perceptual)
-        scale = PERCEPTUAL_DIST_SCALE if self._perceptual else 1.0
-        distances += penalty_for_shown_palette(_PALETTE_MODE, self._gray_penalty) * scale
+        distances = self._dithered_distances(shaped.reshape(-1, 3), self._dither_method)
         return {"pixels": pack_pixels(np.argmin(distances, axis=1))}
 
     def _error_diffused(self, shaped: np.ndarray) -> np.ndarray:

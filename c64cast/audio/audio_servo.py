@@ -99,7 +99,7 @@ NMI_RATE_LOOP_WARMUP_S = 3.0
 # converged rate. Bitmap modes lose ~10% of NMI ticks to the REU bank-swap +
 # badline DMA and converge near the ceiling; char/light modes near nominal.
 # Refined per mode by NmiTimer.learned_latch as scenes converge.
-NMI_BITMAP_SEED_MODES = frozenset({"hires", "mhires", "kawari160", "kawari320"})
+NMI_BITMAP_SEED_MODES = frozenset({"hires", "mhires", "dmcm", "kawari160", "kawari320"})
 # Display modes a VIC-II Kawari draws from its own memory: there are no
 # badlines, and $D011 stays in text mode under the picture.
 KAWARI_PICTURE_MODES = frozenset({"kawari160", "kawari320"})

@@ -70,13 +70,6 @@ from .bitmap import BitmapDisplayMode, engage_bitmap_mode
 
 log = logging.getLogger(__name__)
 
-# input_smoothing's motion gate, in 0..255 levels of a pixel's largest channel
-# change from the smoothed previous frame, averaged over 5x5 pixels: full
-# smoothing below the first, none above the second. Grain on a flat wall moves
-# about 3 levels a frame; a gate reaching higher smeared slow motion.
-_STILL_MOTION_LEVELS = (4.0, 12.0)
-_STILL_MOTION_WINDOW = (5, 5)
-
 # sharpen's edge gate, in Sobel magnitude of the blurred luma: no sharpening
 # below the first, full above the second. Ungated, the unsharp mask amplified
 # grain on flat walls into more shimmer.
@@ -538,19 +531,11 @@ class MultiHiresDisplayMode(BitmapDisplayMode):
     def _smooth_still_input(self, flat: np.ndarray) -> np.ndarray:
         """Blend each still pixel of the shaped frame toward its smoothed
         history by `input_smoothing`, fading to no blend as the pixel moves."""
-        prev = self._smoothed_input
-        if prev is None:
-            self._smoothed_input = flat
-            return flat
         assert self.frame_target_size is not None
-        w, h = self.frame_target_size
-        change = np.abs(flat - prev).max(axis=1).reshape(h, w)
-        motion = cv2.blur(change, _STILL_MOTION_WINDOW).ravel()
-        lo, hi = _STILL_MOTION_LEVELS
-        keep = self._input_smoothing * (1.0 - np.clip((motion - lo) / (hi - lo), 0.0, 1.0))
-        out = flat + keep[:, None] * (prev - flat)
-        self._smoothed_input = out
-        return out
+        self._smoothed_input = base.smooth_still_pixels(
+            flat, self._smoothed_input, self._input_smoothing, self.frame_target_size
+        )
+        return self._smoothed_input
 
     def _sharpen_edges(self, flat: np.ndarray, strength: float) -> np.ndarray:
         """Unsharp-mask the shaped frame by `strength`, only where the luma has
