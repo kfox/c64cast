@@ -3,6 +3,7 @@
 # FakeAPI is a duck-typed stub of Ultimate64API.
 # pyright: reportArgumentType=false
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 from _fakes import FakeAPI
@@ -25,7 +26,7 @@ from c64cast.video.modes_irq import (
     REU_VIDEO_BITMAP_BASE,
     dmcm_bank_swap_irq_handler,
 )
-from c64cast.video.palette import C64_PALETTE_BGR
+from c64cast.video.palette import C64_PALETTE_BGR, PERCEPTUAL_DIST_SCALE
 
 
 def _bands(*colors: int) -> np.ndarray:
@@ -112,6 +113,15 @@ class ComposeTest(unittest.TestCase):
             moved[strength] = float((mode._last_input - before).mean())
         self.assertAlmostEqual(moved[0.8], 0.2 * moved[0.0], places=3)
 
+    def test_the_hold_on_a_character_is_scaled_to_the_color_metric(self):
+        margins = {}
+        for perceptual in (False, True):
+            mode = _exact_mode(perceptual=perceptual)
+            with patch.object(mode._charset, "fit", wraps=mode._charset.fit) as fit:
+                mode.compose(_noise(7))
+            margins[perceptual] = fit.call_args.kwargs["margin"]
+        self.assertAlmostEqual(margins[True], margins[False] * PERCEPTUAL_DIST_SCALE)
+
     def test_a_full_fade_is_black_and_still_multicolor(self):
         mode = _exact_mode()
         buffers = mode.compose(_noise(5))
@@ -127,7 +137,7 @@ class CharsetFitterTest(unittest.TestCase):
         wanted = shapes[np.arange(SCREEN.N_CELLS) % 200]
         costs = 1.0 - np.eye(4, dtype=np.float32)[wanted]
         fitter = CharsetFitter()
-        chars = fitter.fit(costs, cut=True)
+        chars = fitter.fit(costs, cut=True, margin=0.0)
         assert fitter.codes is not None
         np.testing.assert_array_equal(fitter.codes[chars], wanted)
 
@@ -144,8 +154,8 @@ class CharsetFitterTest(unittest.TestCase):
             with self.subTest(pixel_cost=pixel_cost, cut=cut):
                 fitter = CharsetFitter()
                 wrong = pixel_cost * (1.0 - np.eye(4, dtype=np.float32))
-                before = fitter.fit(wrong[wanted], cut=True)[0]
-                after = fitter.fit(wrong[moved], cut=cut)[0]
+                before = fitter.fit(wrong[wanted], cut=True, margin=500.0)[0]
+                after = fitter.fit(wrong[moved], cut=cut, margin=500.0)[0]
                 self.assertEqual(after != before, leaves)
 
 
