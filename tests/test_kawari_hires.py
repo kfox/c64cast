@@ -350,13 +350,66 @@ class Kawari320Test(unittest.TestCase):
         self.assertEqual(self._picture(0), self.second["pixels"].tobytes())
         self.assertEqual(bytes(self.machine.vram[slot]), waiting)
 
-    def test_a_small_change_still_sends_every_part(self):
-        self.mode.push(_api(self.machine), self.first)
+    def _show(self, pixels: np.ndarray) -> int:
+        """Push `pixels`, flip to them, and return how many bytes were staged."""
+        before = self.machine.staged_bytes
+        self.mode.push(_api(self.machine), {"pixels": pixels})
         self.machine.flip()
-        changed = self.first["pixels"].copy()
+        self.assertEqual(self._picture(self.machine.hires_block), pixels.tobytes())
+        return self.machine.staged_bytes - before
+
+    def test_a_block_that_has_held_no_frame_is_sent_whole(self):
+        first = self.first["pixels"]
+        changed = first.copy()
         changed[0] ^= 0xFF
-        self.mode.push(_api(self.machine), {"pixels": changed})
-        self.assertEqual(self._picture(0), changed.tobytes())
+        self.assertEqual(self._show(first), self.BYTES)
+        self.assertEqual(self._show(changed), self.BYTES)
+
+    def test_only_the_stretch_the_hidden_block_lacks_is_sent(self):
+        first, second = self.first["pixels"], self.second["pixels"]
+        self._show(first)
+        self._show(second)
+        for start, end in ((4000, 28000), (10, 11), (0, self.BYTES), (100, 20000)):
+            with self.subTest(start=start, end=end):
+                hidden = self.machine.hires_block ^ 1
+                held = np.frombuffer(self._picture(hidden), dtype=np.uint8)
+                frame = held.copy()
+                frame[start:end] ^= 0xFF
+                self.assertEqual(self._show(frame), end - start)
+
+    def test_parts_take_turns_in_the_staging_areas_across_frames(self):
+        self._show(self.first["pixels"])
+        self._show(self.second["pixels"])
+        three_parts = self.first["pixels"].copy()
+        three_parts[4000:28000] ^= 0xFF
+        one_part = self.second["pixels"].copy()
+        one_part[0] ^= 0xFF
+        with mock.patch.object(hires, "dram_copy_spans", wraps=hires.dram_copy_spans) as copy:
+            self._show(three_parts)
+            self._show(one_part)
+        areas = [call.args[0] for call in copy.call_args_list]
+        odd, even = areas[:2]
+        self.assertNotEqual(odd, even)
+        self.assertEqual(areas, [odd, even, odd, even])
+
+    def test_going_back_to_the_hidden_frame_only_flips(self):
+        self._show(self.first["pixels"])
+        self._show(self.second["pixels"])
+        self.assertEqual(self._show(self.first["pixels"]), 0)
+        self.assertEqual(self.machine.hires_block, 1)
+
+    def test_after_a_withdrawn_frame_both_blocks_are_sent_whole(self):
+        first, second = self.first["pixels"], self.second["pixels"]
+        self._show(first)
+        self._show(second)
+        self.mode.push(_api(self.machine), {"pixels": ~second})
+        with (
+            mock.patch.object(hires, "COMMIT_WAIT_TIMEOUT_S", 0.01),
+            self.assertLogs("c64cast.video.modes.kawari_hires", "WARNING"),
+        ):
+            self.mode.push(_api(self.machine), {"pixels": ~second})
+        self.assertEqual(self._show(second), self.BYTES)
+        self.assertEqual(self._show(first), self.BYTES)
 
 
 class TeardownTest(unittest.TestCase):
@@ -389,29 +442,25 @@ class WiringTest(unittest.TestCase):
             with self.subTest(display=display):
                 self.assertTrue(scene_factory.resolve_color_match("auto", display))
 
-    def test_only_a_slideshow_takes_the_320_mode(self):
-        for scene_type in ("webcam", "video", "generative", "wled", "blank"):
-            with (
-                self.subTest(scene_type=scene_type),
-                self.assertRaisesRegex(ValueError, "only supported on slideshow"),
-            ):
-                scene_factory.validate_scene_cfg(
-                    SceneCfg(type=scene_type, display="kawari320"), Config(), audio_enabled=False
-                )
-        with tempfile.NamedTemporaryFile(suffix=".png") as picture:
-            scene_factory.validate_scene_cfg(
-                SceneCfg(type="slideshow", display="kawari320", file=picture.name),
-                Config(),
-                audio_enabled=False,
-            )
+    def test_a_video_takes_both(self):
+        with tempfile.NamedTemporaryFile(suffix=".mp4") as clip:
+            for display in ("kawari160", "kawari320"):
+                with self.subTest(display=display):
+                    scene_factory.validate_scene_cfg(
+                        SceneCfg(type="video", display=display, file=clip.name),
+                        Config(),
+                        audio_enabled=False,
+                    )
 
-    def test_random_never_picks_it(self):
-        self.assertNotIn("kawari160", scene_factory.QUANTIZING_DISPLAYS)
-        self.assertNotIn("kawari160", scene_factory.SLIDESHOW_RANDOM_DISPLAYS)
+    def test_random_never_picks_either(self):
+        for display in ("kawari160", "kawari320"):
+            self.assertNotIn(display, scene_factory.QUANTIZING_DISPLAYS)
+            self.assertNotIn(display, scene_factory.SLIDESHOW_RANDOM_DISPLAYS)
 
     def test_a_sid_player_cannot_share_the_irq(self):
         cfg = Config()
         with tempfile.NamedTemporaryFile(suffix=".sid") as tune:
-            s = SceneCfg(type="generative", audio_source="sid", file=tune.name, display="kawari160")
-            with self.assertRaisesRegex(ValueError, "IRQ"):
-                scene_factory._validate_generative(s, cfg)
+            for display in ("kawari160", "kawari320"):
+                s = SceneCfg(type="generative", audio_source="sid", file=tune.name, display=display)
+                with self.subTest(display=display), self.assertRaisesRegex(ValueError, "IRQ"):
+                    scene_factory._validate_generative(s, cfg)

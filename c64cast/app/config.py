@@ -1223,7 +1223,7 @@ class SceneCfg:
             "renders a frame so any quantizing mode works (not 'blank'/'random'). "
             "'kawari160' is 160x200 with any of the 16 colors at every pixel, and "
             "needs a VIC-II Kawari driven through a TeensyROM+. 'kawari320' is the same "
-            "at 320x200, for slideshow scenes only.",
+            "at 320x200, made for stills: video plays at about half the frame rate.",
             "choices": _DISPLAY_CHOICES,
             "applies_to": ("webcam", "blank", "video", "slideshow", "generative", "wled"),
         },
@@ -2111,7 +2111,7 @@ class ColorCfg:
             "Shots shorter than 1.5 s on an Ultimate (1.35 s in a display mode "
             "other than a double-buffered bitmap one), or 0.5 s on a Kawari, "
             "keep the colors of the shot before. A Kawari follows shots only behind a "
-            "TeensyROM+, in kawari160 or a double-buffered bitmap display mode; elsewhere "
+            "TeensyROM+, in kawari160, kawari320 or a double-buffered bitmap display mode; elsewhere "
             "a video keeps one palette. "
             "Video scenes only."
         },

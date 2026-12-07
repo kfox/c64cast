@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit, urlunsplit
 
 from c64cast._redact import REDACTED, redact_secrets
+from c64cast.audio.audio_servo import KAWARI_PICTURE_MODES
 from c64cast.audio.audio_source import (
     AudioFileSource,
     AudioSource,
@@ -1215,10 +1216,10 @@ def _validate_generative(s: SceneCfg, cfg: Config) -> DisplayMode:
             recurse_sid_dir=True,
         )
         display = resolve_scene_display(s.display, s.type)
-        if display == "kawari160":
+        if display in KAWARI_PICTURE_MODES:
             raise ValueError(
                 "generative scene with audio_source = 'sid' cannot use display = "
-                "'kawari160': the SID player and the picture's flip both need the "
+                f"{display!r}: the SID player and the picture's flip both need the "
                 "C64's IRQ vector. Use mhires, or another audio_source."
             )
         mode = _display_mode_for_scene(display, s, cfg, force_host_dma=True)
@@ -2296,12 +2297,6 @@ def validate_scene_cfg(
 
     if s.duration_s is not None and s.duration_s < 0:
         raise ValueError(f"duration_s must be >= 0 (0 = run forever), got {s.duration_s!r}")
-
-    if s.display == "kawari320" and s.type != "slideshow":
-        raise ValueError(
-            f"display = 'kawari320' is only supported on slideshow scenes, not {s.type!r}: "
-            "every new picture is sent whole, which is too slow for motion. Use 'kawari160'."
-        )
 
     validate = _VALIDATORS.get(s.type)
     if validate is None:

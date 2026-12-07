@@ -24,7 +24,7 @@ scene's `display` setting.
 | `mcm` | 80×50 | Multicolor characters, using an uploaded character set |
 | `blank` | none | A solid canvas, for overlays to paint on |
 | `kawari160` | 160×200 | Any color at any pixel. Needs a VIC-II Kawari and a TeensyROM+ |
-| `kawari320` | 320×200 | The same at full resolution, for slideshows only |
+| `kawari320` | 320×200 | The same at full resolution. Best for slideshows |
 
 The important thing to understand about the C64 is that its color limits
 are *spatial*, not global. All sixteen colors are available at once, but
@@ -56,7 +56,12 @@ hides the ordinary screen, so text overlays are not available on it.
 
 **`kawari320` is the same idea at full resolution**, for photographs. Each
 slide gets 320×200 pixels of any color and sixteen colors of its own, which
-change together with the picture. Only a slideshow can use it.
+change together with the picture. Video plays in it too, but with sound it
+manages only 8 to 10 frames a second, about half what `kawari160` does, so
+choose it when detail matters more than motion. Letterboxed video is the
+faster kind, since the black bars are not sent again. Setting
+`sample_rate = 8000` under `[audio]` gains one or two frames a second, for
+duller sound.
 
 ![Figure 4-1. One frame, rendered in four different display modes.](img/fig-4-1-modes.png)
 

@@ -768,7 +768,7 @@
         },
         "hardware_palette_shots": {
           "type": "boolean",
-          "description": "With hardware_palette = 'auto' or 'source', give each shot of a video its own 16 colors instead of one set for the whole video: they are fitted to up to the shot's first two seconds while it waits in the decode buffer, fewer when the shot is due on screen sooner, and change on its first frame. A new set also comes where the picture drifts away from the current one, as in a dissolve. Shots shorter than 1.5 s on an Ultimate (1.35 s in a display mode other than a double-buffered bitmap one), or 0.5 s on a Kawari, keep the colors of the shot before. A Kawari follows shots only behind a TeensyROM+, in kawari160 or a double-buffered bitmap display mode; elsewhere a video keeps one palette. Video scenes only.",
+          "description": "With hardware_palette = 'auto' or 'source', give each shot of a video its own 16 colors instead of one set for the whole video: they are fitted to up to the shot's first two seconds while it waits in the decode buffer, fewer when the shot is due on screen sooner, and change on its first frame. A new set also comes where the picture drifts away from the current one, as in a dissolve. Shots shorter than 1.5 s on an Ultimate (1.35 s in a display mode other than a double-buffered bitmap one), or 0.5 s on a Kawari, keep the colors of the shot before. A Kawari follows shots only behind a TeensyROM+, in kawari160, kawari320 or a double-buffered bitmap display mode; elsewhere a video keeps one palette. Video scenes only.",
           "default": true
         },
         "dither": {
@@ -1602,7 +1602,7 @@
             "default": "webcam"
           },
           "display": {
-            "description": "VIC-II display mode. Unset resolves per scene type: 'mhires' for video (richest bitmap mode, suits arbitrary film/photo content) and 'hires_edges' for webcam/blank/slideshow/generative (tuned for live Canny-edge stylization). waveform and midi are bitmap-only (both ignore this); slideshow also accepts 'random'. generative renders a frame so any quantizing mode works (not 'blank'/'random'). 'kawari160' is 160x200 with any of the 16 colors at every pixel, and needs a VIC-II Kawari driven through a TeensyROM+. 'kawari320' is the same at 320x200, for slideshow scenes only.",
+            "description": "VIC-II display mode. Unset resolves per scene type: 'mhires' for video (richest bitmap mode, suits arbitrary film/photo content) and 'hires_edges' for webcam/blank/slideshow/generative (tuned for live Canny-edge stylization). waveform and midi are bitmap-only (both ignore this); slideshow also accepts 'random'. generative renders a frame so any quantizing mode works (not 'blank'/'random'). 'kawari160' is 160x200 with any of the 16 colors at every pixel, and needs a VIC-II Kawari driven through a TeensyROM+. 'kawari320' is the same at 320x200, made for stills: video plays at about half the frame rate.",
             "anyOf": [
               {
                 "type": "string",
@@ -2560,7 +2560,7 @@
               },
               "hardware_palette_shots": {
                 "type": "boolean",
-                "description": "With hardware_palette = 'auto' or 'source', give each shot of a video its own 16 colors instead of one set for the whole video: they are fitted to up to the shot's first two seconds while it waits in the decode buffer, fewer when the shot is due on screen sooner, and change on its first frame. A new set also comes where the picture drifts away from the current one, as in a dissolve. Shots shorter than 1.5 s on an Ultimate (1.35 s in a display mode other than a double-buffered bitmap one), or 0.5 s on a Kawari, keep the colors of the shot before. A Kawari follows shots only behind a TeensyROM+, in kawari160 or a double-buffered bitmap display mode; elsewhere a video keeps one palette. Video scenes only.",
+                "description": "With hardware_palette = 'auto' or 'source', give each shot of a video its own 16 colors instead of one set for the whole video: they are fitted to up to the shot's first two seconds while it waits in the decode buffer, fewer when the shot is due on screen sooner, and change on its first frame. A new set also comes where the picture drifts away from the current one, as in a dissolve. Shots shorter than 1.5 s on an Ultimate (1.35 s in a display mode other than a double-buffered bitmap one), or 0.5 s on a Kawari, keep the colors of the shot before. A Kawari follows shots only behind a TeensyROM+, in kawari160, kawari320 or a double-buffered bitmap display mode; elsewhere a video keeps one palette. Video scenes only.",
                 "default": true
               },
               "dither": {
@@ -3032,7 +3032,8 @@
                     "mcm",
                     "petscii",
                     "blank",
-                    "kawari160"
+                    "kawari160",
+                    "kawari320"
                   ]
                 }
               }
@@ -3081,7 +3082,8 @@
                     "mcm",
                     "petscii",
                     "blank",
-                    "kawari160"
+                    "kawari160",
+                    "kawari320"
                   ]
                 }
               }
@@ -3135,7 +3137,8 @@
                     "hires_edges",
                     "mcm",
                     "petscii",
-                    "kawari160"
+                    "kawari160",
+                    "kawari320"
                   ]
                 }
               }
@@ -3161,7 +3164,8 @@
                     "hires_edges",
                     "mcm",
                     "petscii",
-                    "kawari160"
+                    "kawari160",
+                    "kawari320"
                   ]
                 }
               }

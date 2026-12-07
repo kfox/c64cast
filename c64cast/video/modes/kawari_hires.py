@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Any, ClassVar
+from itertools import pairwise
+from typing import Any, ClassVar, NamedTuple
 
 import numpy as np
 
@@ -47,10 +48,20 @@ _READY_ADDR = FRAME_TRACKER_ADDR + KAWARI_HIRES_TRACKER_OFF_READY
 _D011_TEXT = 0x1B
 
 
+class FramePart(NamedTuple):
+    """A stretch of a frame: the writes that stage it in C64 RAM at
+    `staged_at`, and the `count` bytes from `offset` that it fills."""
+
+    writes: list[Span]
+    staged_at: int
+    offset: int
+    count: int
+
+
 class KawariHiresDisplayMode(PackedPixelDisplayMode):
     """Each pixel any of the 16 colors, from a Kawari's video memory.
 
-    A frame crosses C64 RAM in `PART_BYTES` parts, and the Kawari copies each
+    A frame crosses C64 RAM in parts of up to `PART_BYTES`, and the Kawari copies each
     into whichever of two video memory blocks is off screen; a raster IRQ then
     flips to it. A frame the same as the last one is not sent again."""
 
@@ -67,6 +78,8 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
         self._shown = 0
         # The last frame armed, or None when it may not have got there whole.
         self._sent: np.ndarray | None = None
+        # The frame before it, which the block the next one goes to holds.
+        self._hidden_frame: np.ndarray | None = None
         self._armed = False
         self._failure_logged = False
 
@@ -74,10 +87,6 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
     def frame_bytes(self) -> int:
         width, height = self.frame_target_size
         return width * height // 2
-
-    @property
-    def _parts(self) -> int:
-        return self.frame_bytes // PART_BYTES
 
     @property
     def cues_palette_changes(self) -> bool:
@@ -101,7 +110,7 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
         self._kawari = found
         self._hooked = True
         self._shown = 0
-        self._sent = None
+        self._forget_frames()
         self._armed = False
         self._palette_cue = 0
         mask_irq_sources(api, drain_reu_copy=api.profile.supports_reu)
@@ -132,30 +141,33 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
         pixels = buffers["pixels"]
         if self._already_sent(pixels):
             if not self._await_flip(api):
-                self._sent = None
+                self._forget_frames()
             return
-        known, self._sent = self._sent, None
+        parts = self._parts(api, pixels)
+        last_frame = self._sent
+        self._forget_frames()
         mark = api.write_loss_mark()
         # The only copy of the last frame that can still be running is its
         # final part's, which reads the other staging area.
-        api.write_spans(self._stage(api, known, pixels, 0))
+        for part in parts[:1]:
+            api.write_spans(part.writes)
         if not self._await_flip(api):
             return
         hidden = 1 - self._shown
         block = self.blocks[hidden]
-        last = self._parts - 1
         with self._kawari.frame_copies():
-            for part in range(last):
+            for part, following in pairwise(parts):
                 api.write_spans(self._copy(block, part))
                 started = time.monotonic()
-                api.write_spans(self._stage(api, known, pixels, part + 1))
+                api.write_spans(following.writes)
                 if not self._await_copy(api, started) or api.writes_lost_since(mark):
                     return
+            final = [span for part in parts[-1:] for span in self._copy(block, part)]
             arm = arming_span(bytes([block, 1]), cue=self._take_palette_cue())
-            api.write_spans([*self._copy(block, last), arm])
+            api.write_spans([*final, arm])
         if api.writes_lost_since(mark):
             return
-        self._sent = pixels.copy()
+        self._sent, self._hidden_frame = pixels.copy(), last_frame
         self._armed = True
         self._shown = hidden
 
@@ -164,20 +176,18 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
             return False
         return np.array_equal(self._sent, pixels)
 
-    def _stage(
-        self, api: C64Backend, known: np.ndarray | None, pixels: np.ndarray, part: int
-    ) -> list[Span]:
-        """The writes that put `part` in its staging area: only the changed
-        bytes, where the area still holds the same part of the last frame."""
-        address = STAGING_ADDRS[part % len(STAGING_ADDRS)]
-        span = slice(part * PART_BYTES, (part + 1) * PART_BYTES)
-        if known is None or self._parts > len(STAGING_ADDRS):
-            return [(address, pixels[span].tobytes())]
-        return changed_spans(known[span], pixels[span], address, api.span_window_bytes)
+    def _forget_frames(self) -> None:
+        self._sent = self._hidden_frame = None
 
-    def _copy(self, block: int, part: int) -> list[Span]:
-        dest = block * self.block_bytes + part * PART_BYTES
-        return dram_copy_spans(STAGING_ADDRS[part % len(STAGING_ADDRS)], dest, PART_BYTES)
+    def _parts(self, api: C64Backend, pixels: np.ndarray) -> list[FramePart]:
+        """What has to be staged and copied to turn the hidden block into
+        `pixels`. Parts next to each other use different staging areas, and
+        the first a different one from the last frame's final part."""
+        raise NotImplementedError
+
+    def _copy(self, block: int, part: FramePart) -> list[Span]:
+        dest = block * self.block_bytes + part.offset
+        return dram_copy_spans(part.staged_at, dest, part.count)
 
     def _await_flip(self, api: C64Backend) -> bool:
         """Hold the next frame until the IRQ has shown the last one, so it
@@ -224,9 +234,25 @@ class Kawari160DisplayMode(KawariHiresDisplayMode):
     blocks = (1, 2)
     block_bytes = 0x4000
 
+    def _parts(self, api: C64Backend, pixels: np.ndarray) -> list[FramePart]:
+        """Each half has a staging area to itself, which still holds that half
+        of the last frame."""
+        parts = []
+        for offset, address in zip((0, PART_BYTES), STAGING_ADDRS, strict=True):
+            half = pixels[offset : offset + PART_BYTES]
+            if self._sent is None:
+                writes = [(address, half.tobytes())]
+            else:
+                staged = self._sent[offset : offset + PART_BYTES]
+                writes = changed_spans(staged, half, address, api.span_window_bytes)
+            parts.append(FramePart(writes, address, offset, PART_BYTES))
+        return parts
+
 
 class Kawari320DisplayMode(KawariHiresDisplayMode):
-    """320x200, for stills: every new picture crosses the link whole."""
+    """320x200, where the link carries everything from the first byte that
+    differs from the hidden block's frame to the last, so a letterboxed
+    video's bars are not sent."""
 
     name = "kawari320"
     frame_target_size = (320, 200)
@@ -235,3 +261,20 @@ class Kawari320DisplayMode(KawariHiresDisplayMode):
     # made with FLAGS_OVERLAY set; the second ends below kawari.PALETTE_SLOT.
     blocks = (0, 1)
     block_bytes = 0x8000
+
+    def __init__(self, **picture: Any):
+        super().__init__(**picture)
+        self._next_area = 0
+
+    def _parts(self, api: C64Backend, pixels: np.ndarray) -> list[FramePart]:
+        start, end = 0, self.frame_bytes
+        if self._hidden_frame is not None:
+            changed = np.flatnonzero(pixels != self._hidden_frame)
+            start, end = (int(changed[0]), int(changed[-1]) + 1) if changed.size else (0, 0)
+        parts = []
+        for offset in range(start, end, PART_BYTES):
+            data = pixels[offset : min(offset + PART_BYTES, end)].tobytes()
+            address = STAGING_ADDRS[self._next_area]
+            self._next_area = 1 - self._next_area
+            parts.append(FramePart([(address, data)], address, offset, len(data)))
+        return parts

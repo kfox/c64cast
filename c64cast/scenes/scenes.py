@@ -1857,7 +1857,7 @@ class VideoScene(MediaFileMixin, Scene):
             cue = partial(mode.cue_palette_change, control.frame_cue)
         elif not control.goes_from_host:
             log.info(
-                "video: the Kawari follows shots only in kawari160 or a "
+                "video: the Kawari follows shots only in kawari160, kawari320 or a "
                 "double-buffered bitmap mode; %s keeps one palette for the video",
                 mode.name,
             )
