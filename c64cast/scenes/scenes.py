@@ -1797,12 +1797,12 @@ class VideoScene(MediaFileMixin, Scene):
         assert self.source is not None and self.display_mode is not None
         mode = self.display_mode
         cue = None
-        if isinstance(mode, BitmapDisplayMode) and mode.cues_palette_changes:
+        if mode.cues_palette_changes:
             cue = partial(mode.cue_palette_change, control.frame_cue)
         elif not control.goes_from_host:
             log.info(
-                "video: the Kawari follows shots only in a double-buffered "
-                "bitmap mode; %s keeps one palette for the video",
+                "video: the Kawari follows shots only in kawari160 or a "
+                "double-buffered bitmap mode; %s keeps one palette for the video",
                 mode.name,
             )
             return

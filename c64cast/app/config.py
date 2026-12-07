@@ -112,7 +112,16 @@ _HOST_SID_ADDR_HI = 0xDFF0
 _TR_TRANSPORT_CHOICES = ("serial", "tcp")
 _TR_STORAGE_CHOICES = ("sd", "usb")
 _TR_DMA_SLICING_CHOICES = ("auto", "locked", "on", "off")
-_DISPLAY_CHOICES = ("hires_edges", "hires", "petscii", "mcm", "mhires", "blank", "random")
+_DISPLAY_CHOICES = (
+    "hires_edges",
+    "hires",
+    "petscii",
+    "mcm",
+    "mhires",
+    "kawari160",
+    "blank",
+    "random",
+)
 _PALETTE_MODE_CHOICES = ("percell", "cheap", "vivid", "grayscale")
 _STYLE_CHOICES = (
     "default",
@@ -419,8 +428,7 @@ class TeensyromCfg:
             "dma_slice_gap_us between slices, and warns if the firmware lacks "
             "WriteC64Spans: it loses fewer ticks than WriteC64Mem, but its lower "
             "throughput drops short-lived bitmap video frames. 'off' always uses "
-            "WriteC64Mem. With no sample player running every write stays on "
-            "WriteC64Mem.",
+            "WriteC64Mem. With no sample player running no write is sliced.",
             "choices": _TR_DMA_SLICING_CHOICES,
         },
     )
@@ -1211,7 +1219,9 @@ class SceneCfg:
             "and 'hires_edges' for webcam/blank/slideshow/generative (tuned for "
             "live Canny-edge stylization). waveform and midi are bitmap-only "
             "(both ignore this); slideshow also accepts 'random'. generative "
-            "renders a frame so any quantizing mode works (not 'blank'/'random').",
+            "renders a frame so any quantizing mode works (not 'blank'/'random'). "
+            "'kawari160' is 160x200 with any of the 16 colors at every pixel, and "
+            "needs a VIC-II Kawari driven through a TeensyROM+.",
             "choices": _DISPLAY_CHOICES,
             "applies_to": ("webcam", "blank", "video", "slideshow", "generative", "wled"),
         },
@@ -1963,7 +1973,7 @@ class ColorCfg:
             "C64 gamut (faithful — hue preserved). A slideshow fits each image; "
             "a video converges on its opening frames and refits at shot cuts "
             "(auto_fit_shots), or fits from the whole-file "
-            'pre-scan that force_palette or hardware_palette = "source" runs. '
+            "pre-scan that force_palette or a fitted hardware_palette runs. "
             "Ignored by webcam scenes."
         },
     )
@@ -2062,7 +2072,7 @@ class ColorCfg:
         },
     )
     hardware_palette: str = field(
-        default="off",
+        default="auto",
         metadata={
             "help": "Re-choose the machine's own 16 colors for each scene. "
             "'source' fits 11 of them to the scene's content (the black, "
@@ -2080,16 +2090,17 @@ class ColorCfg:
             "C64 whose VIC-II is a Kawari with a configurable RGB palette; "
             "elsewhere it is skipped with a warning. "
             "Cannot be combined with force_palette or flicker_tolerance. "
-            "'auto' is 'source' wherever it can be: it is quietly off on a "
-            "machine that cannot push colors and on a scene using "
-            "force_palette or flicker_tolerance. Quick playback defaults to 'auto'.",
+            "'auto' (default) is 'source' wherever it can be: it is quietly "
+            "off on a machine that cannot push colors and on a scene using "
+            "overlays, force_palette or flicker_tolerance. 'off' keeps the machine's "
+            "own colors.",
             "choices": HARDWARE_PALETTE_CHOICES,
         },
     )
     hardware_palette_shots: bool = field(
         default=True,
         metadata={
-            "help": "With hardware_palette = 'source', give each shot of a video "
+            "help": "With hardware_palette = 'auto' or 'source', give each shot of a video "
             "its own 16 colors instead of one set for the whole video: they are "
             "fitted to up to the shot's first two seconds while it waits in the "
             "decode buffer, fewer when the shot is due on screen sooner, and "
@@ -2098,7 +2109,7 @@ class ColorCfg:
             "Shots shorter than 1.5 s on an Ultimate (1.35 s in a display mode "
             "other than a double-buffered bitmap one), or 0.5 s on a Kawari, "
             "keep the colors of the shot before. A Kawari follows shots only behind a "
-            "TeensyROM+ and in a double-buffered bitmap display mode; elsewhere "
+            "TeensyROM+, in kawari160 or a double-buffered bitmap display mode; elsewhere "
             "a video keeps one palette. "
             "Video scenes only."
         },
@@ -2107,7 +2118,7 @@ class ColorCfg:
         default="auto",
         metadata={
             "help": "Spatial dither applied before nearest-palette quantization "
-            "on mhires/mcm/hires. 'auto' picks the best method that's actually "
+            "on mhires/mcm/hires/kawari160. 'auto' picks the best method that's actually "
             "useful for the scene: floyd-steinberg (highest quality) for static "
             "scenes (slideshow), blue_noise (vectorized, temporally stable — no "
             "added shimmer, and no Bayer grid structure) for motion scenes "
@@ -2134,7 +2145,7 @@ class ColorCfg:
         default="auto",
         metadata={
             "help": "Color space for the nearest-palette match on the quantizing "
-            "modes (mcm/mhires/hires/petscii). 'perceptual' measures nearest-color "
+            "modes (mcm/mhires/hires/petscii/kawari160). 'perceptual' measures nearest-color "
             "in CIE-Lab (perceptually uniform — picks the color the eye calls "
             "closest, e.g. a warm gray → orange/brown, not muddy gray). 'rgb' is "
             "the classic brightness-weighted BGR metric. Both keep the "
@@ -4026,11 +4037,18 @@ def scene_color(cfg: Config, s: SceneCfg) -> ColorCfg:
     apply_master_defaults uses for the machine-settings cascade) would treat
     such an override as unauthored and let the global value win instead.
 
-    Returns `cfg.color` itself (no copy) when the scene has no override — the
-    common case, and it keeps every no-override scene sharing one object.
+    A scene with overlays keeps the machine's colors under
+    `hardware_palette = "auto"`: light blue text fitted to a dark shot is too
+    dark to read.
+
+    Returns `cfg.color` itself (no copy) when the scene changes nothing — the
+    common case, and it keeps every such scene sharing one object.
     `hue_corrections` is an all-or-nothing replace: a scene that sets it swaps
     the whole list rather than extending the global's."""
-    if not s.color:
+    keeps_machine_colors = bool(s.overlays) and (
+        s.color.get("hardware_palette", cfg.color.hardware_palette) == "auto"
+    )
+    if not s.color and not keeps_machine_colors:
         return cfg.color
     color = copy.deepcopy(cfg.color)
     raw = dict(s.color)
@@ -4038,6 +4056,8 @@ def scene_color(cfg: Config, s: SceneCfg) -> ColorCfg:
     _apply_section(color, raw, "scenes.color")
     if hue_corrections is not None:
         color.hue_corrections = [dict(hc) for hc in hue_corrections]
+    if keeps_machine_colors:
+        color.hardware_palette = "off"
     _validate_force_palette(color)
     return color
 

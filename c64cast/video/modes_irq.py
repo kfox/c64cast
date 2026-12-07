@@ -39,12 +39,19 @@ from c64cast.hw.c64 import (
     REU,
     SCREEN,
     VECTORS,
+    VIC,
     VIC_BANK_0,
     VIC_BANK_2,
     halt_quantum_bytes,
 )
 from c64cast.hw.irq_unhook import confirm, unhook_raster_irq
-from c64cast.hw.kawari import COPY_STAGED_PALETTE_ASM
+from c64cast.hw.kawari import (
+    COPY_HIRES_PALETTE_ASM,
+    COPY_STAGED_PALETTE_ASM,
+    DMA_COUNT,
+    HIRES_BLOCK,
+)
+from c64cast.hw.spans import Span
 from c64cast.hw.uci import (
     CONTROL_NEXT_DATA,
     HANDSHAKE_MASK,
@@ -1048,12 +1055,16 @@ _PAGE_FLIP_CUE = assemble(_cue_source(PALETTE_CUE_ADDR), 0)
 
 
 def _after_flip(
-    handler: bytes, inserted: bytes, *, flip_at: int, exit_branches: tuple[int, ...]
+    handler: bytes,
+    inserted: bytes,
+    *,
+    flip_at: int,
+    exit_branches: tuple[int, ...],
 ) -> bytes:
-    """`handler` with `inserted` right after its STA $DD00 at `flip_at`, and
-    each exit branch whose operand sits at an `exit_branches` offset
-    retargeted past it onto the kernal chain, which becomes _ACCEPT_ANSWER.
-    A still holds the committed bank value where `inserted` begins."""
+    """`handler` with `inserted` right after its `STA $DD00` at
+    `flip_at`, and each exit branch whose operand sits at an `exit_branches`
+    offset retargeted past it onto the kernal chain, which becomes
+    _ACCEPT_ANSWER. A still holds the committed value where `inserted` begins."""
     chain = len(handler) - 3
     out = bytearray(handler)
     for operand in exit_branches:
@@ -1074,6 +1085,48 @@ def _flicker_swap(inserted: bytes) -> bytes:
 
 
 HOSTDMA_SWAP_IRQ_HANDLER = _hostdma_swap(_PAGE_FLIP_CUE)
+# The flip of a Kawari's 160x200 picture between two blocks of its own video
+# memory. The count test holds an armed frame back until the Kawari has finished
+# copying it in, so the host need not wait for the last copy before it arms.
+# Only a TeensyROM+ drives this mode, so there is no Ultimate cue to take and
+# no answer to accept.
+KAWARI_HIRES_TRACKER_OFF_BLOCK = 0
+KAWARI_HIRES_TRACKER_OFF_READY = 1
+KAWARI_HIRES_TRACKER_LEN = 2
+# A line before the page flips' own, for the registers a cued palette copy sets
+# up after the flip.
+KAWARI_HIRES_COMMIT_LAST_SAFE_LINE = PAGE_FLIP_COMMIT_LAST_SAFE_LINE - 1
+KAWARI_HIRES_FLIP_IRQ_HANDLER = assemble(
+    f"""
+            LDA ${VIC.D019_IRQ_FLAGS:04X}
+            AND #$01
+            BEQ to_kernal
+            STA ${VIC.D019_IRQ_FLAGS:04X}
+            LDA ${FRAME_TRACKER_ADDR + KAWARI_HIRES_TRACKER_OFF_READY:04X}
+            BEQ to_kernal
+            LDA ${DMA_COUNT:04X}
+            ORA ${DMA_COUNT + 1:04X}
+            BNE to_kernal
+            LDA ${VIC.D012_RASTER:04X}
+            CLC
+            ADC #${_RASTER_GATE_BIAS:02X}
+            CMP #${_RASTER_GATE_BIAS + KAWARI_HIRES_COMMIT_LAST_SAFE_LINE + 1:02X}
+            BCS to_kernal
+            LDA ${FRAME_TRACKER_ADDR + KAWARI_HIRES_TRACKER_OFF_BLOCK:04X}
+            STA ${HIRES_BLOCK:04X}
+            LDA ${PALETTE_CUE_ADDR:04X}
+            BEQ flipped
+            {COPY_HIRES_PALETTE_ASM}
+            LDA #$00
+            STA ${PALETTE_CUE_ADDR:04X}
+        flipped:
+            LDA #$00
+            STA ${FRAME_TRACKER_ADDR + KAWARI_HIRES_TRACKER_OFF_READY:04X}
+        to_kernal:
+            JMP ${KERNAL.IRQ_HANDLER:04X}
+    """,
+    BANK_SWAP_IRQ_HANDLER_ADDR,
+)
 FLICKER_SWAP_IRQ_HANDLER = _flicker_swap(_PAGE_FLIP_CUE)
 # The report is the bank value the flip just committed, still in A, so it
 # goes ahead of the cue, which clobbers A.
@@ -1262,13 +1315,17 @@ def _stage_bitmap_and_screen(
     return offset, regs
 
 
-def arm_frame(api: C64Backend, tracker: bytes, *, cue: int) -> None:
-    """Write a staged frame's `tracker`, with the palette cue byte `cue`
-    (PALETTE_CUE_ADDR) when it is nonzero."""
+def arming_span(tracker: bytes, *, cue: int) -> Span:
+    """The write that arms a staged frame: its `tracker`, behind the palette
+    cue byte `cue` (PALETTE_CUE_ADDR) when it is nonzero."""
     if cue:
-        api.write_memory_file(f"{PALETTE_CUE_ADDR:04X}", bytes([cue]) + tracker)
-    else:
-        api.write_memory_file(f"{FRAME_TRACKER_ADDR:04X}", tracker)
+        return PALETTE_CUE_ADDR, bytes([cue]) + tracker
+    return FRAME_TRACKER_ADDR, tracker
+
+
+def arm_frame(api: C64Backend, tracker: bytes, *, cue: int) -> None:
+    address, data = arming_span(tracker, cue=cue)
+    api.write_memory_file(f"{address:04X}", data)
 
 
 def push_bitmap_via_reu(

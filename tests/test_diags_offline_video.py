@@ -103,6 +103,14 @@ class OfflineMhiresFramingTest(unittest.TestCase):
         renderer.show(picture(_wide_image(), "crop"), 0.0)
         self.assertTrue(renderer.picture_mask.all())
 
+    def test_the_default_colors_get_the_online_fit(self):
+        from scripts.diags._offline_video import OfflineMhires
+
+        renderer = OfflineMhires()
+        dim = np.tile(np.linspace(40, 120, 640, dtype=np.uint8)[None, :, None], (400, 1, 3))
+        renderer.show(dim, 0.0)
+        self.assertIsNotNone(renderer.mode._color_fit)
+
 
 class MaskedMetricsTest(unittest.TestCase):
     def test_a_mask_scores_only_the_pixels_it_marks(self):

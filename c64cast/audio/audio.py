@@ -111,6 +111,7 @@ from .audio_handlers import (
 from .audio_rate import NmiTimer, RateServo
 from .audio_servo import (
     HOST_DMA_SERVO_TARGET_GAP,
+    KAWARI_PICTURE_MODES,
     NMI_BITMAP_SEED_MODES,
     NMI_RATE_LOOP_WARMUP_S,
     STALL_INSIDE_LEAD_SLACK,
@@ -1634,11 +1635,12 @@ class AudioStreamer:
         """Take `rate`, the backend's DAC rate for a scene in `display_mode`,
         when no rate was configured. Called at scene setup, with the streamer
         stopped: every start_* arms the NMI and paces from the rate in force.
-        Records whether the scene draws a bitmap either way, for the stall
-        watchdog's look for a crash (`machine_crash_sign`)."""
-        self.bitmap_scene = (
-            display_mode is not None and display_mode.lower() in NMI_BITMAP_SEED_MODES
-        )
+        Records either way whether the scene draws a VIC bitmap, for the stall
+        watchdog's look for a crash (`machine_crash_sign`), and whether its
+        picture has badlines."""
+        mode = (display_mode or "").lower()
+        self.nmi.badlines = mode not in KAWARI_PICTURE_MODES
+        self.bitmap_scene = mode in NMI_BITMAP_SEED_MODES and self.nmi.badlines
         if not self._rate_follows_scene:
             return
         if rate == self.sample_rate:

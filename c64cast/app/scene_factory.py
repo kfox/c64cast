@@ -79,6 +79,7 @@ from c64cast.video.modes import (
     BlankDisplayMode,
     DisplayMode,
     HiresDisplayMode,
+    Kawari160DisplayMode,
     MCMDisplayMode,
     MultiHiresDisplayMode,
     PETSCIIDisplayMode,
@@ -159,9 +160,9 @@ _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 #: Cap on a scene name taken from a media file's own metadata.
 MAX_SCENE_NAME_CHARS = 120
 
-# `_DISPLAY_CHOICES` minus "blank" (nothing to paint into) and "random" (not a
-# mode): what `display = "random"` picks from and what every "pick a real mode"
-# refusal quotes.
+# `_DISPLAY_CHOICES` minus "blank" (nothing to paint into), "random" (not a
+# mode) and "kawari160" (needs a Kawari): what `display = "random"` picks from
+# and what every "pick a real mode" refusal quotes.
 QUANTIZING_DISPLAYS = ("mhires", "hires", "hires_edges", "mcm", "petscii")
 
 
@@ -436,10 +437,24 @@ def _build_display_mode(
             flicker_max_luma_delta=color.flicker_max_luma_delta,
             flicker_score_pairs=color.flicker_score_pairs,
         )
+    if name == "kawari160":
+        return Kawari160DisplayMode(
+            channel_boost=channel_boost,
+            dark_tone_taper=color.dark_tone_taper,
+            gray_penalty=color.gray_penalty,
+            hue_corrections=hue_corrections,
+            hue_corrections_replace=hue_corrections_replace,
+            dither_method=dither_method,
+            dither_strength=dither_strength,
+            perceptual=perceptual,
+            auto_fit_strength=auto_fit_strength,
+            auto_fit_white_level=color.auto_fit_white_level,
+        )
     if name == "blank":
         return BlankDisplayMode(border=border, background=background, use_reu_staged=use_reu_staged)
     raise ValueError(
-        f"unknown display mode {name!r} (want: hires_edges, hires, petscii, mcm, mhires, blank)"
+        f"unknown display mode {name!r} "
+        "(want: hires_edges, hires, petscii, mcm, mhires, kawari160, blank)"
     )
 
 
@@ -1198,6 +1213,12 @@ def _validate_generative(s: SceneCfg, cfg: Config) -> DisplayMode:
             recurse_sid_dir=True,
         )
         display = resolve_scene_display(s.display, s.type)
+        if display == "kawari160":
+            raise ValueError(
+                "generative scene with audio_source = 'sid' cannot use display = "
+                "'kawari160': the SID player and the picture's flip both need the "
+                "C64's IRQ vector. Use mhires, or another audio_source."
+            )
         mode = _display_mode_for_scene(display, s, cfg, force_host_dma=True)
         _check_first_sid_clears_display(s, mode, display)
         return mode
@@ -1645,7 +1666,9 @@ COLOR_MATCH_CHOICES: tuple[str, ...] = ("auto", *COLOR_MATCH_MODES)
 # Display modes whose "auto" color_match resolves to perceptual (CIE-Lab): the
 # modes that make a genuine nearest-of-16 decision. The others pick no colors, so
 # the setting is a no-op and auto resolves to rgb.
-_COLOR_MATCH_AUTO_PERCEPTUAL: frozenset[str] = frozenset({"mcm", "mhires", "hires", "petscii"})
+_COLOR_MATCH_AUTO_PERCEPTUAL: frozenset[str] = frozenset(
+    {"mcm", "mhires", "hires", "petscii", "kawari160"}
+)
 
 
 def resolve_color_match(color_match_setting: str, display_mode_name: str) -> bool:

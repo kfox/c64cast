@@ -1311,8 +1311,8 @@ to at most `auto_fit_shot_max_rise` times the opening's 48-frame contrast and
 saturation, so by default a cut can only relax the fit, and then moved
 `auto_fit_shot_relax` (default 0.5) of the way from the opening's fit to that
 held fit; without it the
-opening's fit holds for the rest of playback. Only when `force_palette` or `hardware_palette =
-"source"` already runs the blocking whole-file pre-scan does the video take its
+opening's fit holds for the rest of playback. Only when `force_palette` or a
+`hardware_palette` fitted to the source already runs the blocking whole-file pre-scan does the video take its
 fit from that pass instead. Either way the scene installs the fit on the display
 mode via `set_color_fit`;
 the mode applies it as the first step of `compose`/`render`, *after* the cheap

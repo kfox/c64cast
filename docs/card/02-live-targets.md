@@ -10,14 +10,14 @@ generated: true
 
 | `mode.` | Range | Declared by |
 |---|---|---|
-| `auto_fit_strength` | `0 – 1` | `mcm`, `mhires`, `petscii` |
+| `auto_fit_strength` | `0 – 1` | all but `blank`, `hires` |
 | `background` | `16 values` | `blank` |
 | `border` | `16 values` | `blank` |
 | `cell_pick` | `2 values` | `hires` |
 | `cell_strategy` | `4 values` | `mhires` |
-| `color_match` | `2 values` | `hires`, `mcm`, `mhires`, `petscii` |
-| `dither_method` | `5 values` | `hires`, `mcm`, `mhires` |
-| `dither_strength` | `0 – 2` | `hires`, `mcm`, `mhires` |
+| `color_match` | `2 values` | all but `blank` |
+| `dither_method` | `5 values` | all but `blank`, `petscii` |
+| `dither_strength` | `0 – 2` | all but `blank`, `petscii` |
 | `motion_smoothing` | `0 – 1` | `mhires` |
 | `palette_mode` | `4 values` | `mcm`, `mhires` |
 

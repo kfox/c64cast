@@ -42,6 +42,7 @@ if TYPE_CHECKING:
     from .hardware_palette import HardwarePalette
     from .kawari import Kawari
     from .menu_screen import MenuScreen
+    from .spans import Span
 
 log = logging.getLogger(__name__)
 
@@ -473,6 +474,19 @@ class C64Backend(ABC):
 
     @abstractmethod
     def write_region(self, address: int, data: bytes, region_id: int | None = None) -> int: ...
+
+    def write_spans(self, spans: Sequence[Span]) -> None:
+        """Write scattered (address, bytes) spans in order, in as few
+        commands as the link allows. Losses count as any write's do."""
+        for address, data in spans:
+            self.write_memory_file(f"{address:04X}", data)
+
+    @property
+    def span_window_bytes(self) -> int:
+        """The window `spans.changed_spans` should cover changes with, for
+        what `write_spans` costs on this link now. Default: one command a
+        span, where a short write costs about as much as one of this size."""
+        return 1024
 
     @abstractmethod
     def flush(self) -> None: ...

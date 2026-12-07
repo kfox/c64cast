@@ -4,7 +4,7 @@ generated: true
 
 # Index
 
-Every name c64cast answers to — 475 of them — and the pages that discuss each one. A configuration key appears bare, and again under its section where two sections share the name; a parameter that belongs to a generator, an effect or a display mode is filed under its own name, with the holder in parentheses. A few entries are ordinary words rather than anything the program prints, for the reader who does not yet know what it calls the thing.
+Every name c64cast answers to — 476 of them — and the pages that discuss each one. A configuration key appears bare, and again under its section where two sections share the name; a parameter that belongs to a generator, an effect or a display mode is filed under its own name, with the holder in parentheses. A few entries are ordinary words rather than anything the program prints, for the reader who does not yet know what it calls the thing.
 
 ## A
 
@@ -79,7 +79,7 @@ Every name c64cast answers to — 475 of them — and the pages that discuss eac
 | camera | [Validation (1)](02-config-rules.md#validation), [Cameras and Microphones (6)](07-inputs-and-outputs.md#cameras-and-microphones), [Choosing a Camera (6)](07-inputs-and-outputs.md#choosing-a-camera) |
 | `cc_map` | [The Vocabulary (6)](07-inputs-and-outputs.md#the-vocabulary), [Learning a Controller (6)](07-inputs-and-outputs.md#learning-a-controller), [`midi_control` (A)](20-appendix-a-configuration.md#midi_control) |
 | `cell_pick` (mode) | [`mode` (F)](25-appendix-f-live-targets.md#mode) |
-| `cell_strategy` | [Which Colors — `cell_strategy` (3)](04-display-pipeline.md#which-colors--cell_strategy), [Blending Colors the VIC Cannot Draw — `flicker_tolerance` (3)](04-display-pipeline.md#blending-colors-the-vic-cannot-draw--flicker_tolerance), [What to Give Up First (5)](06-under-the-hood.md#what-to-give-up-first) |
+| `cell_strategy` | [The Seven Display Modes (3)](04-display-pipeline.md#the-seven-display-modes), [Which Colors — `cell_strategy` (3)](04-display-pipeline.md#which-colors--cell_strategy), [Blending Colors the VIC Cannot Draw — `flicker_tolerance` (3)](04-display-pipeline.md#blending-colors-the-vic-cannot-draw--flicker_tolerance) |
 | `cell_strategy` (mode) | [`color` (A)](20-appendix-a-configuration.md#color), [`mode` (F)](25-appendix-f-live-targets.md#mode) |
 | `channel_boost` | [From Frame to Screen (3)](04-display-pipeline.md#from-frame-to-screen), [How Near — `color_match` (3)](04-display-pipeline.md#how-near--color_match), [Choosing the Sixteen — `hardware_palette` (3)](04-display-pipeline.md#choosing-the-sixteen--hardware_palette) |
 | character ROM | [Paths Inside a File (1)](02-config-rules.md#paths-inside-a-file), [The Three Network Services (1)](02-config-rules.md#the-three-network-services), [The Character ROM (5)](06-under-the-hood.md#the-character-rom) |
@@ -93,7 +93,7 @@ Every name c64cast answers to — 475 of them — and the pages that discuss eac
 | `[color]` | [The Precedence Ladder (1)](02-config-rules.md#the-precedence-ladder), [Machine Settings (1)](02-config-rules.md#machine-settings), [`color` (A)](20-appendix-a-configuration.md#color) |
 | `color` | [The Precedence Ladder (1)](02-config-rules.md#the-precedence-ladder), [Scenes and Playlists (1)](02-config-rules.md#scenes-and-playlists), [Quantizing a Cell (3)](04-display-pipeline.md#quantizing-a-cell) |
 | color RAM | [The Picture (5)](06-under-the-hood.md#the-picture), [Regions and the Dirty Model (5)](06-under-the-hood.md#regions-and-the-dirty-model), [The Write Budget (5)](06-under-the-hood.md#the-write-budget) |
-| `color_match` | [How Near — `color_match` (3)](04-display-pipeline.md#how-near--color_match), [Choosing the Sixteen — `hardware_palette` (3)](04-display-pipeline.md#choosing-the-sixteen--hardware_palette), [Blending Colors the VIC Cannot Draw — `flicker_tolerance` (3)](04-display-pipeline.md#blending-colors-the-vic-cannot-draw--flicker_tolerance) |
+| `color_match` | [The Seven Display Modes (3)](04-display-pipeline.md#the-seven-display-modes), [How Near — `color_match` (3)](04-display-pipeline.md#how-near--color_match), [Choosing the Sixteen — `hardware_palette` (3)](04-display-pipeline.md#choosing-the-sixteen--hardware_palette) |
 | `color_match` (mode) | [`color` (A)](20-appendix-a-configuration.md#color), [`mode` (F)](25-appendix-f-live-targets.md#mode) |
 | `color_mode` | [`waveform` (2)](03-vocabulary.md#waveform), [`asid` (B)](21-appendix-b-scene-types.md#asid), [`midi` (B)](21-appendix-b-scene-types.md#midi) |
 | `colored_bursts` | [`generative` (B)](21-appendix-b-scene-types.md#generative), [Generators (E)](24-appendix-e-generators-effects.md#generators), [`source` (F)](25-appendix-f-live-targets.md#source) |
@@ -138,12 +138,12 @@ Every name c64cast answers to — 475 of them — and the pages that discuss eac
 | dirty cache | [Regions and the Dirty Model (5)](06-under-the-hood.md#regions-and-the-dirty-model), [Why Cuts Do Not Tear (5)](06-under-the-hood.md#why-cuts-do-not-tear), [What to Give Up First (5)](06-under-the-hood.md#what-to-give-up-first) |
 | `--display` | [Quick Playback (With Media Args) (G)](26-appendix-g-cli-flags.md#quick-playback-with-media-args) |
 | `display` | [The Precedence Ladder (1)](02-config-rules.md#the-precedence-ladder), [The Shape of a Scene (2)](03-vocabulary.md#the-shape-of-a-scene), [`asid` (2)](03-vocabulary.md#asid) |
-| display mode | [The Shape of a Value (1)](02-config-rules.md#the-shape-of-a-value), [Choosing a Display Mode for an Overlay (2)](03-vocabulary.md#choosing-a-display-mode-for-an-overlay), [The Six Display Modes (3)](04-display-pipeline.md#the-six-display-modes) |
-| `dither` | [The Shape of a Value (1)](02-config-rules.md#the-shape-of-a-value), [Which Color on a Hires Cell — `hires_cell_pick` (3)](04-display-pipeline.md#which-color-on-a-hires-cell--hires_cell_pick), [Which Pixel Takes Which — `dither` (3)](04-display-pipeline.md#which-pixel-takes-which--dither) |
+| display mode | [The Shape of a Value (1)](02-config-rules.md#the-shape-of-a-value), [Choosing a Display Mode for an Overlay (2)](03-vocabulary.md#choosing-a-display-mode-for-an-overlay), [The Seven Display Modes (3)](04-display-pipeline.md#the-seven-display-modes) |
+| `dither` | [The Shape of a Value (1)](02-config-rules.md#the-shape-of-a-value), [The Seven Display Modes (3)](04-display-pipeline.md#the-seven-display-modes), [Which Pixel Takes Which — `dither` (3)](04-display-pipeline.md#which-pixel-takes-which--dither) |
 | `dither` (audio) | [Companding — `dac_curve` (4)](05-sound-and-music.md#companding--dac_curve), [`audio` (A)](20-appendix-a-configuration.md#audio) |
 | `dither` (color) | [The Shape of a Value (1)](02-config-rules.md#the-shape-of-a-value), [`color` (A)](20-appendix-a-configuration.md#color) |
 | `dither_method` (mode) | [`color` (A)](20-appendix-a-configuration.md#color), [`mode` (F)](25-appendix-f-live-targets.md#mode) |
-| `dither_strength` | [Which Pixel Takes Which — `dither` (3)](04-display-pipeline.md#which-pixel-takes-which--dither), [Saving What a Run Changed (6)](07-inputs-and-outputs.md#saving-what-a-run-changed), [The Vocabulary (6)](07-inputs-and-outputs.md#the-vocabulary) |
+| `dither_strength` | [The Seven Display Modes (3)](04-display-pipeline.md#the-seven-display-modes), [Which Pixel Takes Which — `dither` (3)](04-display-pipeline.md#which-pixel-takes-which--dither), [Saving What a Run Changed (6)](07-inputs-and-outputs.md#saving-what-a-run-changed) |
 | `dither_strength` (mode) | [`color` (A)](20-appendix-a-configuration.md#color), [`mode` (F)](25-appendix-f-live-targets.md#mode) |
 | dithering | [What Is In Here](01-introduction.md#what-is-in-here), [From Frame to Screen (3)](04-display-pipeline.md#from-frame-to-screen), [Which Pixel Takes Which — `dither` (3)](04-display-pipeline.md#which-pixel-takes-which--dither) |
 | `dma_password` | [Naming the Hardware (1)](02-config-rules.md#naming-the-hardware), [The Precedence Ladder (1)](02-config-rules.md#the-precedence-ladder), [`ultimate64` (A)](20-appendix-a-configuration.md#ultimate64) |
@@ -242,7 +242,7 @@ Every name c64cast answers to — 475 of them — and the pages that discuss eac
 |---|---|
 | `halo` | [`generative` (B)](21-appendix-b-scene-types.md#generative), [Generators (E)](24-appendix-e-generators-effects.md#generators), [`source` (F)](25-appendix-f-live-targets.md#source) |
 | `[hardware]` | [The Extra Layer (1)](02-config-rules.md#the-extra-layer), [Near To What — `hardware.host_palette` (3)](04-display-pipeline.md#near-to-what--hardwarehost_palette), [`hardware` (A)](20-appendix-a-configuration.md#hardware) |
-| `hardware_palette` | [Choosing the Sixteen — `hardware_palette` (3)](04-display-pipeline.md#choosing-the-sixteen--hardware_palette), [What Each Firmware Can Do (5)](06-under-the-hood.md#what-each-firmware-can-do), [`color` (A)](20-appendix-a-configuration.md#color) |
+| `hardware_palette` | [The Seven Display Modes (3)](04-display-pipeline.md#the-seven-display-modes), [Choosing the Sixteen — `hardware_palette` (3)](04-display-pipeline.md#choosing-the-sixteen--hardware_palette), [What Each Firmware Can Do (5)](06-under-the-hood.md#what-each-firmware-can-do) |
 | `hardware_palette_shots` | [`color` (A)](20-appendix-a-configuration.md#color) |
 | `hdmi_scan_resolution` | [Tempo, Pitch, and the Machine's Standard (4)](05-sound-and-music.md#tempo-pitch-and-the-machines-standard), [`ultimate64` (A)](20-appendix-a-configuration.md#ultimate64) |
 | `--heartbeat` | [Debug (G)](26-appendix-g-cli-flags.md#debug) |
@@ -252,7 +252,7 @@ Every name c64cast answers to — 475 of them — and the pages that discuss eac
 | `--help` | [Options (G)](26-appendix-g-cli-flags.md#options) |
 | `hiphotic` | [`generative` (B)](21-appendix-b-scene-types.md#generative), [Generators (E)](24-appendix-e-generators-effects.md#generators), [`source` (F)](25-appendix-f-live-targets.md#source) |
 | `hires` | [`generative` (2)](03-vocabulary.md#generative), [`slideshow` (2)](03-vocabulary.md#slideshow), [`video` (2)](03-vocabulary.md#video) |
-| `hires_cell_pick` | [The Six Display Modes (3)](04-display-pipeline.md#the-six-display-modes), [Which Color on a Hires Cell — `hires_cell_pick` (3)](04-display-pipeline.md#which-color-on-a-hires-cell--hires_cell_pick), [`color` (A)](20-appendix-a-configuration.md#color) |
+| `hires_cell_pick` | [The Seven Display Modes (3)](04-display-pipeline.md#the-seven-display-modes), [Which Color on a Hires Cell — `hires_cell_pick` (3)](04-display-pipeline.md#which-color-on-a-hires-cell--hires_cell_pick), [`color` (A)](20-appendix-a-configuration.md#color) |
 | `hires_edges` | [Between One Scene and the Next (2)](03-vocabulary.md#between-one-scene-and-the-next), [`generative` (2)](03-vocabulary.md#generative), [`slideshow` (2)](03-vocabulary.md#slideshow) |
 | `hold_threshold_s` | [`vision` (A)](20-appendix-a-configuration.md#vision) |
 | `hopalong` | [`generative` (B)](21-appendix-b-scene-types.md#generative), [Generators (E)](24-appendix-e-generators-effects.md#generators), [`source` (F)](25-appendix-f-live-targets.md#source) |
@@ -293,6 +293,13 @@ Every name c64cast answers to — 475 of them — and the pages that discuss eac
 |---|---|
 | jukebox | [Media on the Command Line (1)](02-config-rules.md#media-on-the-command-line), [Between One Scene and the Next (2)](03-vocabulary.md#between-one-scene-and-the-next) |
 | `jump_transition` | [`midi_control` (A)](20-appendix-a-configuration.md#midi_control) |
+
+## K
+
+<!-- table: index -->
+| Term | See |
+|---|---|
+| `kawari160` | [The Seven Display Modes (3)](04-display-pipeline.md#the-seven-display-modes), [`blank` (B)](21-appendix-b-scene-types.md#blank), [`generative` (B)](21-appendix-b-scene-types.md#generative) |
 
 ## L
 
@@ -404,7 +411,7 @@ Every name c64cast answers to — 475 of them — and the pages that discuss eac
 | Term | See |
 |---|---|
 | page flip | [`big_text` Wants the Scene to Itself (2)](03-vocabulary.md#big_text-wants-the-scene-to-itself), [Getting Bytes In (5)](06-under-the-hood.md#getting-bytes-in), [Why Cuts Do Not Tear (5)](06-under-the-hood.md#why-cuts-do-not-tear) |
-| `palette_mode` | [The Six Display Modes (3)](04-display-pipeline.md#the-six-display-modes), [Which Colors — `cell_strategy` (3)](04-display-pipeline.md#which-colors--cell_strategy), [`motion_smoothing` (3)](04-display-pipeline.md#motion_smoothing) |
+| `palette_mode` | [The Seven Display Modes (3)](04-display-pipeline.md#the-seven-display-modes), [Which Colors — `cell_strategy` (3)](04-display-pipeline.md#which-colors--cell_strategy), [`motion_smoothing` (3)](04-display-pipeline.md#motion_smoothing) |
 | `palette_mode` (mode) | [Notation](01-introduction.md#notation), [`generative` (B)](21-appendix-b-scene-types.md#generative), [`slideshow` (B)](21-appendix-b-scene-types.md#slideshow) |
 | `password` | [`obs_status` (C)](22-appendix-c-overlays.md#obs_status) |
 | `path` | [Paths Inside a File (1)](02-config-rules.md#paths-inside-a-file), [Editor Autocomplete (1)](02-config-rules.md#editor-autocomplete), [The Extra Layer (1)](02-config-rules.md#the-extra-layer) |
@@ -531,7 +538,7 @@ Every name c64cast answers to — 475 of them — and the pages that discuss eac
 | `start_s` | [Media on the Command Line (1)](02-config-rules.md#media-on-the-command-line), [`video` (2)](03-vocabulary.md#video), [`video` (B)](21-appendix-b-scene-types.md#video) |
 | `storage` | [What a Target Decomposes Into (1)](02-config-rules.md#what-a-target-decomposes-into), [`teensyrom` (A)](20-appendix-a-configuration.md#teensyrom) |
 | `strobe` | [The Effect Chain (3)](04-display-pipeline.md#the-effect-chain), [What Reads the Features (4)](05-sound-and-music.md#what-reads-the-features), [`generative` (B)](21-appendix-b-scene-types.md#generative) |
-| `style` | [`webcam` (2)](03-vocabulary.md#webcam), [The Six Display Modes (3)](04-display-pipeline.md#the-six-display-modes), [`generative` (B)](21-appendix-b-scene-types.md#generative) |
+| `style` | [`webcam` (2)](03-vocabulary.md#webcam), [The Seven Display Modes (3)](04-display-pipeline.md#the-seven-display-modes), [`generative` (B)](21-appendix-b-scene-types.md#generative) |
 | subtune | [`waveform` (2)](03-vocabulary.md#waveform), [The Player (4)](05-sound-and-music.md#the-player), [Duration and Subtunes (4)](05-sound-and-music.md#duration-and-subtunes) |
 | `--suggest-palette` | [`color` (A)](20-appendix-a-configuration.md#color), [Introspection (G)](26-appendix-g-cli-flags.md#introspection) |
 | `swipe_velocity` | [`vision` (A)](20-appendix-a-configuration.md#vision) |

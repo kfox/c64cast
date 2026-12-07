@@ -9,10 +9,10 @@ it gets there: how a modern picture becomes something a 1982 graphics chip
 can display, what choices you have along the way, and how to stack
 information on top of whatever is playing.
 
-## The Six Display Modes
+## The Seven Display Modes
 
 The VIC-II can arrange its screen in several ways, and each is a different
-bargain between resolution and color. c64cast exposes six, chosen with a
+bargain between resolution and color. c64cast exposes seven, chosen with a
 scene's `display` setting.
 
 | Mode | Resolution | The trade |
@@ -23,6 +23,7 @@ scene's `display` setting.
 | `petscii` | 40×25 | Built from the Commodore's own characters |
 | `mcm` | 80×50 | Multicolor characters, using an uploaded character set |
 | `blank` | none | A solid canvas, for overlays to paint on |
+| `kawari160` | 160×200 | Any color at any pixel. Needs a VIC-II Kawari and a TeensyROM+ |
 
 The important thing to understand about the C64 is that its color limits
 are *spatial*, not global. All sixteen colors are available at once, but
@@ -42,6 +43,15 @@ hue.
 bright each cell is and a color by its hue. The result is unmistakably a
 Commodore, and because character modes shift far less data than bitmaps, it
 runs at the machine's full frame rate.
+
+**`kawari160` lifts the spatial limit altogether**, on a C64 whose VIC-II
+is a Kawari. The Kawari draws a 160×200 picture of its own in which every
+pixel may be any of the sixteen colors, with no cells at all, and the
+sixteen themselves are fitted to each shot of a video. It is a
+choice you make by name, connected through a TeensyROM+; `random` and
+quick playback never pick it, and a scene that asks for it on any other
+machine is skipped with a message saying why. The Kawari's own picture
+hides the ordinary screen, so text overlays are not available on it.
 
 ![Figure 4-1. One frame, rendered in four different display modes.](img/fig-4-1-modes.png)
 
@@ -138,26 +148,26 @@ film, and that is sometimes exactly what you want.
 ### Changing the Machine's Own Colors
 
 An Ultimate 64 on firmware 3.15a or newer, or a C64 Ultimate on 1.2.1 or newer,
-can do something no real Commodore can: show sixteen colors of c64cast's choosing. Turn it on and each video and
-slideshow image gets a palette fitted to what it actually contains, with
-black, white and the grays left alone:
+can do something no real Commodore can: show sixteen colors of c64cast's
+choosing. So can a C64 whose VIC-II is a Kawari with a configurable palette.
+There, each video and slideshow image gets a palette fitted to what it actually
+contains, with black, white and the grays left alone. To keep the machine's own
+colors instead:
 
 ```toml
 [color]
-hardware_palette = "source"
+hardware_palette = "off"
 ```
 
 A sunset can spend its eleven free colors on oranges and reds instead of
 making do with one orange and a brown. The machine's own palette comes back
-before any scene that does not use the setting, and when c64cast exits. On any other machine, or older firmware, the setting is skipped with a
-warning and the show looks as it always has. It cannot be combined with
-`force_palette` or `flicker_tolerance`.
+before any scene that does not use the setting, and when c64cast exits.
 
-`hardware_palette = "auto"` does the same wherever it can and stays quiet
-where it can't: no warning on another machine, and no refusal next to
-`force_palette` or `flicker_tolerance`, which then keep the machine's palette.
-Quick playback (`c64cast clip.mp4`) uses `"auto"` unless your machine settings
-say otherwise.
+The default, `"auto"`, quietly keeps the machine's palette on any other machine
+or older firmware, and in a scene that uses `force_palette`, `flicker_tolerance`
+or overlays, whose colored text could turn too dark to read. `"source"` insists:
+it fits the colors under overlays too, warns where the machine can't do it, and
+refuses a config that combines it with `force_palette` or `flicker_tolerance`.
 [The Programmer's Reference Guide](https://github.com/kfox/c64cast/blob/main/docs/reference/04-display-pipeline.md#choosing-the-sixteen--hardware_palette)
 has the details.
 

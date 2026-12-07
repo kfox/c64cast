@@ -26,7 +26,7 @@ from _fakes import MachineSettingsIsolation
 
 from c64cast.app import quickcast, scene_factory
 from c64cast.app.cli import _resolve_configs, build_parser
-from c64cast.app.config import CLI_TO_CFG, scene_color
+from c64cast.app.config import CLI_TO_CFG, Config, SceneCfg, scene_color
 from c64cast.app.scene_factory import resolve_file_spec
 from c64cast.video.palette import wants_hardware_palette
 
@@ -346,6 +346,24 @@ class BuildConfigTest(unittest.TestCase):
         self.assertEqual(color.hardware_palette, "auto")
         self.assertTrue(color.hardware_palette_shots)
         self.assertTrue(wants_hardware_palette(color))
+
+    def test_a_config_files_video_does_too(self):
+        cfg = Config(scenes=[SceneCfg(type="video", file="a.mp4")])
+        self.assertTrue(wants_hardware_palette(scene_color(cfg, cfg.scenes[0])))
+
+    def test_a_scene_with_overlays_keeps_the_machines_colors_unless_it_asks(self):
+        for shared, own, wanted in (
+            ("auto", {}, "off"),
+            ("source", {}, "source"),
+            ("auto", {"hardware_palette": "source"}, "source"),
+            ("off", {"hardware_palette": "auto"}, "off"),
+        ):
+            with self.subTest(shared=shared, own=own):
+                s = SceneCfg(type="video", file="a.mp4", color=own, overlays=[{"type": "clock"}])
+                cfg = Config(scenes=[s])
+                cfg.color.hardware_palette = shared
+                self.assertEqual(scene_color(cfg, s).hardware_palette, wanted)
+                self.assertEqual(cfg.color.hardware_palette, shared)
 
     def test_a_saved_color_choice_wins_over_that_default(self):
         cfg = self._with_settings('[color]\nhardware_palette = "off"\n')

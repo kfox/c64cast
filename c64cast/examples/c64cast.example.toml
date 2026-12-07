@@ -943,7 +943,7 @@ sharpen = "auto"
 # above are the same for every video; this adapts to each one). For video
 # and slideshow scenes only (not webcam): a slideshow fits each image, and a
 # video converges on its opening frames (or fits from the whole-file pre-scan
-# when force_palette or hardware_palette = "source" already runs one). It
+# when force_palette or a fitted hardware_palette already runs one). It
 # stretches contrast + saturation to FILL the C64 tonal + chroma range —
 # dark/flat content stops looking muddy and monochromatic.
 # Faithful: hue is preserved (it expands what's there, it doesn't recolor) and
@@ -1010,12 +1010,14 @@ force_palette_colors = 16
 # white and the three grays stay the machine's own) and pushes them to the
 # Ultimate before the scene paints, then puts the machine's palette back
 # before the next scene that does not use it, and at exit. Needs an Ultimate 64
-# on firmware 3.15a+ or a C64 Ultimate on 1.2.1+; anything else is skipped with a warning. Not with
-# force_palette or flicker_tolerance. "auto" is "source" wherever it can be,
-# and quietly off elsewhere; quick playback (`c64cast MEDIA…`) defaults to it.
-hardware_palette = "off"
+# on firmware 3.15a+, a C64 Ultimate on 1.2.1+, or a VIC-II Kawari with a
+# configurable palette; anything else is skipped with a warning. Not with
+# force_palette or flicker_tolerance. "auto" (the default) is "source" wherever
+# it can be, and quietly off elsewhere and in a scene with overlays. "off" keeps
+# the machine's own colors.
+hardware_palette = "auto"
 #
-# hardware_palette_shots: with hardware_palette = "source", each shot of a
+# hardware_palette_shots: with hardware_palette = "auto" or "source", each shot of a
 # video gets its own 16 colors, fitted to its first two seconds and changed on
 # its first frame; a dissolve that drifts away from them gets a new set too.
 # Shots under 1.5 s on an Ultimate (1.35 s outside a double-buffered bitmap

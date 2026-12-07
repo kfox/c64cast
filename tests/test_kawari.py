@@ -17,6 +17,7 @@ import numpy as np
 from c64cast.app.config import Config, SceneCfg
 from c64cast.hw import hardware_palette as hp
 from c64cast.hw import hw_provision, kawari
+from c64cast.hw.c64 import CIA2
 from c64cast.hw.kawari_composite import CompositeModel
 from c64cast.video import modes_irq
 
@@ -62,6 +63,7 @@ class FakeKawari:
         version: tuple[int, int] = (1, 17),
         lose_trigger: bool = False,
         composite_registers: bool = True,
+        stall_dma: bool = False,
     ):
         self.stock = stock
         self.overlay_reads_answered = overlay_reads_answered
@@ -95,6 +97,8 @@ class FakeKawari:
         self.dma_count = 0
         self.copies = 0
         self.lose_trigger = lose_trigger
+        self.stall_dma = stall_dma
+        self.hires_block = 0
         self.ram = bytearray(0x10000)
 
     def write_memory(self, address: str, data_hex: str) -> None:
@@ -142,8 +146,20 @@ class FakeKawari:
         elif addr == kawari.VIDEO_MEM_1_VAL and (
             self.flags & kawari.FLAGS_BOTH_PORTS_DMA == kawari.FLAGS_BOTH_PORTS_DMA
         ):
+            if self.stall_dma:
+                return
             if value == kawari.DMA_COPY_VMEM and not self.lose_trigger:
                 self._copy()
+            elif value == kawari.DMA_FILL_VMEM:
+                for i in range(self.dma_count):
+                    self.vram[(self.port_addr + i) & 0xFFFF] = self.port_b_addr & 0xFF
+                self.dma_count = 0
+            elif value == kawari.DMA_COPY_DRAM:
+                bank = (3 - (self.ram[0xDD00] & 3)) * 0x4000
+                for i in range(self.dma_count):
+                    src = bank | ((self.port_b_addr + i) & 0x3FFF)
+                    self.vram[(self.port_addr + i) & 0xFFFF] = self.ram[src]
+                self.dma_count = 0
         elif addr == kawari.VIDEO_MEM_1_VAL and self.flags & kawari.FLAGS_OVERLAY:
             if self.port_addr == self.drop_offset:
                 self.drop_offset = None
@@ -155,6 +171,8 @@ class FakeKawari:
                 self.port_addr = (self.port_addr + 1) & 0xFFFF
         elif addr == kawari.HIRES_MODE:
             self.hires_mode = value
+        elif addr == kawari.HIRES_BLOCK:
+            self.hires_block = value
 
     def _copy(self) -> None:
         self.copies += 1
@@ -179,6 +197,8 @@ class FakeKawari:
             return bytes([self.flags])
         if address == kawari.HIRES_MODE:
             return bytes([self.hires_mode])
+        if address == kawari.DMA_COUNT:
+            return self.dma_count.to_bytes(2, "little")[:length]
         if address == kawari.VIDEO_MEM_1_VAL and self.flags & kawari.FLAGS_OVERLAY:
             if self.overlay_reads_answered is not None:
                 if self.overlay_reads_answered == 0:
@@ -394,6 +414,215 @@ class WriteCompositeTest(unittest.TestCase):
         self.bus.drop_offset = kawari.OVERLAY_PHASE + 3
         back = self.chip.write_palette(self.table, self.composite)
         self.assertNotEqual(back, (*self.table, *self.composite))
+
+
+def _a_kawari(fake: FakeKawari) -> kawari.Kawari:
+    found = kawari.probe(fake)
+    assert found is not None
+    return found
+
+
+class HiresTest(unittest.TestCase):
+    def test_the_hires_capability_is_bit_7(self):
+        self.assertTrue(_a_kawari(FakeKawari()).info.has_hires)
+        self.assertFalse(_a_kawari(FakeKawari(cap_lo=0b01001110)).info.has_hires)
+
+    def test_entering_shows_the_block_and_stays_active(self):
+        fake = FakeKawari()
+        self.assertTrue(_a_kawari(fake).enter_hires(kawari.HIRES_160X200, 2))
+        self.assertEqual((fake.hires_mode, fake.hires_block), (kawari.HIRES_160X200, 2))
+        self.assertTrue(fake.active)
+
+    def test_leaving_turns_hires_off_and_locks(self):
+        fake = FakeKawari()
+        found = _a_kawari(fake)
+        found.enter_hires(kawari.HIRES_160X200, 1)
+        found.leave_hires()
+        self.assertEqual((fake.hires_mode, fake.hires_block, fake.active), (0, 0, False))
+
+    def test_a_kawari_that_will_not_activate_does_nothing(self):
+        fake = FakeKawari()
+        found = _a_kawari(fake)
+        fake.stock = True
+        self.assertFalse(found.enter_hires(kawari.HIRES_160X200, 1))
+        self.assertFalse(found.fill_vram(0, 16, 0))
+
+    def test_a_fill_sets_only_its_range(self):
+        fake = FakeKawari()
+        self.assertTrue(_a_kawari(fake).fill_vram(0x4000, 0x10, 0xAB))
+        self.assertEqual(fake.vram[0x3FFF:0x4011], b"\0" + b"\xab" * 0x10 + b"\0")
+
+    def test_a_copy_reads_its_source_from_any_bank(self):
+        fake = FakeKawari()
+        _a_kawari(fake).enter_hires(kawari.HIRES_160X200, 1)
+        for src in (0x2000, 0x6000, 0xA000, 0xE000):
+            with self.subTest(src=hex(src)):
+                fake.ram[src : src + 4] = bytes([src >> 8, 2, 3, 4])
+                for address, data in kawari.dram_copy_spans(src, 0x8000, 4):
+                    fake.write_memory(f"{address:04X}", data.hex())
+                self.assertEqual(fake.vram[0x8000:0x8004], bytes([src >> 8, 2, 3, 4]))
+
+    def test_a_fill_outside_hires_locks_the_registers_again(self):
+        for stall in (False, True):
+            with self.subTest(stall=stall), mock.patch.object(kawari, "DMA_WAIT_S", 0.01):
+                fake = FakeKawari(stall_dma=stall)
+                self.assertEqual(_a_kawari(fake).fill_vram(0x4000, 4, 0), not stall)
+                self.assertFalse(fake.active)
+
+    def test_leaving_turns_hires_off_after_a_lost_write(self):
+        fake = FakeKawari()
+        found = _a_kawari(fake)
+        found.enter_hires(kawari.HIRES_160X200, 1)
+        write = fake.write_memory
+        lost: list[str] = []
+
+        def lossy(address: str, data_hex: str) -> None:
+            if int(address, 16) == kawari.HIRES_MODE and not lost:
+                lost.append(data_hex)
+            else:
+                write(address, data_hex)
+
+        with mock.patch.object(fake, "write_memory", lossy):
+            found.leave_hires()
+        self.assertTrue(lost)
+        self.assertEqual((fake.hires_mode, fake.active), (0, False))
+
+    def test_leaving_over_a_dead_link_says_the_picture_may_stay(self):
+        fake = FakeKawari()
+        found = _a_kawari(fake)
+        found.enter_hires(kawari.HIRES_160X200, 1)
+        with (
+            mock.patch.object(fake, "read_memory", return_value=None),
+            mock.patch.object(fake, "write_memory"),
+            self.assertLogs("c64cast.hw.kawari", "WARNING") as cm,
+        ):
+            found.leave_hires()
+        self.assertIn("hires", cm.output[0])
+
+    def test_leaving_selects_vic_bank_0_behind_a_late_palette(self):
+        # A video's shot pusher stops after its display mode is torn down, so
+        # it can stage a palette once the flip IRQ's teardown has pinned bank 0.
+        fake = FakeKawari()
+        found = _a_kawari(fake)
+        found.enter_hires(kawari.HIRES_160X200, 1)
+        fake.ram[CIA2.PORT_A] = CIA2.PORT_A_BANK_0
+        self.assertTrue(found.stage_palette([0] * kawari.PALETTE_CHANNELS, lambda: False))
+        found.leave_hires()
+        self.assertEqual(fake.ram[CIA2.PORT_A], CIA2.PORT_A_BANK_0)
+
+    def test_an_unanswered_read_sends_no_unlock_to_active_registers(self):
+        fake = FakeKawari()
+        found = _a_kawari(fake)
+        found.enter_hires(kawari.HIRES_160X200, 1)
+        read = fake.read_memory
+        answers = iter([None])
+        with mock.patch.object(
+            fake, "read_memory", lambda a, n, timeout=1.0: next(answers, read(a, n))
+        ):
+            self.assertIsNotNone(found.write_palette([0] * kawari.PALETTE_CHANNELS))
+        self.assertEqual(fake.unlock_bytes_while_active, 0)
+
+    def test_an_unanswered_read_costs_no_unlock_sequence(self):
+        fake = FakeKawari(stale_unlocks=1)
+        read = fake.read_memory
+        answers = iter([None])
+        with mock.patch.object(
+            fake, "read_memory", lambda a, n, timeout=1.0: next(answers, read(a, n))
+        ):
+            self.assertIsNotNone(kawari.probe(fake))
+
+    def test_a_dma_that_never_finishes_gives_up(self):
+        fake = FakeKawari(stall_dma=True)
+        found = _a_kawari(fake)
+        with mock.patch.object(kawari, "DMA_WAIT_S", 0.01):
+            self.assertFalse(found.fill_vram(0, 4, 0))
+
+
+class HiresPaletteTest(unittest.TestCase):
+    """The palette while a hires picture shows: every operation leaves the
+    registers active with both ports set to DMA, which the flip IRQ needs."""
+
+    def setUp(self):
+        self.bus = FakeKawari()
+        self.chip = _a_kawari(self.bus)
+        self.chip.enter_hires(kawari.HIRES_160X200, 1)
+        self.channels = [(i * 5) % 64 for i in range(kawari.PALETTE_CHANNELS)]
+        self.composite = [20 + i for i in range(16)] + [16 * i for i in range(16)] + list(range(16))
+        self._assert_ready_for_flips()
+
+    def _assert_ready_for_flips(self):
+        self.assertTrue(self.bus.active)
+        self.assertEqual(self.bus.flags, kawari.FLAGS_BOTH_PORTS_DMA)
+
+    def _flip_with_a_cue(self):
+        from c64cast.hw.asm6502 import assemble
+
+        code = assemble(kawari.COPY_HIRES_PALETTE_ASM, 0)
+        a = at = 0
+        while at < len(code):
+            operand = code[at + 1] | code[at + 2] << 8
+            if code[at] == 0xA9:  # LDA #
+                a, at = code[at + 1], at + 2
+            elif code[at] == 0xAD:  # LDA absolute
+                a, at = self.bus.ram[operand], at + 3
+            else:
+                self.assertEqual(code[at], 0x8D)  # STA absolute
+                self.bus._write(operand, a)
+                at += 3
+
+    def test_a_written_palette_lands_and_flips_go_on(self):
+        self.assertEqual(
+            self.chip.write_palette(self.channels, self.composite),
+            (*self.channels, *self.composite),
+        )
+        self._assert_ready_for_flips()
+
+    def test_a_palette_is_not_written_over_a_running_copy(self):
+        self.bus.dma_count = 8000
+        with mock.patch.object(kawari, "DMA_WAIT_S", 0.01):
+            self.assertIsNone(self.chip.write_palette(self.channels))
+        self._assert_ready_for_flips()
+
+    def test_a_staged_palette_shows_at_the_cued_flip(self):
+        spare_and_between = (*kawari._SPARE_OFFSETS, *kawari._BETWEEN_OFFSETS)
+        kept = [self.bus.overlay[o] for o in spare_and_between]
+        before = self.bus.palette_6bit()
+        for composite, shown in ((None, _COMPOSITE), (self.composite, self.composite)):
+            with self.subTest(composite=composite is not None):
+                self.assertTrue(self.chip.stage_palette(self.channels, lambda: False, composite))
+                self._assert_ready_for_flips()
+                self.assertEqual(self.bus.palette_6bit(), before)
+                # A frame's copy reuses every register between the staging and
+                # the cue.
+                for address, data in kawari.dram_copy_spans(0xE000, 0x4000, 8000):
+                    self.bus.write_memory(f"{address:04X}", data.hex())
+                self._flip_with_a_cue()
+                self.assertEqual(self.bus.palette_6bit(), self.channels)
+                self.assertEqual(self.bus.composite(), shown)
+                self.assertEqual([self.bus.overlay[o] for o in spare_and_between], kept)
+                self.assertTrue(self.chip.check_palette(self.channels, composite))
+                self.assertTrue(self.bus.active)
+                self.chip.write_palette(before)
+
+    def test_staging_waits_for_a_running_copy(self):
+        self.bus.dma_count = 8000
+        with mock.patch.object(kawari, "DMA_WAIT_S", 0.01):
+            self.assertFalse(self.chip.stage_palette(self.channels, lambda: False))
+        self.assertEqual(self.bus.dma_count, 8000)
+
+    def test_a_table_the_link_lost_is_not_staged(self):
+        write = self.bus.write_memory
+
+        def lossy(address: str, data_hex: str) -> None:
+            if int(address, 16) != kawari.HIRES_PALETTE_STAGING:
+                write(address, data_hex)
+
+        with mock.patch.object(self.bus, "write_memory", lossy):
+            self.assertFalse(self.chip.stage_palette(self.channels, lambda: False))
+
+    def test_a_dropped_palette_leaves_the_registers_active(self):
+        self.chip.drop_palette()
+        self._assert_ready_for_flips()
 
 
 class _KawariApi(FakeKawari):

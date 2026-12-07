@@ -117,7 +117,7 @@
         },
         "dma_slicing": {
           "type": "string",
-          "description": "While $D418-DAC audio plays, write C64 memory with WriteC64Spans, which DMAs in slices and lets the 6510 run between them, so a write no longer halts the CPU across the NMI sample player's ticks. 'auto' (the default) starts each slice right after the player's sample store, sized to end before its next tick, when the firmware can, and otherwise writes with the single-halt WriteC64Mem; 'locked' is 'auto' that warns when the firmware cannot. 'on' slices without the lock, at dma_slice_bytes with dma_slice_gap_us between slices, and warns if the firmware lacks WriteC64Spans: it loses fewer ticks than WriteC64Mem, but its lower throughput drops short-lived bitmap video frames. 'off' always uses WriteC64Mem. With no sample player running every write stays on WriteC64Mem.",
+          "description": "While $D418-DAC audio plays, write C64 memory with WriteC64Spans, which DMAs in slices and lets the 6510 run between them, so a write no longer halts the CPU across the NMI sample player's ticks. 'auto' (the default) starts each slice right after the player's sample store, sized to end before its next tick, when the firmware can, and otherwise writes with the single-halt WriteC64Mem; 'locked' is 'auto' that warns when the firmware cannot. 'on' slices without the lock, at dma_slice_bytes with dma_slice_gap_us between slices, and warns if the firmware lacks WriteC64Spans: it loses fewer ticks than WriteC64Mem, but its lower throughput drops short-lived bitmap video frames. 'off' always uses WriteC64Mem. With no sample player running no write is sliced.",
           "enum": [
             "auto",
             "locked",
@@ -703,7 +703,7 @@
         },
         "auto_fit": {
           "type": "boolean",
-          "description": "Per-source adaptive color fit for video + slideshow scenes: stretch the source's contrast + saturation to fill the C64 gamut (faithful \u2014 hue preserved). A slideshow fits each image; a video converges on its opening frames and refits at shot cuts (auto_fit_shots), or fits from the whole-file pre-scan that force_palette or hardware_palette = \"source\" runs. Ignored by webcam scenes.",
+          "description": "Per-source adaptive color fit for video + slideshow scenes: stretch the source's contrast + saturation to fill the C64 gamut (faithful \u2014 hue preserved). A slideshow fits each image; a video converges on its opening frames and refits at shot cuts (auto_fit_shots), or fits from the whole-file pre-scan that force_palette or a fitted hardware_palette runs. Ignored by webcam scenes.",
           "default": true
         },
         "auto_fit_strength": {
@@ -758,22 +758,22 @@
         },
         "hardware_palette": {
           "type": "string",
-          "description": "Re-choose the machine's own 16 colors for each scene. 'source' fits 11 of them to the scene's content (the black, white and three grays stay the machine's) and pushes them to the machine before the scene paints; quantization, dither and fades then aim at exactly those colors, and the machine's palette is put back before the next scene that does not use it, and at exit. Against those colors, the built-in shaping meant for the machine's palette is left out: the saturation lift, the default channel_boost and the built-in gold band; a channel_boost or hue_corrections the config sets still apply. Video and slideshow scenes only, since they can see their content first. Needs an Ultimate 64 on firmware 3.15a or newer, a C64 Ultimate on 1.2.1 or newer, or a C64 whose VIC-II is a Kawari with a configurable RGB palette; elsewhere it is skipped with a warning. Cannot be combined with force_palette or flicker_tolerance. 'auto' is 'source' wherever it can be: it is quietly off on a machine that cannot push colors and on a scene using force_palette or flicker_tolerance. Quick playback defaults to 'auto'.",
+          "description": "Re-choose the machine's own 16 colors for each scene. 'source' fits 11 of them to the scene's content (the black, white and three grays stay the machine's) and pushes them to the machine before the scene paints; quantization, dither and fades then aim at exactly those colors, and the machine's palette is put back before the next scene that does not use it, and at exit. Against those colors, the built-in shaping meant for the machine's palette is left out: the saturation lift, the default channel_boost and the built-in gold band; a channel_boost or hue_corrections the config sets still apply. Video and slideshow scenes only, since they can see their content first. Needs an Ultimate 64 on firmware 3.15a or newer, a C64 Ultimate on 1.2.1 or newer, or a C64 whose VIC-II is a Kawari with a configurable RGB palette; elsewhere it is skipped with a warning. Cannot be combined with force_palette or flicker_tolerance. 'auto' (default) is 'source' wherever it can be: it is quietly off on a machine that cannot push colors and on a scene using overlays, force_palette or flicker_tolerance. 'off' keeps the machine's own colors.",
           "enum": [
-            "off",
+            "auto",
             "source",
-            "auto"
+            "off"
           ],
-          "default": "off"
+          "default": "auto"
         },
         "hardware_palette_shots": {
           "type": "boolean",
-          "description": "With hardware_palette = 'source', give each shot of a video its own 16 colors instead of one set for the whole video: they are fitted to up to the shot's first two seconds while it waits in the decode buffer, fewer when the shot is due on screen sooner, and change on its first frame. A new set also comes where the picture drifts away from the current one, as in a dissolve. Shots shorter than 1.5 s on an Ultimate (1.35 s in a display mode other than a double-buffered bitmap one), or 0.5 s on a Kawari, keep the colors of the shot before. A Kawari follows shots only behind a TeensyROM+ and in a double-buffered bitmap display mode; elsewhere a video keeps one palette. Video scenes only.",
+          "description": "With hardware_palette = 'auto' or 'source', give each shot of a video its own 16 colors instead of one set for the whole video: they are fitted to up to the shot's first two seconds while it waits in the decode buffer, fewer when the shot is due on screen sooner, and change on its first frame. A new set also comes where the picture drifts away from the current one, as in a dissolve. Shots shorter than 1.5 s on an Ultimate (1.35 s in a display mode other than a double-buffered bitmap one), or 0.5 s on a Kawari, keep the colors of the shot before. A Kawari follows shots only behind a TeensyROM+, in kawari160 or a double-buffered bitmap display mode; elsewhere a video keeps one palette. Video scenes only.",
           "default": true
         },
         "dither": {
           "type": "string",
-          "description": "Spatial dither applied before nearest-palette quantization on mhires/mcm/hires. 'auto' picks the best method that's actually useful for the scene: floyd-steinberg (highest quality) for static scenes (slideshow), blue_noise (vectorized, temporally stable \u2014 no added shimmer, and no Bayer grid structure) for motion scenes (video/webcam/generative). Any value can be forced on any scene; floyd-steinberg/atkinson are a Python-level per-pixel loop and can shimmer frame-to-frame on motion; 'ordered' (Bayer) is the older motion default and still available if the cross-hatch pattern is wanted (see docs/caveats.md).",
+          "description": "Spatial dither applied before nearest-palette quantization on mhires/mcm/hires/kawari160. 'auto' picks the best method that's actually useful for the scene: floyd-steinberg (highest quality) for static scenes (slideshow), blue_noise (vectorized, temporally stable \u2014 no added shimmer, and no Bayer grid structure) for motion scenes (video/webcam/generative). Any value can be forced on any scene; floyd-steinberg/atkinson are a Python-level per-pixel loop and can shimmer frame-to-frame on motion; 'ordered' (Bayer) is the older motion default and still available if the cross-hatch pattern is wanted (see docs/caveats.md).",
           "enum": [
             "auto",
             "none",
@@ -791,7 +791,7 @@
         },
         "color_match": {
           "type": "string",
-          "description": "Color space for the nearest-palette match on the quantizing modes (mcm/mhires/hires/petscii). 'perceptual' measures nearest-color in CIE-Lab (perceptually uniform \u2014 picks the color the eye calls closest, e.g. a warm gray \u2192 orange/brown, not muddy gray). 'rgb' is the classic brightness-weighted BGR metric. Both keep the channel_boost + gray-penalty shaping; only the distance space differs. 'auto' (default) picks perceptual on every quantizing mode (a no-op on hires edges / blank, which pick no colors).",
+          "description": "Color space for the nearest-palette match on the quantizing modes (mcm/mhires/hires/petscii/kawari160). 'perceptual' measures nearest-color in CIE-Lab (perceptually uniform \u2014 picks the color the eye calls closest, e.g. a warm gray \u2192 orange/brown, not muddy gray). 'rgb' is the classic brightness-weighted BGR metric. Both keep the channel_boost + gray-penalty shaping; only the distance space differs. 'auto' (default) picks perceptual on every quantizing mode (a no-op on hires edges / blank, which pick no colors).",
           "enum": [
             "auto",
             "rgb",
@@ -1602,7 +1602,7 @@
             "default": "webcam"
           },
           "display": {
-            "description": "VIC-II display mode. Unset resolves per scene type: 'mhires' for video (richest bitmap mode, suits arbitrary film/photo content) and 'hires_edges' for webcam/blank/slideshow/generative (tuned for live Canny-edge stylization). waveform and midi are bitmap-only (both ignore this); slideshow also accepts 'random'. generative renders a frame so any quantizing mode works (not 'blank'/'random').",
+            "description": "VIC-II display mode. Unset resolves per scene type: 'mhires' for video (richest bitmap mode, suits arbitrary film/photo content) and 'hires_edges' for webcam/blank/slideshow/generative (tuned for live Canny-edge stylization). waveform and midi are bitmap-only (both ignore this); slideshow also accepts 'random'. generative renders a frame so any quantizing mode works (not 'blank'/'random'). 'kawari160' is 160x200 with any of the 16 colors at every pixel, and needs a VIC-II Kawari driven through a TeensyROM+.",
             "anyOf": [
               {
                 "type": "string",
@@ -1612,6 +1612,7 @@
                   "petscii",
                   "mcm",
                   "mhires",
+                  "kawari160",
                   "blank",
                   "random"
                 ]
@@ -2493,7 +2494,7 @@
               },
               "auto_fit": {
                 "type": "boolean",
-                "description": "Per-source adaptive color fit for video + slideshow scenes: stretch the source's contrast + saturation to fill the C64 gamut (faithful \u2014 hue preserved). A slideshow fits each image; a video converges on its opening frames and refits at shot cuts (auto_fit_shots), or fits from the whole-file pre-scan that force_palette or hardware_palette = \"source\" runs. Ignored by webcam scenes.",
+                "description": "Per-source adaptive color fit for video + slideshow scenes: stretch the source's contrast + saturation to fill the C64 gamut (faithful \u2014 hue preserved). A slideshow fits each image; a video converges on its opening frames and refits at shot cuts (auto_fit_shots), or fits from the whole-file pre-scan that force_palette or a fitted hardware_palette runs. Ignored by webcam scenes.",
                 "default": true
               },
               "auto_fit_strength": {
@@ -2548,22 +2549,22 @@
               },
               "hardware_palette": {
                 "type": "string",
-                "description": "Re-choose the machine's own 16 colors for each scene. 'source' fits 11 of them to the scene's content (the black, white and three grays stay the machine's) and pushes them to the machine before the scene paints; quantization, dither and fades then aim at exactly those colors, and the machine's palette is put back before the next scene that does not use it, and at exit. Against those colors, the built-in shaping meant for the machine's palette is left out: the saturation lift, the default channel_boost and the built-in gold band; a channel_boost or hue_corrections the config sets still apply. Video and slideshow scenes only, since they can see their content first. Needs an Ultimate 64 on firmware 3.15a or newer, a C64 Ultimate on 1.2.1 or newer, or a C64 whose VIC-II is a Kawari with a configurable RGB palette; elsewhere it is skipped with a warning. Cannot be combined with force_palette or flicker_tolerance. 'auto' is 'source' wherever it can be: it is quietly off on a machine that cannot push colors and on a scene using force_palette or flicker_tolerance. Quick playback defaults to 'auto'.",
+                "description": "Re-choose the machine's own 16 colors for each scene. 'source' fits 11 of them to the scene's content (the black, white and three grays stay the machine's) and pushes them to the machine before the scene paints; quantization, dither and fades then aim at exactly those colors, and the machine's palette is put back before the next scene that does not use it, and at exit. Against those colors, the built-in shaping meant for the machine's palette is left out: the saturation lift, the default channel_boost and the built-in gold band; a channel_boost or hue_corrections the config sets still apply. Video and slideshow scenes only, since they can see their content first. Needs an Ultimate 64 on firmware 3.15a or newer, a C64 Ultimate on 1.2.1 or newer, or a C64 whose VIC-II is a Kawari with a configurable RGB palette; elsewhere it is skipped with a warning. Cannot be combined with force_palette or flicker_tolerance. 'auto' (default) is 'source' wherever it can be: it is quietly off on a machine that cannot push colors and on a scene using overlays, force_palette or flicker_tolerance. 'off' keeps the machine's own colors.",
                 "enum": [
-                  "off",
+                  "auto",
                   "source",
-                  "auto"
+                  "off"
                 ],
-                "default": "off"
+                "default": "auto"
               },
               "hardware_palette_shots": {
                 "type": "boolean",
-                "description": "With hardware_palette = 'source', give each shot of a video its own 16 colors instead of one set for the whole video: they are fitted to up to the shot's first two seconds while it waits in the decode buffer, fewer when the shot is due on screen sooner, and change on its first frame. A new set also comes where the picture drifts away from the current one, as in a dissolve. Shots shorter than 1.5 s on an Ultimate (1.35 s in a display mode other than a double-buffered bitmap one), or 0.5 s on a Kawari, keep the colors of the shot before. A Kawari follows shots only behind a TeensyROM+ and in a double-buffered bitmap display mode; elsewhere a video keeps one palette. Video scenes only.",
+                "description": "With hardware_palette = 'auto' or 'source', give each shot of a video its own 16 colors instead of one set for the whole video: they are fitted to up to the shot's first two seconds while it waits in the decode buffer, fewer when the shot is due on screen sooner, and change on its first frame. A new set also comes where the picture drifts away from the current one, as in a dissolve. Shots shorter than 1.5 s on an Ultimate (1.35 s in a display mode other than a double-buffered bitmap one), or 0.5 s on a Kawari, keep the colors of the shot before. A Kawari follows shots only behind a TeensyROM+, in kawari160 or a double-buffered bitmap display mode; elsewhere a video keeps one palette. Video scenes only.",
                 "default": true
               },
               "dither": {
                 "type": "string",
-                "description": "Spatial dither applied before nearest-palette quantization on mhires/mcm/hires. 'auto' picks the best method that's actually useful for the scene: floyd-steinberg (highest quality) for static scenes (slideshow), blue_noise (vectorized, temporally stable \u2014 no added shimmer, and no Bayer grid structure) for motion scenes (video/webcam/generative). Any value can be forced on any scene; floyd-steinberg/atkinson are a Python-level per-pixel loop and can shimmer frame-to-frame on motion; 'ordered' (Bayer) is the older motion default and still available if the cross-hatch pattern is wanted (see docs/caveats.md).",
+                "description": "Spatial dither applied before nearest-palette quantization on mhires/mcm/hires/kawari160. 'auto' picks the best method that's actually useful for the scene: floyd-steinberg (highest quality) for static scenes (slideshow), blue_noise (vectorized, temporally stable \u2014 no added shimmer, and no Bayer grid structure) for motion scenes (video/webcam/generative). Any value can be forced on any scene; floyd-steinberg/atkinson are a Python-level per-pixel loop and can shimmer frame-to-frame on motion; 'ordered' (Bayer) is the older motion default and still available if the cross-hatch pattern is wanted (see docs/caveats.md).",
                 "enum": [
                   "auto",
                   "none",
@@ -2581,7 +2582,7 @@
               },
               "color_match": {
                 "type": "string",
-                "description": "Color space for the nearest-palette match on the quantizing modes (mcm/mhires/hires/petscii). 'perceptual' measures nearest-color in CIE-Lab (perceptually uniform \u2014 picks the color the eye calls closest, e.g. a warm gray \u2192 orange/brown, not muddy gray). 'rgb' is the classic brightness-weighted BGR metric. Both keep the channel_boost + gray-penalty shaping; only the distance space differs. 'auto' (default) picks perceptual on every quantizing mode (a no-op on hires edges / blank, which pick no colors).",
+                "description": "Color space for the nearest-palette match on the quantizing modes (mcm/mhires/hires/petscii/kawari160). 'perceptual' measures nearest-color in CIE-Lab (perceptually uniform \u2014 picks the color the eye calls closest, e.g. a warm gray \u2192 orange/brown, not muddy gray). 'rgb' is the classic brightness-weighted BGR metric. Both keep the channel_boost + gray-penalty shaping; only the distance space differs. 'auto' (default) picks perceptual on every quantizing mode (a no-op on hires edges / blank, which pick no colors).",
                 "enum": [
                   "auto",
                   "rgb",
@@ -3029,7 +3030,8 @@
                     "mhires",
                     "mcm",
                     "petscii",
-                    "blank"
+                    "blank",
+                    "kawari160"
                   ]
                 }
               }
@@ -3077,7 +3079,8 @@
                     "hires",
                     "mcm",
                     "petscii",
-                    "blank"
+                    "blank",
+                    "kawari160"
                   ]
                 }
               }
@@ -3103,7 +3106,8 @@
                     "hires_edges",
                     "mcm",
                     "petscii",
-                    "random"
+                    "random",
+                    "kawari160"
                   ]
                 }
               }
@@ -3128,7 +3132,8 @@
                     "hires",
                     "hires_edges",
                     "mcm",
-                    "petscii"
+                    "petscii",
+                    "kawari160"
                   ]
                 }
               }
@@ -3153,7 +3158,8 @@
                     "hires",
                     "hires_edges",
                     "mcm",
-                    "petscii"
+                    "petscii",
+                    "kawari160"
                   ]
                 }
               }
