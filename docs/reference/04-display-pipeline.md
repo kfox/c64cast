@@ -108,7 +108,7 @@ against color differently.
 | `hires_edges` | 320×200 | as `hires`, over detected edges |
 | `mhires` | 160×200 | a shared background + 3 colors per 4×8 cell |
 | `kawari160` | 160×200 | any of the 16 colors at every pixel |
-| `kawari320` | 320×200 | any of the 16 colors at every pixel, slideshows only |
+| `kawari320` | 320×200 | any of the 16 colors at every pixel, at about half `kawari160`'s frame rate |
 
 **`petscii`** builds the picture out of the machine's own character set: each
 cell takes a glyph chosen by brightness and a color chosen by hue. It is the
@@ -181,10 +181,14 @@ fill. The preview window and recordings do not draw it, and a generative
 scene with `audio_source = "sid"` cannot use it.
 
 **`kawari320`** is the Kawari's 320×200 mode, with the same color freedom, the
-same requirements and the same settings. Only a `slideshow` scene accepts it:
-a frame is 32000 bytes, twice what can be kept staged in C64 memory, so every
-new picture is sent whole. That takes about 60 ms, and a slide already on
-screen is not sent again. A scene fade steps about fifteen times a second.
+same requirements and the same settings. A frame is 32000 bytes, twice what
+can be kept staged in C64 memory, so instead of scattered changes the link
+carries one stretch of the picture: from the first byte that differs from the
+frame last drawn in the hidden copy, to the last one. A full-screen video sends
+nearly all of it and runs at about 8 frames a second with audio; a letterboxed
+one leaves its bars out and runs at about 10. With `[audio].sample_rate` at
+8000 those become 9 and 12. A slide already on screen is not sent again, and a
+silent scene's fade steps about fifteen times a second.
 
 Two of these modes accept `palette_mode`, which decides how those per-cell
 slots are filled:

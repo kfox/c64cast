@@ -2670,10 +2670,11 @@ class SceneDacRateTest(unittest.TestCase):
     def test_a_kawaris_own_picture_has_no_badlines_and_stays_in_text_mode(self):
         st = self._streamer(None)
         with quiet_logging():
-            st.set_scene_rate(10000, "kawari160")
-            self.assertEqual((st.nmi.badlines, st.bitmap_scene), (False, False))
-            st.set_scene_rate(10000, "mhires")
-            self.assertEqual((st.nmi.badlines, st.bitmap_scene), (True, True))
+            for mode in ("kawari160", "kawari320"):
+                st.set_scene_rate(10000, mode)
+                self.assertEqual((st.nmi.badlines, st.bitmap_scene), (False, False), mode)
+                st.set_scene_rate(10000, "mhires")
+                self.assertEqual((st.nmi.badlines, st.bitmap_scene), (True, True))
 
     def test_a_set_rate_wins_even_at_the_default(self):
         for rate in (12000, 11025):
@@ -2690,14 +2691,15 @@ class SceneDacRateTest(unittest.TestCase):
     def test_scene_setup_picks_the_rate_from_its_display_mode(self):
         from c64cast.scenes.scenes import Scene
 
-        st = self._streamer(None)
-        mode = mock.MagicMock()
-        mode.name = "mhires"
-        scene = Scene(cast(Ultimate64API, st.api), st, mode, "clip")
-        with self.assertLogs("c64cast.audio.audio", level="INFO"):
-            with self.assertLogs("c64cast.scenes.scenes", level="INFO"):
-                scene.setup()
-        self.assertEqual(st.sample_rate, 10000)
+        for name in ("mhires", "kawari160", "kawari320"):
+            st = self._streamer(None)
+            mode = mock.MagicMock()
+            mode.name = name
+            scene = Scene(cast(Ultimate64API, st.api), st, mode, "clip")
+            with self.assertLogs("c64cast.audio.audio", level="INFO"):
+                with self.assertLogs("c64cast.scenes.scenes", level="INFO"):
+                    scene.setup()
+            self.assertEqual(st.sample_rate, 10000, name)
 
 
 class NmiRateSafetyTest(unittest.TestCase):

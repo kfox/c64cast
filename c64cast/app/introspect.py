@@ -246,7 +246,7 @@ _MODES: tuple[ModeDoc, ...] = (
         "kawari320",
         True,
         False,
-        "320×200, any of the 16 colors at every pixel; slideshows only, same hardware.",
+        "320×200, any of the 16 colors at every pixel; same hardware, half the frame rate.",
     ),
     ModeDoc("mcm", "mcm", False, False, "80×50 multicolor character mode (uploaded 2×2 charset)."),
     ModeDoc("petscii", "petscii", False, True, "40×25 PETSCII char mode (luma→glyph, hue→color)."),
@@ -266,13 +266,13 @@ _SCENE_TYPES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
         "webcam",
         "Live webcam feed stylized through a display mode.",
-        ("hires_edges", "hires", "mhires", "mcm", "petscii", "blank", "kawari160"),
+        ("hires_edges", "hires", "mhires", "mcm", "petscii", "blank", "kawari160", "kawari320"),
     ),
     ("blank", "Empty canvas (no video) — a foundation for overlays.", ("blank", "hires_edges")),
     (
         "video",
         "Play a video file with synced audio until it ends.",
-        ("mhires", "hires_edges", "hires", "mcm", "petscii", "blank", "kawari160"),
+        ("mhires", "hires_edges", "hires", "mcm", "petscii", "blank", "kawari160", "kawari320"),
     ),
     ("waveform", "3-voice SID oscilloscope playing a .sid file (bitmap-only).", ()),
     ("midi", "Live MIDI input → SID synth + 3-voice oscilloscope (bitmap-only).", ()),
@@ -295,13 +295,13 @@ _SCENE_TYPES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
         "generative",
         "Procedural video (plasma/tunnel/…) rendered to any display mode.",
-        ("mhires", "hires", "hires_edges", "mcm", "petscii", "kawari160"),
+        ("mhires", "hires", "hires_edges", "mcm", "petscii", "kawari160", "kawari320"),
     ),
     (
         "wled",
         "Virtual WLED LED matrix — receive a realtime pixel stream (DDP / WLED "
         "UDP from LedFx/xLights) and render it to any display mode.",
-        ("mhires", "hires", "hires_edges", "mcm", "petscii", "kawari160"),
+        ("mhires", "hires", "hires_edges", "mcm", "petscii", "kawari160", "kawari320"),
     ),
 )
 
