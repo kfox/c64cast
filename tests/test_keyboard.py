@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import threading
-import time
 import unittest
 from collections import deque
 from typing import cast
@@ -24,6 +23,11 @@ from c64cast.control.keyboard import (
 from c64cast.hw.api import Ultimate64API
 from c64cast.hw.c64 import KEYBUF
 from c64cast.scenes.scenes import Scene
+
+# Only a poll thread that never runs takes this long.
+_THREAD_WAIT_S = 10.0
+# Clear of the SPACE cooldown, which counts from 0.0.
+_CLOCK_START_S = 100.0
 
 
 class FakeApi:
@@ -79,18 +83,21 @@ def _drive_ticks(
     stays green even with the feature deleted whenever a loaded box keeps
     the poll thread from running inside the sleep window. After N
     synchronous ticks, "nothing fired" means the state machine said no."""
-    poller._pause_event = pause
-    poller._resume_event = resume
-    poller._skip_event = skip
-    poller._cycle_event = cycle
-    poller._menu_event = menu_event
-    poller._menu_active = menu_active
-    poller._menu_eligible = menu_eligible
-    poller._nav_queue = nav_queue
-    poller._program_owns_keyboard = program_owns_keyboard
+    with mock.patch.object(poller._poll, "start"):
+        poller.start(
+            pause,
+            resume,
+            skip_event=skip,
+            cycle_event=cycle,
+            menu_event=menu_event,
+            menu_active=menu_active,
+            menu_eligible=menu_eligible,
+            nav_queue=nav_queue,
+            program_owns_keyboard=program_owns_keyboard,
+        )
     if state is None:
         state = keyboard_mod._KeyPollState()
-    clock = FrozenClock(0.0, "monotonic")
+    clock = FrozenClock(_CLOCK_START_S, "monotonic")
     with mock.patch.object(keyboard_mod, "time", clock):
         for _ in range(ticks):
             poller._tick(state)
@@ -99,6 +106,15 @@ def _drive_ticks(
 
 
 class CommodoreKeyPollerTest(unittest.TestCase):
+    def test_start_polls_on_a_thread_of_its_own(self):
+        api = FakeApi()
+        api.set_script([b"\x02"])
+        poller = CommodoreKeyPoller(cast(Ultimate64API, api), poll_interval_s=0.01)
+        self.addCleanup(poller.stop)
+        pause = threading.Event()
+        poller.start(pause, threading.Event())
+        self.assertTrue(pause.wait(_THREAD_WAIT_S))
+
     def test_press_sets_pause_event(self):
         api = FakeApi()
         api.set_script([b"\x00", b"\x02", b"\x02"])  # released, then pressed
@@ -107,10 +123,9 @@ class CommodoreKeyPollerTest(unittest.TestCase):
         )
         pause = threading.Event()
         resume = threading.Event()
-        poller.start(pause, resume)
-        self.assertTrue(pause.wait(timeout=0.5), "press should set pause_event quickly")
+        _drive_ticks(poller, 3, pause, resume)
+        self.assertTrue(pause.is_set(), "press should set pause_event")
         self.assertFalse(resume.is_set())
-        poller.stop()
 
     def test_no_pause_when_already_pressed_at_start(self):
         # last_press_seen starts False, so even an initial "pressed" reading
@@ -120,9 +135,8 @@ class CommodoreKeyPollerTest(unittest.TestCase):
         poller = CommodoreKeyPoller(cast(Ultimate64API, api), poll_interval_s=0.01)
         pause = threading.Event()
         resume = threading.Event()
-        poller.start(pause, resume)
-        self.assertTrue(pause.wait(timeout=0.3))
-        poller.stop()
+        _drive_ticks(poller, 2, pause, resume)
+        self.assertTrue(pause.is_set())
 
     def test_hold_while_paused_sets_resume(self):
         api = FakeApi()
@@ -133,9 +147,8 @@ class CommodoreKeyPollerTest(unittest.TestCase):
         poller = CommodoreKeyPoller(
             cast(Ultimate64API, api), poll_interval_s=0.02, hold_threshold_s=0.15
         )
-        poller.start(pause, resume)
-        self.assertTrue(resume.wait(timeout=1.0), "held-while-paused should set resume_event")
-        poller.stop()
+        _drive_ticks(poller, 12, pause, resume)
+        self.assertTrue(resume.is_set(), "held-while-paused should set resume_event")
 
     def test_release_resets_hold_timer(self):
         api = FakeApi()
@@ -227,10 +240,9 @@ class CtrlSkipTest(unittest.TestCase):
         resume = threading.Event()
         skip = threading.Event()
         poller = CommodoreKeyPoller(cast(Ultimate64API, api), poll_interval_s=0.01)
-        poller.start(pause, resume, skip_event=skip)
-        self.assertTrue(skip.wait(timeout=0.5), "CTRL edge should set skip_event")
+        _drive_ticks(poller, 3, pause, resume, skip=skip)
+        self.assertTrue(skip.is_set(), "CTRL edge should set skip_event")
         self.assertFalse(pause.is_set(), "CTRL alone must not trigger pause")
-        poller.stop()
 
     def test_ctrl_press_while_paused_is_no_op(self):
         api = FakeApi()
@@ -263,10 +275,9 @@ class CtrlSkipTest(unittest.TestCase):
         resume = threading.Event()
         skip = threading.Event()
         poller = CommodoreKeyPoller(cast(Ultimate64API, api), poll_interval_s=0.01)
-        poller.start(pause, resume, skip_event=skip)
-        self.assertTrue(pause.wait(timeout=0.5), "C= in the chord should still trigger pause")
+        _drive_ticks(poller, 3, pause, resume, skip=skip)
+        self.assertTrue(pause.is_set(), "C= in the chord should still trigger pause")
         self.assertFalse(skip.is_set(), "skip must NOT fire on the same tick as pause")
-        poller.stop()
 
     def test_ctrl_press_and_shift_chord_does_not_cycle(self):
         # SHIFT + CTRL → skip wins, cycle suppressed (SHIFT in any
@@ -278,26 +289,22 @@ class CtrlSkipTest(unittest.TestCase):
         skip = threading.Event()
         cycle = threading.Event()
         poller = CommodoreKeyPoller(cast(Ultimate64API, api), poll_interval_s=0.01)
-        poller.start(pause, resume, skip_event=skip, cycle_event=cycle)
-        self.assertTrue(skip.wait(timeout=0.3), "CTRL in the chord should still trigger skip")
+        _drive_ticks(poller, 3, pause, resume, skip=skip, cycle=cycle)
+        self.assertTrue(skip.is_set(), "CTRL in the chord should still trigger skip")
         self.assertFalse(cycle.is_set(), "SHIFT must NOT cycle when chorded with CTRL")
-        poller.stop()
 
-    def test_ctrl_edge_after_release(self):
-        # skip_event latches on edge only, so the second press must still fire
-        # once the consumer has cleared it.
+    def test_ctrl_skips_once_per_press(self):
         api = FakeApi()
-        api.set_script([b"\x00", b"\x04", b"\x00", b"\x04"])
-        pause = threading.Event()
-        resume = threading.Event()
-        skip = threading.Event()
+        api.set_script([b"\x00", b"\x04", b"\x04", b"\x04", b"\x00", b"\x04", b"\x04"])
+        pause, resume, skip = (threading.Event() for _ in range(3))
         poller = CommodoreKeyPoller(cast(Ultimate64API, api), poll_interval_s=0.01)
-        poller.start(pause, resume, skip_event=skip)
-        self.assertTrue(skip.wait(timeout=0.3))
+        state = _drive_ticks(poller, 3, pause, resume, skip=skip)
+        self.assertTrue(skip.is_set())
         skip.clear()
-        # The script's last byte loops and was already passed before the clear,
-        # so no second edge lands in this window.
-        poller.stop()
+        _drive_ticks(poller, 1, pause, resume, skip=skip, state=state)
+        self.assertFalse(skip.is_set(), "a CTRL still held skipped a second time")
+        _drive_ticks(poller, 3, pause, resume, skip=skip, state=state)
+        self.assertTrue(skip.is_set(), "a second CTRL press was ignored")
 
 
 class ShiftCycleTest(unittest.TestCase):
@@ -311,10 +318,9 @@ class ShiftCycleTest(unittest.TestCase):
         resume = threading.Event()
         cycle = threading.Event()
         poller = CommodoreKeyPoller(cast(Ultimate64API, api), poll_interval_s=0.01)
-        poller.start(pause, resume, cycle_event=cycle)
-        self.assertTrue(cycle.wait(timeout=0.5), "SHIFT edge should set cycle_event")
+        _drive_ticks(poller, 3, pause, resume, cycle=cycle)
+        self.assertTrue(cycle.is_set(), "SHIFT edge should set cycle_event")
         self.assertFalse(pause.is_set(), "SHIFT alone must not trigger pause")
-        poller.stop()
 
     def test_shift_press_while_paused_is_no_op(self):
         api = FakeApi()
@@ -346,10 +352,9 @@ class ShiftCycleTest(unittest.TestCase):
         resume = threading.Event()
         cycle = threading.Event()
         poller = CommodoreKeyPoller(cast(Ultimate64API, api), poll_interval_s=0.01)
-        poller.start(pause, resume, cycle_event=cycle)
-        self.assertTrue(pause.wait(timeout=0.3), "C= in the chord should still trigger pause")
+        _drive_ticks(poller, 3, pause, resume, cycle=cycle)
+        self.assertTrue(pause.is_set(), "C= in the chord should still trigger pause")
         self.assertFalse(cycle.is_set(), "SHIFT must NOT cycle when chorded with C=")
-        poller.stop()
 
 
 class MenuKeyApi:
@@ -412,16 +417,17 @@ class MenuInputTest(unittest.TestCase):
         pause, resume = threading.Event(), threading.Event()
         menu_event, menu_active, menu_eligible = (threading.Event() for _ in range(3))
         menu_eligible.set()
-        poller.start(
+        _drive_ticks(
+            poller,
+            2,
             pause,
             resume,
             menu_event=menu_event,
             menu_active=menu_active,
             menu_eligible=menu_eligible,
         )
-        self.assertTrue(menu_event.wait(timeout=0.5), "buffered SPACE should set menu_event")
+        self.assertTrue(menu_event.is_set(), "buffered SPACE should set menu_event")
         self.assertFalse(pause.is_set())
-        poller.stop()
 
     def test_no_buffer_read_when_menu_not_wired(self):
         # menu_event None means the poller must never touch the keyboard
@@ -489,9 +495,8 @@ class MenuInputTest(unittest.TestCase):
         pause, resume = threading.Event(), threading.Event()
         menu_event, menu_active = threading.Event(), threading.Event()
         menu_active.set()  # menu already open
-        poller.start(pause, resume, menu_event=menu_event, menu_active=menu_active)
-        self.assertTrue(menu_event.wait(timeout=0.5), "buffered SPACE while open toggles (close)")
-        poller.stop()
+        _drive_ticks(poller, 2, pause, resume, menu_event=menu_event, menu_active=menu_active)
+        self.assertTrue(menu_event.is_set(), "buffered SPACE while open toggles (close)")
 
     def test_nav_keys_enqueued(self):
         # CRSR-up is the kernal's SHIFT+CRSR-down decode, carried in the code
@@ -503,11 +508,9 @@ class MenuInputTest(unittest.TestCase):
         pause, resume = threading.Event(), threading.Event()
         menu_event, menu_active = threading.Event(), threading.Event()
         menu_active.set()
-        poller.start(pause, resume, menu_event=menu_event, menu_active=menu_active, nav_queue=nav)
-        deadline = time.time() + 0.6
-        while time.time() < deadline and len(nav) < 3:
-            time.sleep(0.01)
-        poller.stop()
+        _drive_ticks(
+            poller, 4, pause, resume, menu_event=menu_event, menu_active=menu_active, nav_queue=nav
+        )
         self.assertEqual(list(nav), [KEYBUF.CRSR_DOWN, KEYBUF.CRSR_UP, KEYBUF.CRSR_RIGHT])
 
     def test_space_excluded_from_nav_queue(self):
@@ -533,11 +536,9 @@ class MenuInputTest(unittest.TestCase):
         pause, resume = threading.Event(), threading.Event()
         menu_event, menu_active = threading.Event(), threading.Event()
         menu_active.set()
-        poller.start(pause, resume, menu_event=menu_event, menu_active=menu_active, nav_queue=nav)
-        deadline = time.time() + 0.5
-        while time.time() < deadline and api.cleared < 1:
-            time.sleep(0.01)
-        poller.stop()
+        _drive_ticks(
+            poller, 4, pause, resume, menu_event=menu_event, menu_active=menu_active, nav_queue=nav
+        )
         self.assertGreaterEqual(api.cleared, 1, "buffer must be consumed via a $00C6=0 write")
         self.assertEqual(list(nav), [KEYBUF.CRSR_DOWN], "exactly one nav event, not repeated")
 

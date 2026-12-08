@@ -185,10 +185,8 @@ def _drive_ticks(ctl, ticks, pause, resume, *, skip=None, cycle=None):
     swipe math depends on real inter-tick dt, so wall time also made the
     POSITIVE preconditions approximate. Mirrors test_keyboard.py's
     _drive_ticks harness."""
-    ctl._pause_event = pause
-    ctl._resume_event = resume
-    ctl._skip_event = skip
-    ctl._cycle_event = cycle
+    with mock.patch.object(ctl._poll, "start"):
+        ctl.start(pause, resume, skip_event=skip, cycle_event=cycle)
     clock = FrozenClock(0.0, "monotonic")
     with mock.patch.object(vision_mod, "time", clock):
         state = vision_mod._GestureState(last_tick=0.0, t0=0.0)
@@ -198,25 +196,34 @@ def _drive_ticks(ctl, ticks, pause, resume, *, skip=None, cycle=None):
     return state
 
 
+# Only a poll thread that never runs takes this long.
+_THREAD_WAIT_S = 10.0
+
+
 class VisionControllerTest(unittest.TestCase):
+    def test_start_polls_on_a_thread_of_its_own(self):
+        ctl = _controller([pinch()])
+        self.addCleanup(ctl.stop)
+        pause = threading.Event()
+        ctl.start(pause, threading.Event())
+        self.assertTrue(pause.wait(_THREAD_WAIT_S))
+
     def test_pinch_sets_pause(self):
         # Start neutral, then a sustained pinch (script's last entry repeats).
         ctl = _controller([fist(), open_hand(), pinch()])
         pause, resume = threading.Event(), threading.Event()
-        ctl.start(pause, resume)
-        self.assertTrue(pause.wait(0.5), "pinch should set pause_event")
+        _drive_ticks(ctl, 4, pause, resume)
+        self.assertTrue(pause.is_set(), "pinch should set pause_event")
         self.assertFalse(resume.is_set())
-        ctl.stop()
 
     def test_open_hand_cycles(self):
         ctl = _controller([fist(), open_hand()])
         pause, resume = threading.Event(), threading.Event()
         skip, cycle = threading.Event(), threading.Event()
-        ctl.start(pause, resume, skip_event=skip, cycle_event=cycle)
-        self.assertTrue(cycle.wait(0.5), "open hand should set cycle_event")
+        _drive_ticks(ctl, 3, pause, resume, skip=skip, cycle=cycle)
+        self.assertTrue(cycle.is_set(), "open hand should set cycle_event")
         self.assertFalse(pause.is_set())
         self.assertFalse(skip.is_set())
-        ctl.stop()
 
     def test_dwell_gate_rejects_transient_pose(self):
         # An open hand for a single frame, then gone: with a multi-frame dwell
@@ -234,9 +241,8 @@ class VisionControllerTest(unittest.TestCase):
         ctl = _controller([open_hand()], gesture_dwell_s=0.03)  # 6 frames
         pause, resume = threading.Event(), threading.Event()
         skip, cycle = threading.Event(), threading.Event()
-        ctl.start(pause, resume, skip_event=skip, cycle_event=cycle)
-        self.assertTrue(cycle.wait(0.5), "a held open hand must cycle after dwell")
-        ctl.stop()
+        _drive_ticks(ctl, 8, pause, resume, skip=skip, cycle=cycle)
+        self.assertTrue(cycle.is_set(), "a held open hand must cycle after dwell")
 
     def test_moving_open_hand_does_not_cycle(self):
         # An open hand that keeps moving must not cycle: the stillness gate is
@@ -284,9 +290,8 @@ class VisionControllerTest(unittest.TestCase):
         ctl = _controller([pinch()], hold_threshold_s=0.05)
         pause, resume = threading.Event(), threading.Event()
         pause.set()  # simulate already paused
-        ctl.start(pause, resume)
-        self.assertTrue(resume.wait(0.5), "sustained pinch while paused should resume")
-        ctl.stop()
+        _drive_ticks(ctl, 15, pause, resume)
+        self.assertTrue(resume.is_set(), "sustained pinch while paused should resume")
 
     def test_a_pinch_held_through_its_resume_does_not_pause_again(self):
         # Paused from another surface, so the controller has no pose of its own
