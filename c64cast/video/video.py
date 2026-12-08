@@ -2199,6 +2199,8 @@ class AVFileSource:
                 log.debug("demux %s: read after close ended (%s)", self.path, type(e).__name__)
                 return
             log.exception("demux %s crashed", self.path)
+            if isinstance(self.shot_tracker, PaletteShotTracker):
+                self.shot_tracker.input_ended()
             # The crash is this input's end too: a clip that pushed less than
             # the sink's prebuffer before it would otherwise never be played.
             self._end_audio_input()

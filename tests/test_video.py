@@ -3334,6 +3334,16 @@ class DemuxDecodeDownscaleTest(unittest.TestCase):
             _demux_until_parked(src)
         self.assertEqual(at_flush, [1])
 
+    def test_a_demux_crash_hands_over_the_last_stretch(self):
+        class _CorruptPacket(_FakePacket):
+            def decode(self) -> Any:
+                raise ValueError("corrupt")
+
+        handed_over, src = self._run_with_a_palette_tracker([_CorruptPacket([])], shown_pts=4.0)
+        with self.assertLogs("c64cast.video", level="ERROR"):
+            _demux_until_parked(src)
+        self.assertEqual([s.pts for s in handed_over], [10.0])
+
     def test_a_stretch_comes_due_while_only_sound_is_left_to_read(self):
         handed_over_at: list[tuple[float | None, int]] = []
 
