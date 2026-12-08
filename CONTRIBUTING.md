@@ -131,8 +131,9 @@ whether or not the current shell has `.venv` activated:
 | `make mutation-check` | verify it is still armed — a clean, a new worktree or a `uv sync` un-arms it silently |
 
 CI runs on every pull request and on pushes to `main`
-([`.github/workflows/ci.yml`](.github/workflows/ci.yml)): the same tests across
-Python 3.12–3.15 and three operating systems, the same type checks once per
+([`.github/workflows/ci.yml`](.github/workflows/ci.yml)): the same tests on
+Linux under Python 3.12–3.15, on Windows under 3.12 and 3.15 and on macOS under
+3.14, the same type checks once per
 target platform on Python 3.14 in the `types` job, the same book and site
 renders and search test in `docs`, the same bundle rebuild in `web`, and the
 whole of [`.pre-commit-config.yaml`](.pre-commit-config.yaml) in the
@@ -141,7 +142,7 @@ TOML schema checks, the whitespace and line-ending hooks and the comment lint.
 What that job leaves out is `pyright` and `unittest`, which other jobs own, and
 `commit-message-shape`, a `commit-msg` hook that runs only where the message is
 written. `make preflight` is that set run once on one platform; what it leaves
-to CI is the coverage job and the twelve `os` x `python-version` legs.
+to CI is the coverage job and the other `os` and `python-version` legs.
 Type-checking is deliberately two-tiered: `pyright` in basic mode across the
 whole tree (including tests), matching Pylance's VS Code defaults so editor
 diagnostics align with CI, plus `mypy --strict` on the state-bearing modules

@@ -239,7 +239,8 @@ Watch the checks and fix what breaks:
 gh pr checks --watch
 ```
 
-CI runs the tests across Python 3.12–3.15 and three operating systems,
+CI runs the tests on Linux under Python 3.12–3.15, on Windows under 3.12 and
+3.15 and on macOS under 3.14,
 `.pre-commit-config.yaml`'s hooks in the `pre-commit` job — bar `pyright`,
 `unittest` and `commit-message-shape`, which other gates own — the type checks
 once per target platform in the `types` job, the book and site renders and the
