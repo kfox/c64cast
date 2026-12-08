@@ -3305,6 +3305,61 @@ class DemuxDecodeDownscaleTest(unittest.TestCase):
         _demux_until_parked(src)
         self.assertEqual(src.shot_tracker.observe.call_args.args[2], 1.25)
 
+    def _run_with_a_palette_tracker(
+        self, extra_packets: list[Any], *, shown_pts: float
+    ) -> tuple[list[Any], AVFileSource]:
+        """A one-frame file, whose stretch is still collecting when the last
+        of its pictures has been decoded."""
+        src = _make_demux_source_stub(
+            [_FakePacket([_FakeFrame(10, width=320, height=200)]), *extra_packets], anchor=10.0
+        )
+        src._shown_pts = shown_pts
+        handed_over: list[Any] = []
+        src.shot_tracker = PaletteShotTracker(
+            lambda f: f, handed_over.append, min_stretch_s=0.5, ready_ahead_s=1.5
+        )
+        return handed_over, src
+
+    def test_the_end_of_the_file_hands_over_its_last_stretch(self):
+        handed_over, src = self._run_with_a_palette_tracker([], shown_pts=4.0)
+        _demux_until_parked(src)
+        self.assertEqual([s.pts for s in handed_over], [10.0])
+
+    def test_the_last_stretch_does_not_wait_for_the_sound_still_to_be_pushed(self):
+        handed_over, src = self._run_with_a_palette_tracker([], shown_pts=4.0)
+        at_flush: list[int] = []
+        with mock.patch.object(
+            src, "_flush_resampler", side_effect=lambda: at_flush.append(len(handed_over))
+        ):
+            _demux_until_parked(src)
+        self.assertEqual(at_flush, [1])
+
+    def test_a_stretch_comes_due_while_only_sound_is_left_to_read(self):
+        handed_over_at: list[tuple[float | None, int]] = []
+
+        class _SoundPacket(_FakePacket):
+            def __init__(self, picture_at: float) -> None:
+                super().__init__([])
+                self.stream = SimpleNamespace(type="audio")
+                self._picture_at = picture_at
+
+            def play(self, _packet: Any) -> None:
+                handed_over_at.append((src._shown_pts, len(handed_over)))
+                src._shown_pts = self._picture_at
+
+        sound = [_SoundPacket(8.0), _SoundPacket(8.5), _SoundPacket(9.0)]
+        handed_over, src = self._run_with_a_palette_tracker(sound, shown_pts=4.0)
+        src._resampler = object()
+        src._audio_push = mock.Mock()
+        with (
+            mock.patch.object(src, "_decode_audio_packet", side_effect=lambda p: p.play(p)),
+            mock.patch.object(src, "_flush_resampler"),
+            mock.patch.object(src, "_fill_to_last_picture"),
+        ):
+            _demux_until_parked(src)
+        self.assertEqual(handed_over_at, [(4.0, 0), (8.0, 0), (8.5, 1)])
+        self.assertEqual(len(handed_over), 1)
+
     def test_choosing_a_frame_records_where_the_picture_is(self):
         img = np.zeros((4, 4, 3), dtype=np.uint8)
         src = _make_av_source_stub([(0.0, img), (1.0, img)], eof=False)

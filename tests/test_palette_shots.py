@@ -291,6 +291,22 @@ class PaletteShotTrackerTest(unittest.TestCase):
         starts, _, _ = _track(_frames((RED, 8)))
         self.assertEqual(starts, [0.0])
 
+    def test_a_last_shot_shorter_than_the_fit_is_handed_over_when_the_input_ends(self):
+        _, rec, tracker = _track(_frames((RED, 3), (BLUE, 1.8)), lead_s=6.0)
+        tracker.input_ended()
+        self.assertEqual([s.pts for s in rec.ready], [0.0, 3.0])
+        self.assertEqual(len(rec.ready[1].frames), int(1.8 * FPS))
+
+    def test_a_seek_after_the_input_ended_hands_over_only_its_own_stretch(self):
+        _, rec, tracker = _track(_frames((RED, 3), (BLUE, 1)), lead_s=6.0)
+        tracker.input_ended()
+        tracker.restart(None)
+        tracker.observe(1.0, _solid(RED))
+        tracker.input_ended()
+        self.assertEqual(
+            [(s.pts, s.starts_over) for s in rec.ready], [(0.0, True), (3.0, False), (1.0, True)]
+        )
+
     def test_a_restart_starts_over_on_the_next_frame(self):
         _, rec, tracker = _track(_frames((RED, 3)))
         tracker.restart(None)
