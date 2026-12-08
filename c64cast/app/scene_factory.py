@@ -89,6 +89,7 @@ from c64cast.video.modes import (
 )
 from c64cast.video.modes.base import (
     DEFAULT_MOTION_SMOOTHING,
+    DMCM_VIDEO_SHARPEN,
     VIDEO_INPUT_SMOOTHING,
     VIDEO_MOTION_SMOOTHING,
     VIDEO_SHARPEN,
@@ -448,6 +449,7 @@ def _build_display_mode(
             double_buffer=double_buffer,
             audio_reu_pump_active=audio_reu_pump_active,
             input_smoothing=input_smoothing,
+            sharpen=sharpen,
             channel_boost=channel_boost,
             dark_tone_taper=color.dark_tone_taper,
             gray_penalty=color.gray_penalty,
@@ -829,7 +831,7 @@ def build_wired_display_mode(display: str, wiring: DisplayWiring) -> DisplayMode
     if flicker_tolerance != "off":
         use_reu_staged = False
         double_buffer = False
-    sharpen, sharpen_fitted = resolve_sharpen(color.sharpen, wiring.scene_type)
+    sharpen, sharpen_fitted = resolve_sharpen(color.sharpen, wiring.scene_type, display)
     return _build_display_mode(
         display,
         palette_mode=wiring.palette_mode,
@@ -1604,12 +1606,17 @@ def resolve_input_smoothing(setting: str | float, scene_type: str) -> float:
     return VIDEO_INPUT_SMOOTHING if scene_type == "video" else 0.0
 
 
-def resolve_sharpen(setting: str | float, scene_type: str) -> tuple[float, float]:
-    """Resolve [color].sharpen for a scene type into its strength on the stock
-    palette and on a palette fitted to the source; an explicit number is both."""
+def resolve_sharpen(setting: str | float, scene_type: str, display: str) -> tuple[float, float]:
+    """Resolve [color].sharpen for a scene type and display into its strength
+    on the stock palette and on a palette fitted to the source; an explicit
+    number is both."""
     if setting != "auto":
         return float(setting), float(setting)
-    return (VIDEO_SHARPEN if scene_type == "video" else 0.0), 0.0
+    if scene_type != "video":
+        return 0.0, 0.0
+    if display == "dmcm":
+        return DMCM_VIDEO_SHARPEN, DMCM_VIDEO_SHARPEN
+    return VIDEO_SHARPEN, 0.0
 
 
 def _auto_or_unit_error(label: str, name: str, value: str | float) -> str | None:

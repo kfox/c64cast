@@ -50,6 +50,7 @@ from . import base
 from .base import (
     BG0_HYSTERESIS_MARGIN,
     GRAYSCALE_MHIRES_SLOTS,
+    LUMA_BGR,
     ORDERED_DITHER_OFFSET_FNS,
     PALETTE_MODES,
     MHiresComposeBuffers,
@@ -70,13 +71,6 @@ from .bitmap import BitmapDisplayMode, engage_bitmap_mode
 
 log = logging.getLogger(__name__)
 
-# sharpen's edge gate, in Sobel magnitude of the blurred luma: no sharpening
-# below the first, full above the second. Ungated, the unsharp mask amplified
-# grain on flat walls into more shimmer.
-_SHARPEN_EDGE_LEVELS = (30.0, 90.0)
-_SHARPEN_SIGMA = 1.0
-_LUMA_BGR = np.array([0.114, 0.587, 0.299], dtype=np.float32)
-
 # flat_stickiness's edge gate, in Sobel magnitude of the blurred luma: full
 # stickiness below the first, none above the second. Ungated, a stickier
 # hysteresis (a higher motion_smoothing) turned grain into slow, blotchy blobs.
@@ -88,7 +82,7 @@ _FLAT_STICKINESS_GAIN = 3.0
 def _flatness(img: np.ndarray) -> np.ndarray:
     """(h, w) weight of how flat the shaped frame is around each pixel: 1 on a
     flat area, 0 on an edge."""
-    luma = cv2.GaussianBlur(img @ _LUMA_BGR, (0, 0), _FLAT_SIGMA)
+    luma = cv2.GaussianBlur(img @ LUMA_BGR, (0, 0), _FLAT_SIGMA)
     edge = np.hypot(
         cv2.Sobel(luma, cv2.CV_32F, 1, 0, ksize=3),
         cv2.Sobel(luma, cv2.CV_32F, 0, 1, ksize=3),
@@ -541,18 +535,7 @@ class MultiHiresDisplayMode(BitmapDisplayMode):
         """Unsharp-mask the shaped frame by `strength`, only where the luma has
         an edge."""
         assert self.frame_target_size is not None
-        w, h = self.frame_target_size
-        img = flat.reshape(h, w, 3)
-        blur = cv2.GaussianBlur(img, (0, 0), _SHARPEN_SIGMA)
-        luma = blur @ _LUMA_BGR
-        edge = np.hypot(
-            cv2.Sobel(luma, cv2.CV_32F, 1, 0, ksize=3),
-            cv2.Sobel(luma, cv2.CV_32F, 0, 1, ksize=3),
-        )
-        lo, hi = _SHARPEN_EDGE_LEVELS
-        gate = np.clip((edge - lo) / (hi - lo), 0.0, 1.0)
-        out = img + (strength * gate)[..., None] * (img - blur)
-        return np.clip(out, 0.0, 255.0).reshape(-1, 3)
+        return base.sharpen_edges(flat, strength, self.frame_target_size)
 
     def quantizer_input(self, img: np.ndarray, *, fitted: bool | None = None) -> np.ndarray:
         fitted = palette_is_fitted(fitted)

@@ -194,6 +194,33 @@ def smooth_still_pixels(
 # overshoot's dark fringe needs a fitted shade of its own, a cell runs out of
 # colors, and one-pixel lines such as Tron's grid break into dashes.
 VIDEO_SHARPEN = 0.3
+# The same for dmcm, on both palettes: judged on a VIC-II Kawari with a palette
+# fitted to each shot.
+DMCM_VIDEO_SHARPEN = 0.6
+# sharpen's edge gate, in Sobel magnitude of the blurred luma: no sharpening
+# below the first, full above the second. Ungated, the unsharp mask amplified
+# grain on flat walls into more shimmer.
+_SHARPEN_EDGE_LEVELS = (30.0, 90.0)
+_SHARPEN_SIGMA = 1.0
+LUMA_BGR = np.array([0.114, 0.587, 0.299], dtype=np.float32)
+
+
+def sharpen_edges(flat: np.ndarray, strength: float, size: tuple[int, int]) -> np.ndarray:
+    """Unsharp-mask `flat`, a (width, height) `size` picture, by `strength`,
+    only where the luma has an edge."""
+    w, h = size
+    img = flat.reshape(h, w, 3)
+    blur = cv2.GaussianBlur(img, (0, 0), _SHARPEN_SIGMA)
+    luma = blur @ LUMA_BGR
+    edge = np.hypot(
+        cv2.Sobel(luma, cv2.CV_32F, 1, 0, ksize=3),
+        cv2.Sobel(luma, cv2.CV_32F, 0, 1, ksize=3),
+    )
+    lo, hi = _SHARPEN_EDGE_LEVELS
+    gate = np.clip((edge - lo) / (hi - lo), 0.0, 1.0)
+    out = img + (strength * gate)[..., None] * (img - blur)
+    return np.clip(out, 0.0, 255.0).reshape(-1, 3)
+
 
 # Bitmap-code hysteresis for the percell path, in d² space (the units
 # quantize_distances returns). A pixel keeps its previous code while it stays

@@ -38,6 +38,7 @@ from c64cast.video.dither import DITHER_METHODS
 from c64cast.video.flicker import DEFAULT_TOLERANCE, FLICKER_TOLERANCES
 from c64cast.video.modes.base import (
     DEFAULT_MOTION_SMOOTHING,
+    DMCM_VIDEO_SHARPEN,
     VIDEO_INPUT_SMOOTHING,
     VIDEO_MOTION_SMOOTHING,
     VIDEO_SHARPEN,
@@ -2294,13 +2295,14 @@ class ColorCfg:
     sharpen: str | float = field(
         default="auto",
         metadata={
-            "help": "How strongly mhires sharpens edges before quantizing, "
+            "help": "How strongly mhires and dmcm sharpen edges before quantizing, "
             "'auto' or 0..1. Only pixels on an edge are sharpened, so flat areas "
             "keep their grain steady; it crisps soft footage, lines and grids, at the "
             "cost of some extra shimmer along those edges. 0 turns it off. 'auto' "
-            f"(default) is {VIDEO_SHARPEN} for video scenes, 0 while a palette fitted to "
-            "the source is showing (hardware_palette), and 0 for webcam, generative "
-            "and slideshow scenes. mhires only.",
+            f"(default), for video scenes, is {DMCM_VIDEO_SHARPEN} on dmcm and {VIDEO_SHARPEN} on "
+            "mhires, or 0 on mhires while a palette fitted to the source is showing "
+            "(hardware_palette). It is 0 for webcam, generative and slideshow scenes. "
+            "mhires and dmcm only.",
             "choices": ("auto",),
         },
     )

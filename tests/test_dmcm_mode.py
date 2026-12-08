@@ -9,11 +9,12 @@ import numpy as np
 from _fakes import FakeAPI
 
 from c64cast.app import scene_factory
-from c64cast.app.config import Config
+from c64cast.app.config import ColorCfg, Config
 from c64cast.hw.c64 import SCREEN, VIC, VIC_BANK_0, VIC_BANK_2
 from c64cast.scenes.setup_progress import bar_style_for
 from c64cast.video.framebuffer import Framebuffer
 from c64cast.video.modes import DMCMDisplayMode
+from c64cast.video.modes.base import DMCM_VIDEO_SHARPEN
 from c64cast.video.modes.dmcm import BAR_CHAR, CharsetFitter
 from c64cast.video.modes_irq import (
     BANK_SWAP_IRQ_HANDLER_ADDR,
@@ -121,6 +122,14 @@ class ComposeTest(unittest.TestCase):
                 mode.compose(_noise(7))
             margins[perceptual] = fit.call_args.kwargs["margin"]
         self.assertAlmostEqual(margins[True], margins[False] * PERCEPTUAL_DIST_SCALE)
+
+    def test_sharpening_is_drawn_but_not_carried_into_the_next_frame(self):
+        frame = np.full((200, 320, 3), 50, dtype=np.uint8)
+        frame[:, 162:] = 200
+        plain, sharp = _exact_mode(), _exact_mode(sharpen=1.0)
+        self.assertFalse(np.array_equal(_shown(plain.compose(frame)), _shown(sharp.compose(frame))))
+        assert plain._last_input is not None and sharp._last_input is not None
+        np.testing.assert_array_equal(plain._last_input, sharp._last_input)
 
     def test_a_full_fade_is_black_and_still_multicolor(self):
         mode = _exact_mode()
@@ -270,6 +279,21 @@ class WiringTest(unittest.TestCase):
         cfg.audio.dac_bitmap_tempo_hires = 0.8
         cfg.audio.dac_bitmap_tempo_mhires = 0.9
         self.assertIsNone(scene_factory._video_tempo_scale(cfg, DMCMDisplayMode(), dac_audio=True))
+
+    def test_auto_sharpens_video_and_a_number_sharpens_any_scene(self):
+        for setting, scene_type, strength in (
+            ("auto", "video", DMCM_VIDEO_SHARPEN),
+            ("auto", "webcam", 0.0),
+            (0.2, "video", 0.2),
+            (0.2, "webcam", 0.2),
+        ):
+            with self.subTest(setting=setting, scene_type=scene_type):
+                wiring = scene_factory.DisplayWiring(
+                    color=ColorCfg(sharpen=setting), scene_type=scene_type
+                )
+                mode = scene_factory.build_wired_display_mode("dmcm", wiring)
+                assert isinstance(mode, DMCMDisplayMode)
+                self.assertEqual(mode._sharpen, strength)
 
     def test_dither_resolves_to_ordered_unless_off(self):
         resolve = scene_factory.resolve_dither_method

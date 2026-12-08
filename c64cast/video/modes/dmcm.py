@@ -30,7 +30,7 @@ from c64cast.video.modes_irq import (
 )
 from c64cast.video.palette import PERCEPTUAL_DIST_SCALE, build_fade_lut
 
-from .base import DMCMComposeBuffers, smooth_still_pixels
+from .base import DMCMComposeBuffers, sharpen_edges, smooth_still_pixels
 from .bitmap import BitmapDisplayMode, engage_bitmap_mode
 from .shaped import ShapedPixelDisplayMode
 
@@ -207,6 +207,7 @@ class DMCMDisplayMode(ShapedPixelDisplayMode, BitmapDisplayMode):
         double_buffer: bool = False,
         audio_reu_pump_active: bool = False,
         input_smoothing: float = 0.0,
+        sharpen: float = 0.0,
         **shaping,
     ):
         super().__init__(**shaping)
@@ -214,6 +215,7 @@ class DMCMDisplayMode(ShapedPixelDisplayMode, BitmapDisplayMode):
         self.double_buffer = double_buffer
         self.audio_reu_pump_active = audio_reu_pump_active
         self._input_smoothing = float(input_smoothing)
+        self._sharpen = float(sharpen)
         self._restart_fit()
 
     def _restart_fit(self) -> None:
@@ -276,6 +278,8 @@ class DMCMDisplayMode(ShapedPixelDisplayMode, BitmapDisplayMode):
         if self._input_smoothing > 0.0:
             flat = smooth_still_pixels(flat, last, self._input_smoothing, self.frame_target_size)
         self._last_input = flat
+        if self._sharpen > 0.0:
+            flat = sharpen_edges(flat, self._sharpen, self.frame_target_size)
         dither = "none" if self._dither_method == "none" else DMCM_DITHER
         cells = split_cells(self._dithered_distances(flat, dither))
         self._shared.update(cells, cut=cut)
