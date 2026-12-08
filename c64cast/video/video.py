@@ -2180,6 +2180,9 @@ class AVFileSource:
         try:
             while (end := self._demux_pass()) != "closed":
                 if end == "eof":
+                    # Ahead of the flushes, which can block on a full audio sink.
+                    if isinstance(self.shot_tracker, PaletteShotTracker):
+                        self.shot_tracker.input_ended()
                     self._flush_resampler()
                     self._fill_to_last_picture()
                     self._flush_atempo()
@@ -2196,6 +2199,8 @@ class AVFileSource:
                 log.debug("demux %s: read after close ended (%s)", self.path, type(e).__name__)
                 return
             log.exception("demux %s crashed", self.path)
+            if isinstance(self.shot_tracker, PaletteShotTracker):
+                self.shot_tracker.input_ended()
             # The crash is this input's end too: a clip that pushed less than
             # the sink's prebuffer before it would otherwise never be played.
             self._end_audio_input()
@@ -2269,6 +2274,8 @@ class AVFileSource:
                     self._apply_pending_tempo()
                 if not self._release_held_picture(packet):
                     return "closed"
+                if isinstance(self.shot_tracker, PaletteShotTracker):
+                    self.shot_tracker.hand_over_if_due(self._shown_pts)
                 if packet.stream.type == "video":
                     for frame in packet.decode():
                         if not self._admit_frame(frame):

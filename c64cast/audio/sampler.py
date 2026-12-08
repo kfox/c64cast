@@ -515,6 +515,7 @@ class UltimateAudioSampler:
 
         self._gate_time = 0.0
         self._held = False
+        self._on_held_full: Callable[[], None] | None = None
         # Absolute byte positions (the read head is (monotonic - gate) * rate).
         # _written is how far the ring holds anything current, real or pad;
         # _content_pos is where the next real sample belongs. Sample k of an
@@ -779,7 +780,13 @@ class UltimateAudioSampler:
             )
         self._writer = None
 
-    def start(self, prebuffer_timeout: float = 2.0, *, hold: bool = False) -> None:
+    def start(
+        self,
+        prebuffer_timeout: float = 2.0,
+        *,
+        hold: bool = False,
+        on_held_full: Callable[[], None] | None = None,
+    ) -> None:
         """Prefill the ring with silence, prebuffer ``_prebuffer_target`` bytes
         of real PCM, then gate the looping channel on.
 
@@ -788,6 +795,8 @@ class UltimateAudioSampler:
         until its first frame is on screen, so the clock starts from the
         picture. Whatever the producer pushes meanwhile queues behind the
         prebuffer, and a stop() while held leaves the channel off.
+        ``on_held_full`` is called on the producer's thread, more than once,
+        while a push waits for room that only the release will make.
 
         Prefilling the whole ring with NEUTRAL guarantees the FPGA never reads
         uninitialized REU even under a startup jitter spike; the prebuffer seeds
@@ -821,6 +830,7 @@ class UltimateAudioSampler:
         if len(prebuf) > head:
             self._carry = (self._flush_epoch, memoryview(prebuf)[head:])
 
+        self._on_held_full = on_held_full
         self._held = True
         if not hold:
             self.release_hold()
@@ -960,7 +970,8 @@ class UltimateAudioSampler:
                 self._q.put((epoch, pack), timeout=0.1)
                 break
             except queue.Full:
-                continue
+                if self._held and self._on_held_full is not None:
+                    self._on_held_full()
         else:
             return 0
         # After a successful put of a still-current chunk only: a dropped chunk

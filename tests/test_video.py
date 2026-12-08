@@ -37,7 +37,7 @@ from c64cast.scenes.scenes import VideoScene
 from c64cast.scenes.video_transport import VideoTransportControls, _Anchor
 from c64cast.video import video as video_mod
 from c64cast.video.palette import ColorFit, ColorFitAccumulator
-from c64cast.video.palette_shots import PaletteShotTracker
+from c64cast.video.palette_shots import PaletteShot, PaletteShotTracker
 from c64cast.video.shots import ShotFit, ShotTracker
 from c64cast.video.video import (
     AUDIO_DISCONTINUITY_S,
@@ -3305,6 +3305,83 @@ class DemuxDecodeDownscaleTest(unittest.TestCase):
         _demux_until_parked(src)
         self.assertEqual(src.shot_tracker.observe.call_args.args[2], 1.25)
 
+    def _run_with_a_palette_tracker(
+        self, extra_packets: list[Any], *, shown_pts: float
+    ) -> tuple[list[Any], AVFileSource]:
+        """A one-frame file, whose stretch is still collecting when the last
+        of its pictures has been decoded."""
+        src = _make_demux_source_stub(
+            [_FakePacket([_FakeFrame(10, width=320, height=200)]), *extra_packets], anchor=10.0
+        )
+        src._shown_pts = shown_pts
+        handed_over: list[Any] = []
+        src.shot_tracker = PaletteShotTracker(
+            lambda f: f, handed_over.append, min_stretch_s=0.5, ready_ahead_s=1.5
+        )
+        return handed_over, src
+
+    def test_the_end_of_the_file_hands_over_its_last_stretch(self):
+        handed_over, src = self._run_with_a_palette_tracker([], shown_pts=4.0)
+        _demux_until_parked(src)
+        self.assertEqual([s.pts for s in handed_over], [10.0])
+
+    def test_the_last_stretch_does_not_wait_for_the_sound_still_to_be_pushed(self):
+        handed_over, src = self._run_with_a_palette_tracker([], shown_pts=4.0)
+        at_flush: list[int] = []
+        with mock.patch.object(
+            src, "_flush_resampler", side_effect=lambda: at_flush.append(len(handed_over))
+        ):
+            _demux_until_parked(src)
+        self.assertEqual(at_flush, [1])
+
+    def test_a_demux_crash_hands_over_the_last_stretch(self):
+        class _CorruptPacket(_FakePacket):
+            def decode(self) -> Any:
+                raise ValueError("corrupt")
+
+        handed_over, src = self._run_with_a_palette_tracker([_CorruptPacket([])], shown_pts=4.0)
+        with self.assertLogs("c64cast.video", level="ERROR"):
+            _demux_until_parked(src)
+        self.assertEqual([s.pts for s in handed_over], [10.0])
+
+    def test_a_stretch_comes_due_while_only_sound_is_left_to_read(self):
+        handed_over_at: list[tuple[float | None, int]] = []
+
+        class _SoundPacket(_FakePacket):
+            def __init__(self, picture_at: float) -> None:
+                super().__init__([])
+                self.stream = SimpleNamespace(type="audio")
+                self._picture_at = picture_at
+
+            def play(self, _packet: Any) -> None:
+                handed_over_at.append((src._shown_pts, len(handed_over)))
+                src._shown_pts = self._picture_at
+
+        sound = [_SoundPacket(8.0), _SoundPacket(8.5), _SoundPacket(9.0)]
+        handed_over, src = self._run_with_a_palette_tracker(sound, shown_pts=4.0)
+        src._resampler = object()
+        src._audio_push = mock.Mock()
+        with (
+            mock.patch.object(src, "_decode_audio_packet", side_effect=lambda p: p.play(p)),
+            mock.patch.object(src, "_flush_resampler"),
+            mock.patch.object(src, "_fill_to_last_picture"),
+        ):
+            _demux_until_parked(src)
+        self.assertEqual(handed_over_at, [(4.0, 0), (8.0, 0), (8.5, 1)])
+        self.assertEqual(len(handed_over), 1)
+
+    def test_a_video_that_ends_inside_its_first_stretch_hands_it_over(self):
+        src = _make_demux_source_stub(
+            [_FakePacket([_FakeFrame(0, width=320, height=200)])],
+            decode_target=DecodeTarget(320, 200, 4 / 3, "fit"),
+        )
+        ready: list[PaletteShot] = []
+        src.shot_tracker = PaletteShotTracker(
+            lambda f: f, ready.append, min_stretch_s=1.5, ready_ahead_s=1.5
+        )
+        _demux_until_parked(src)
+        self.assertEqual([len(shot.frames) for shot in ready], [1])
+
     def test_choosing_a_frame_records_where_the_picture_is(self):
         img = np.zeros((4, 4, 3), dtype=np.uint8)
         src = _make_av_source_stub([(0.0, img), (1.0, img)], eof=False)
@@ -5214,14 +5291,14 @@ class VideoSceneAudioHoldTest(unittest.TestCase):
         audio = mock.create_autospec(AudioStreamer, instance=True)
         audio.use_reu_pump = False
         scene = self._setup(audio)
-        audio.start_for_external_source.assert_called_once_with(hold=True)
+        audio.start_for_external_source.assert_called_once_with(hold=True, on_held_full=None)
         audio.release_hold.assert_not_called()
         self.assertTrue(scene._audio_held)
 
     def test_the_sampler_is_started_held(self):
         audio = mock.create_autospec(UltimateAudioSampler, instance=True)
         scene = self._setup(audio)
-        audio.start.assert_called_once_with(hold=True)
+        audio.start.assert_called_once_with(hold=True, on_held_full=None)
         audio.release_hold.assert_not_called()
         self.assertTrue(scene._audio_held)
 
@@ -5256,7 +5333,7 @@ class VideoSceneAudioHoldTest(unittest.TestCase):
             scene.setup()
         preload.assert_not_called()
         audio.start_for_reu_staged.assert_not_called()
-        audio.start_for_external_source.assert_called_once_with(hold=True)
+        audio.start_for_external_source.assert_called_once_with(hold=True, on_held_full=None)
         # Streamed sound is normalized by the source's own peak scan.
         self.assertIs(source_cls.call_args.kwargs["scan_audio_peak"], True)
         self.assertEqual(

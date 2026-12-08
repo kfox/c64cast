@@ -92,8 +92,8 @@ class PaletteShotTracker:
 
     `shape` turns a decoded picture into what the display mode's quantizer
     sees, which is what the table is fitted to and what drift is measured
-    on. A stretch is handed over once it has `FIT_S` of frames, or once its
-    first frame is due on screen within `ready_ahead_s`."""
+    on. A stretch is handed over once it has `FIT_S` of frames, once its first
+    frame is due on screen within `ready_ahead_s`, or when the input ends."""
 
     def __init__(
         self,
@@ -122,6 +122,13 @@ class PaletteShotTracker:
         self._detector = AdaptiveCutDetector(ratio=SHOT_CUT_RATIO)
         self._recent.clear()
         self._restarted = True
+
+    def decode_stalled(self) -> None:
+        """No frame follows until the picture starts. Hands over the first
+        stretch, which the picture waits for, with the frames it has; a later
+        one goes on collecting once the decode does."""
+        if self._shot is not None and self._shot.starts_over:
+            self._finish()
 
     def observe(
         self, pts: float, frame_bgr: np.ndarray, shown_pts: float | None = None
@@ -187,8 +194,19 @@ class PaletteShotTracker:
             self._finish()
             return
         self._shot.frames.append(shaped)
-        if shown_pts is not None and self._shot.pts - shown_pts <= self._ready_ahead_s:
+        self.hand_over_if_due(shown_pts)
+
+    def hand_over_if_due(self, shown_pts: float | None) -> None:
+        """For the demuxer to call between frames too: sound that outlasts the
+        picture is read with no frame left to `observe`."""
+        if self._shot is None or shown_pts is None:
+            return
+        if self._shot.pts - shown_pts <= self._ready_ahead_s:
             self._finish()
+
+    def input_ended(self) -> None:
+        """No frame follows until a `restart`."""
+        self._finish()
 
     def _finish(self) -> None:
         if self._collecting and self._shot is not None:
