@@ -703,6 +703,56 @@ class ConnectionReapingTest(unittest.TestCase):
         reply.begin()
         self.assertEqual(reply.read(), str(len(first) + 1).encode())
 
+    def test_a_peer_refused_after_a_pause_gets_the_whole_timeout(self):
+        """A media upload whose slow disk write then fails. Closing on a client
+        that is still sending resets it, and it loses the error response."""
+        from uvicorn.protocols.http.flow_control import HIGH_WATER_LIMIT
+
+        refusing = threading.Event()
+
+        async def late_refuser(scope: dict[str, Any], receive: Any, send: Any) -> None:
+            if scope["type"] == "http":
+                # A quarter of the timer's current round is left at the refusal.
+                await asyncio.sleep(3.75 * _TEST_REQUEST_TIMEOUT_S)
+                refusing.set()
+            await _echo_app(scope, receive, send)
+
+        first = b"x" * (HIGH_WATER_LIMIT + 1)
+        s = self._connect(self._serve(late_refuser))
+        s.sendall(
+            b"PUT /early HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n" % (len(first) + 100)
+        )
+        s.sendall(first)
+        self.assertTrue(refusing.wait(_CLOSE_WAIT_S))
+        time.sleep(0.4 * _TEST_REQUEST_TIMEOUT_S)
+        s.sendall(b"x")
+        # A closed peer answers the first byte with a reset, which the second
+        # send then reports.
+        time.sleep(0.1 * _TEST_REQUEST_TIMEOUT_S)
+        s.sendall(b"x")
+        reply = http.client.HTTPResponse(s)
+        reply.begin()
+        self.assertEqual(reply.status, 413)
+
+    def test_a_whole_body_read_after_a_pause_leaves_the_app_untimed(self):
+        """A media upload's final fsync can outlast the timeout, and by then
+        there is nothing left to wait for from the peer."""
+        from uvicorn.protocols.http.flow_control import HIGH_WATER_LIMIT
+
+        async def slow_committer(scope: dict[str, Any], receive: Any, send: Any) -> None:
+            async def send_late(message: dict[str, Any]) -> None:
+                if message["type"] == "http.response.start":
+                    await asyncio.sleep(2 * _TEST_REQUEST_TIMEOUT_S)
+                await send(message)
+
+            if scope["type"] == "http":
+                # Long enough for the whole body to arrive before any is read.
+                await asyncio.sleep(_TEST_REQUEST_TIMEOUT_S / 2)
+            await _echo_app(scope, receive, send_late)
+
+        body = b"x" * (HIGH_WATER_LIMIT + 1)
+        self.assertEqual(self._request(self._serve(slow_committer), body), str(len(body)).encode())
+
     def test_connections_past_the_cap_are_refused_and_the_slot_comes_back(self):
         from c64cast.control import control_plane
 

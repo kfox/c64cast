@@ -181,7 +181,7 @@ def _reaping_protocol() -> type[asyncio.Protocol]:
         def _reading_resumed(self) -> None:
             # The timer ran through the pause, and what was left of it could
             # run out before the peer's next bytes were read.
-            if self._request_timer is not None and self.conn.our_state is not h11.DONE:
+            if self._request_timer is not None:
                 self._restart_request_timer()
 
         def _request_timed_out(self) -> None:
