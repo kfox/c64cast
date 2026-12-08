@@ -37,7 +37,7 @@ from c64cast.scenes.scenes import VideoScene
 from c64cast.scenes.video_transport import VideoTransportControls, _Anchor
 from c64cast.video import video as video_mod
 from c64cast.video.palette import ColorFit, ColorFitAccumulator
-from c64cast.video.palette_shots import PaletteShotTracker
+from c64cast.video.palette_shots import PaletteShot, PaletteShotTracker
 from c64cast.video.shots import ShotFit, ShotTracker
 from c64cast.video.video import (
     AUDIO_DISCONTINUITY_S,
@@ -3370,6 +3370,18 @@ class DemuxDecodeDownscaleTest(unittest.TestCase):
         self.assertEqual(handed_over_at, [(4.0, 0), (8.0, 0), (8.5, 1)])
         self.assertEqual(len(handed_over), 1)
 
+    def test_a_video_that_ends_inside_its_first_stretch_hands_it_over(self):
+        src = _make_demux_source_stub(
+            [_FakePacket([_FakeFrame(0, width=320, height=200)])],
+            decode_target=DecodeTarget(320, 200, 4 / 3, "fit"),
+        )
+        ready: list[PaletteShot] = []
+        src.shot_tracker = PaletteShotTracker(
+            lambda f: f, ready.append, min_stretch_s=1.5, ready_ahead_s=1.5
+        )
+        _demux_until_parked(src)
+        self.assertEqual([len(shot.frames) for shot in ready], [1])
+
     def test_choosing_a_frame_records_where_the_picture_is(self):
         img = np.zeros((4, 4, 3), dtype=np.uint8)
         src = _make_av_source_stub([(0.0, img), (1.0, img)], eof=False)
@@ -5286,7 +5298,7 @@ class VideoSceneAudioHoldTest(unittest.TestCase):
     def test_the_sampler_is_started_held(self):
         audio = mock.create_autospec(UltimateAudioSampler, instance=True)
         scene = self._setup(audio)
-        audio.start.assert_called_once_with(hold=True)
+        audio.start.assert_called_once_with(hold=True, on_held_full=None)
         audio.release_hold.assert_not_called()
         self.assertTrue(scene._audio_held)
 

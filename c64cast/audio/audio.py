@@ -1796,6 +1796,7 @@ class AudioStreamer:
                     pass
             if not block_on_full or time.monotonic() >= put_deadline:
                 break
+            self._tell_if_held_full()
             time.sleep(BACKPRESSURE_SPIN_S)
         with self._count_lock:
             self._queued_samples = max(0, self._queued_samples - n)

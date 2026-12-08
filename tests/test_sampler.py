@@ -344,6 +344,24 @@ class StreamerTest(unittest.TestCase):
         time.sleep(0.02)
         self.assertGreater(smp.position_seconds(), 0.0)
 
+    def test_a_push_the_held_start_leaves_no_room_for_says_so(self):
+        smp = _make(
+            _FakeBackend(),
+            sample_rate=44100,
+            bits=16,
+            ring_base=0x200000,
+            ring_size=8192,
+            lead_seconds=0.01,
+            queue_max_chunks=1,
+        )
+        self.addCleanup(smp.stop)
+        told = mock.Mock(side_effect=smp.release_hold)
+        smp.push_samples(np.zeros(2048, dtype=np.int16))
+        smp.start(prebuffer_timeout=0.1, hold=True, on_held_full=told)
+        for _ in range(2):
+            self.assertEqual(smp.push_samples(np.zeros(32, dtype=np.int16)), 32)
+        told.assert_called_once_with()
+
     def test_a_held_sampler_refuses_a_second_start(self):
         _, smp = self._held()
         self.addCleanup(smp.stop)

@@ -4030,6 +4030,18 @@ class LifecycleTest(unittest.TestCase):
         primed = PREBUFFER_CHUNKS * 32
         self.assertEqual(told, [(threading.get_ident(), primed)])
 
+    def test_a_held_start_short_of_blobs_rather_than_samples_says_so(self):
+        # Audio frames of a few milliseconds fill the queue's blob cap first.
+        s = _make_worker_streamer(chunk_size=32)
+        s.host_dma_servo = False
+        s.q = queue.Queue(maxsize=1)
+        told = mock.Mock(side_effect=s.release_hold)
+        s.start_for_external_source(hold=True, on_held_full=told)
+        self.addCleanup(_stop_quietly, s)
+        for _ in range(8):
+            self.assertEqual(s.push_samples(np.zeros(32, dtype=np.int16)), 32)
+        told.assert_called_once_with()
+
     def _push_into_a_full_queue(self, *, parked: bool, released: bool) -> mock.Mock:
         s = _make_worker_streamer(chunk_size=32)
         s._max_queued_samples = 32

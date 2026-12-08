@@ -1794,6 +1794,8 @@ class VideoScene(MediaFileMixin, Scene):
                 self.display_mode.set_color_map(None)
 
         has_audio = (self.source.a_stream is not None) and (self.audio is not None)
+        tracker = self.source.shot_tracker
+        on_held_full = tracker.decode_stalled if isinstance(tracker, PaletteShotTracker) else None
         if has_audio and isinstance(self.audio, UltimateAudioSampler):
             # The demuxer starts FIRST: the sampler's start() blocks collecting
             # a prebuffer, and push_samples accepts data before the ring is
@@ -1816,7 +1818,7 @@ class VideoScene(MediaFileMixin, Scene):
                     audio_end=self.audio.end_input,
                     audio_epoch=self.audio.current_flush_epoch,
                 )
-                self.audio.start(hold=True)
+                self.audio.start(hold=True, on_held_full=on_held_full)
                 self._audio_held = True
             progress.complete("audio-start")
         elif has_audio and self.preloads_to_reu:
@@ -1832,13 +1834,7 @@ class VideoScene(MediaFileMixin, Scene):
             self.source.start(audio_push=None)
         elif has_audio:
             assert isinstance(self.audio, AudioStreamer)
-            tracker = self.source.shot_tracker
-            self.audio.start_for_external_source(
-                hold=True,
-                on_held_full=(
-                    tracker.decode_stalled if isinstance(tracker, PaletteShotTracker) else None
-                ),
-            )
+            self.audio.start_for_external_source(hold=True, on_held_full=on_held_full)
             self._audio_held = True
             self.source.start(
                 audio_push=self.audio.push_samples,

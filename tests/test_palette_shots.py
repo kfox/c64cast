@@ -23,6 +23,7 @@ from test_hardware_palette import (
 from test_uci import PALETTE_BYTES, PALETTE_RGB, _FakeUltimate
 
 from c64cast.audio.audio import AudioStreamer
+from c64cast.audio.sampler import UltimateAudioSampler
 from c64cast.hw import hardware_palette as hp
 from c64cast.hw import uci
 from c64cast.hw.api import Ultimate64API
@@ -907,6 +908,18 @@ class VideoShotWiringTest(unittest.TestCase):
         pusher = self.scene._shot_pusher
         assert pusher is not None
         self.assertTrue(pusher.wait_loaded(0.0))
+
+    def test_a_held_sampler_tells_the_tracker_too(self):
+        audio = mock.create_autospec(UltimateAudioSampler, instance=True)
+        self.scene.audio = audio
+        with self.assertLogs("c64cast.scenes.scenes", level="INFO"):
+            self.scene.setup()
+        self.addCleanup(self.scene.teardown)
+        source = self.scene.source
+        assert source is not None
+        tracker = source.shot_tracker
+        assert isinstance(tracker, ps.PaletteShotTracker)
+        audio.start.assert_called_once_with(hold=True, on_held_full=tracker.decode_stalled)
 
     def test_off_keeps_one_palette_per_video(self):
         self.scene._color.hardware_palette_shots = False
