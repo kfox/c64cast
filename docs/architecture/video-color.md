@@ -100,7 +100,7 @@ The minimum is there for the auto-fit, which a fitted `hardware_palette` keeps f
 
 archive.org opens a new connection for each jump, about a second each, so it stops at the minimum, while a fast CDN finishes all 120 inside the budget.
 
-A stream with no length is held to the same budget in its sequential decode. One that reports a length but cannot seek has no budget, because its opening alone, often a fade from black, would set the fit for the whole video. That shows in one of two ways: the seek or the read after it raises (MP4), or FFmpeg reads straight on to the next keyframe (MKV), which `_seek_sample_frames` sees as a jump back that lands later. `--suggest-palette` calls `scan_video_samples` without a budget.
+A stream with no length is held to the same budget in its sequential decode. One that reports a length but cannot seek has no budget, because its opening alone, often a fade from black, would set the fit for the whole video. That shows in one of two ways: the seek or the read after it raises (MP4), or FFmpeg reads straight on to the next keyframe (MKV), which `_seek_sample_frames` sees as a jump back that lands later. It then takes the rest in timeline order from there: in the budgeted order every further jump back only read on, and up to 105 of 115 samples came from the last tenth of the video. `--suggest-palette` calls `scan_video_samples` without a budget.
 
 Both paths share `_frame_to_scan_bgr`, the decode-time downscale above, and one decode pass serves force_palette and auto_fit alike.
 

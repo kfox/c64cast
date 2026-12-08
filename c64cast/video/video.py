@@ -866,9 +866,10 @@ def _seek_sample_frames(
     scan of a long/4K source is decode-bound and scales with the whole file).
 
     Past ``deadline`` (``time.monotonic``) it stops once it has
-    `_PRESCAN_MIN_SAMPLES`. A jump back that lands later drops the deadline:
-    FFmpeg reads an MKV from a server without Range support straight on
-    through every seek, so stopping early would sample only its opening."""
+    `_PRESCAN_MIN_SAMPLES`. A jump back that lands later drops the deadline
+    and takes the rest in timeline order: FFmpeg reads an MKV from a server
+    without Range support straight on through every seek, so stopping early
+    can sample only its opening, and each further jump back only its end."""
     time_base = v_stream.time_base
     if not time_base:
         return 0
@@ -876,7 +877,8 @@ def _seek_sample_frames(
     plan = _DecodePlan(decode_target)
     taken = 0
     last: tuple[int, int] | None = None
-    for n in range(max_samples) if deadline is None else _budgeted_order(max_samples):
+    order = iter(range(max_samples) if deadline is None else _budgeted_order(max_samples))
+    while (n := next(order, None)) is not None:
         # Interval midpoints, so the last target is not at/after EOF, where it
         # can decode to nothing.
         target_s = (n + 0.5) / max_samples * duration_s
@@ -887,6 +889,7 @@ def _seek_sample_frames(
             continue
         if last is not None and n < last[0] and frame.pts > last[1]:
             deadline = None
+            order = iter(range(last[0] + 1, max_samples))
         last = (n, frame.pts)
         img = _frame_to_picture(frame, plan)
         for acc in accumulators:

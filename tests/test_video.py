@@ -3701,6 +3701,30 @@ class ScanVideoSamplesTest(unittest.TestCase):
             self.assertTrue(scan_video_samples(self._make(), [acc], budget_s=4.0))
         self.assertEqual({self._dominant(m) for m in acc.means}, {"r", "g", "b"})
 
+    def test_a_video_read_straight_on_is_sampled_evenly_to_its_end(self):
+        pos = [0]
+
+        def read_on_to(_container, _path, ts, **_kwargs):
+            pos[0] = max(pos[0] + 1, ts)
+
+        sampled: list[int] = []
+        stream = SimpleNamespace(time_base=Fraction(1, 10), start_time=0)
+        acc = SimpleNamespace(add=sampled.append)
+        with (
+            mock.patch.object(video_mod, "_seek", read_on_to),
+            mock.patch.object(
+                video_mod,
+                "_video_frames",
+                lambda *_: iter([_FakeFrame(pos[0])] if pos[0] < 6000 else []),
+            ),
+            mock.patch.object(video_mod, "_frame_to_picture", lambda frame, _plan: frame.pts),
+        ):
+            video_mod._seek_sample_frames(
+                mock.Mock(), "clip.mkv", stream, [acc], 120, 600.0, None, deadline=0.0
+            )
+        per_fifth = np.histogram(sampled, 5, (0, 6000))[0].tolist()
+        self.assertEqual(per_fifth[1:], [24] * 4)
+
     def test_a_budgeted_scan_jumps_back_before_it_reads_far(self):
         order = video_mod._budgeted_order(120)
         self.assertEqual(order[:2], [16, 8])
