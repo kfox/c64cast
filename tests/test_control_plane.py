@@ -678,6 +678,31 @@ class ConnectionReapingTest(unittest.TestCase):
         conn.request("POST", "/slow", body=body)
         self.assertEqual(conn.getresponse().read(), str(len(body)).encode())
 
+    def test_a_peer_gets_the_whole_timeout_once_the_app_reads_again(self):
+        from uvicorn.protocols.http.flow_control import HIGH_WATER_LIMIT
+
+        reading = threading.Event()
+
+        async def late_reader(scope: dict[str, Any], receive: Any, send: Any) -> None:
+            if scope["type"] == "http":
+                # A quarter of the timer's current round is left at the resume.
+                await asyncio.sleep(3.75 * _TEST_REQUEST_TIMEOUT_S)
+                reading.set()
+            await _echo_app(scope, receive, send)
+
+        # One byte past uvicorn's high-water mark pauses reading with nothing
+        # left in the socket.
+        first = b"x" * (HIGH_WATER_LIMIT + 1)
+        s = self._connect(self._serve(late_reader))
+        s.sendall(b"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n" % (len(first) + 1))
+        s.sendall(first)
+        self.assertTrue(reading.wait(_CLOSE_WAIT_S))
+        time.sleep(0.4 * _TEST_REQUEST_TIMEOUT_S)
+        s.sendall(b"x")
+        reply = http.client.HTTPResponse(s)
+        reply.begin()
+        self.assertEqual(reply.read(), str(len(first) + 1).encode())
+
     def test_connections_past_the_cap_are_refused_and_the_slot_comes_back(self):
         from c64cast.control import control_plane
 

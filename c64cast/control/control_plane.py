@@ -110,7 +110,19 @@ def _reaping_protocol() -> type[asyncio.Protocol]:
     Pinned to h11 rather than uvicorn's `auto`, which prefers httptools when it
     is installed, because the request state this reads is h11's."""
     import h11
+    from uvicorn.protocols.http.flow_control import FlowControl
     from uvicorn.protocols.http.h11_impl import H11Protocol
+
+    class ResumeNotifyingFlowControl(FlowControl):
+        def __init__(self, transport: asyncio.Transport, on_resume: Callable[[], None]) -> None:
+            super().__init__(transport)
+            self._on_resume = on_resume
+
+        def resume_reading(self) -> None:
+            was_paused = self.read_paused
+            super().resume_reading()
+            if was_paused:
+                self._on_resume()
 
     class ReapingH11Protocol(H11Protocol):
         _request_timer: asyncio.TimerHandle | None = None
@@ -118,6 +130,7 @@ def _reaping_protocol() -> type[asyncio.Protocol]:
 
         def connection_made(self, transport: asyncio.Transport) -> None:  # type: ignore[override]
             super().connection_made(transport)
+            self.flow = ResumeNotifyingFlowControl(transport, self._reading_resumed)
             if len(self.connections) > MAX_CONNECTIONS:
                 _warn_connection_refused()
                 transport.close()
@@ -137,8 +150,7 @@ def _reaping_protocol() -> type[asyncio.Protocol]:
                 # Body that arrives after the response is discarded by uvicorn,
                 # so it earns no more time.
                 if self.conn.our_state is not h11.DONE:
-                    self._cancel_request_timer()
-                    self._arm_request_timer()
+                    self._restart_request_timer()
             elif state is h11.IDLE and (
                 # A body finished after the response cancels uvicorn's
                 # keep-alive timer and never re-arms it.
@@ -161,6 +173,16 @@ def _reaping_protocol() -> type[asyncio.Protocol]:
             if self._request_timer is not None:
                 self._request_timer.cancel()
                 self._request_timer = None
+
+        def _restart_request_timer(self) -> None:
+            self._cancel_request_timer()
+            self._arm_request_timer()
+
+        def _reading_resumed(self) -> None:
+            # The timer ran through the pause, and what was left of it could
+            # run out before the peer's next bytes were read.
+            if self._request_timer is not None and self.conn.our_state is not h11.DONE:
+                self._restart_request_timer()
 
         def _request_timed_out(self) -> None:
             self._request_timer = None
