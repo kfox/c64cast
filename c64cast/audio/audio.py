@@ -3146,7 +3146,8 @@ class AudioStreamer:
 
         Returns the samples enqueued: 0 once stopped, or when the queue stayed
         full past ``QUEUE_PUT_TIMEOUT_S`` plus the worker's drain time for the
-        blob, and the blob was dropped."""
+        blob, counted from the release of a held start, and the blob was
+        dropped."""
         # Ahead of the running check, which stop()'s bump precedes: a stop()
         # that lands after the check finds this capture already stale. A
         # producer's own is older still.

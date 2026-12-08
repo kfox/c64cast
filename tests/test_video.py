@@ -5431,6 +5431,17 @@ class VideoSceneAudioHoldTest(unittest.TestCase):
         self.assertEqual(events, ["render", "release"])
         self.assertEqual(src.last_frame_pts, 0.033)
 
+    def test_a_first_frame_decoded_after_the_cap_waits_for_its_stamp(self):
+        scene, audio, events = self._held_scene()
+        img = np.zeros((200, 320, 3), dtype=np.uint8)
+        scene.source = _make_av_source_stub([(4.0, img), (4.033, img)], eof=False)
+        late = scenes.AUDIO_HOLD_MAX_S + 0.1
+        self._process(scene, events, now=late)
+        self.assertEqual(events, ["release"])
+        audio._position = 4.0
+        self._process(scene, events, now=late)
+        self.assertEqual(events, ["release", "render"])
+
     def test_a_source_with_no_first_frame_gets_its_sound_after_the_cap(self):
         scene, _, events = self._held_scene()
         cast(Any, scene.source).current_frame = lambda _clock: None
