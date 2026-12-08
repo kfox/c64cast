@@ -38,6 +38,7 @@ from c64cast.video.dither import DITHER_METHODS
 from c64cast.video.flicker import DEFAULT_TOLERANCE, FLICKER_TOLERANCES
 from c64cast.video.modes.base import (
     DEFAULT_MOTION_SMOOTHING,
+    DMCM_VIDEO_SHARPEN,
     VIDEO_INPUT_SMOOTHING,
     VIDEO_MOTION_SMOOTHING,
     VIDEO_SHARPEN,
@@ -117,6 +118,7 @@ _DISPLAY_CHOICES = (
     "hires",
     "petscii",
     "mcm",
+    "dmcm",
     "mhires",
     "kawari160",
     "kawari320",
@@ -637,7 +639,7 @@ class VideoCfg:
         default="auto",
         metadata={
             "help": 'REU bank-swap double-buffer for video push. "auto" (default) '
-            "stages bitmap modes (hires/mhires) when the startup probe finds "
+            "stages bitmap modes (hires/mhires) and dmcm when the startup probe finds "
             "the U64's REU enabled, leaving char modes on the cheaper "
             "host-DMA path; true forces it on for every mode, false off. "
             "auto silently falls back to host-DMA when REU isn't confirmed. "
@@ -664,7 +666,7 @@ class VideoCfg:
         metadata={
             "help": "Host-DMA double-buffer (page flip) for tear-free bitmap video where "
             'REU staging can\'t help. "auto" (default) enables it for bitmap modes '
-            "(hires/mhires) when REU staging is off and the backend has no "
+            "(hires/mhires) and dmcm when REU staging is off and the backend has no "
             "REU (e.g. TeensyROM). true forces it on for "
             "bitmap modes, false off; gated off when the REU mic pump is active "
             "(shared $0314). Independent of [video].use_reu_staged (the REU path)."
@@ -1221,6 +1223,7 @@ class SceneCfg:
             "live Canny-edge stylization). waveform and midi are bitmap-only "
             "(both ignore this); slideshow also accepts 'random'. generative "
             "renders a frame so any quantizing mode works (not 'blank'/'random'). "
+            "'dmcm' is 'mcm' at 160x200, with the character set redrawn every frame. "
             "'kawari160' is 160x200 with any of the 16 colors at every pixel, and "
             "needs a VIC-II Kawari driven through a TeensyROM+. 'kawari320' is the same "
             "at 320x200, made for stills: video plays at about half the frame rate.",
@@ -1309,7 +1312,7 @@ class SceneCfg:
         default=None,
         metadata={
             "help": "Per-scene frame-rate cap; unset = playlist default (60/50). "
-            "Bitmap (hires/mhires) video/webcam/generative scenes default "
+            "Bitmap (hires/mhires) and dmcm video/webcam/generative scenes default "
             "lower to stay under the DMA bus-halt ceiling: 20 fps while "
             "streaming digitized audio, else half rate (30/25). Generative and "
             "webcam scenes take that 20 fps cap in CHAR modes too whenever "
@@ -1940,7 +1943,7 @@ class ColorCfg:
     dark_tone_taper: bool = field(
         default=True,
         metadata={
-            "help": "mhires and mcm: ease channel_boost's green gain to 1.0 on "
+            "help": "mhires, mcm and dmcm: ease channel_boost's green gain to 1.0 on "
             "dark, colorful warm and navy pixels, so dark amber stays brown "
             "or orange instead of turning green and navy floors stay blue "
             "instead of speckling gray. Bright tones, teal and cyan keep the "
@@ -2023,14 +2026,14 @@ class ColorCfg:
             "brightest highlights at. 255 stretches them to full white; a "
             "lower level leaves headroom, so a pale wall or sky lands on light "
             "gray or a pale color instead of clipping to white or cyan, at the "
-            "cost of a dimmer picture. Unset = 220 on mcm and mhires, and 255 "
+            "cost of a dimmer picture. Unset = 220 on mcm, dmcm and mhires, and 255 "
             "on petscii, whose glyphs thin out under headroom."
         },
     )
     gray_penalty: float = field(
         default=DEFAULT_GRAY_PENALTY,
         metadata={
-            "help": "mhires and mcm: how much closer a chromatic palette entry "
+            "help": "mhires, mcm and dmcm: how much closer a chromatic palette entry "
             "has to be before the five grays win a pixel, in squared color "
             "distance (>= 0). Higher keeps pale and desaturated regions "
             "colorful; lower lets a near-gray wall render gray rather than "
@@ -2120,7 +2123,8 @@ class ColorCfg:
         default="auto",
         metadata={
             "help": "Spatial dither applied before nearest-palette quantization "
-            "on mhires/mcm/hires/kawari160/kawari320. 'auto' picks the best method that's actually "
+            "on mhires/mcm/dmcm/hires/kawari160/kawari320. dmcm draws every method "
+            "but 'none' as 'ordered'. 'auto' picks the best method that's actually "
             "useful for the scene: floyd-steinberg (highest quality) for static "
             "scenes (slideshow), blue_noise (vectorized, temporally stable — no "
             "added shimmer, and no Bayer grid structure) for motion scenes "
@@ -2147,8 +2151,8 @@ class ColorCfg:
         default="auto",
         metadata={
             "help": "Color space for the nearest-palette match on the quantizing "
-            "modes (mcm/mhires/hires/petscii/kawari160/kawari320). 'perceptual' measures nearest-color "
-            "in CIE-Lab (perceptually uniform — picks the color the eye calls "
+            "modes (mcm/dmcm/mhires/hires/petscii/kawari160/kawari320). "
+            "'perceptual' measures nearest-color in CIE-Lab (perceptually uniform — picks the color the eye calls "
             "closest, e.g. a warm gray → orange/brown, not muddy gray). 'rgb' is "
             "the classic brightness-weighted BGR metric. Both keep the "
             "channel_boost + gray-penalty shaping; only the distance space "
@@ -2279,25 +2283,26 @@ class ColorCfg:
         default="auto",
         metadata={
             "help": "How much of the previous frame a still pixel keeps before "
-            "mhires quantizes it, 'auto' or 0..1. Grain on a flat area that sits "
+            "mhires or dmcm quantizes it, 'auto' or 0..1. Grain on a flat area that sits "
             "between two palette colors flips pixels between them every frame; "
             "blending a pixel with its own history steadies it. The blend fades out "
             "as the pixel moves, so motion is not smeared. 0 turns it off. 'auto' "
             f"(default) is {VIDEO_INPUT_SMOOTHING} for video scenes and 0 for "
-            "webcam, generative and slideshow scenes. mhires only.",
+            "webcam, generative and slideshow scenes. mhires and dmcm only.",
             "choices": ("auto",),
         },
     )
     sharpen: str | float = field(
         default="auto",
         metadata={
-            "help": "How strongly mhires sharpens edges before quantizing, "
+            "help": "How strongly mhires and dmcm sharpen edges before quantizing, "
             "'auto' or 0..1. Only pixels on an edge are sharpened, so flat areas "
             "keep their grain steady; it crisps soft footage, lines and grids, at the "
             "cost of some extra shimmer along those edges. 0 turns it off. 'auto' "
-            f"(default) is {VIDEO_SHARPEN} for video scenes, 0 while a palette fitted to "
-            "the source is showing (hardware_palette), and 0 for webcam, generative "
-            "and slideshow scenes. mhires only.",
+            f"(default), for video scenes, is {DMCM_VIDEO_SHARPEN} on dmcm and {VIDEO_SHARPEN} on "
+            "mhires, or 0 on mhires while a palette fitted to the source is showing "
+            "(hardware_palette). It is 0 for webcam, generative and slideshow scenes. "
+            "mhires and dmcm only.",
             "choices": ("auto",),
         },
     )

@@ -9,21 +9,21 @@ Which overlays attach to which display modes. A ✓ works; a · is refused at co
 
 ## The Matrix
 
-| Overlay | `hires_edges` | `hires` | `mhires` | `kawari160` | `kawari320` | `mcm` | `petscii` | `blank` |
-|---|---|---|---|---|---|---|---|---|
-| `big_text` | · | · | · | · | · | ✓ | · | ✓ |
-| `callsign` | ✓ | ✓ | ✓ | · | · | · | ✓ | ✓ |
-| `clock` | ✓ | ✓ | ✓ | · | · | · | ✓ | ✓ |
-| `countdown` | ✓ | ✓ | ✓ | · | · | · | ✓ | ✓ |
-| `logo` | ✓ | ✓ | ✓ | · | · | · | ✓ | ✓ |
-| `marquee` | ✓ | ✓ | ✓ | · | · | · | ✓ | ✓ |
-| `network` | ✓ | ✓ | ✓ | · | · | · | ✓ | ✓ |
-| `obs_status` | ✓ | ✓ | ✓ | · | · | · | ✓ | ✓ |
-| `rss` | ✓ | ✓ | ✓ | · | · | · | ✓ | ✓ |
-| `scrolling_text` | ✓ | ✓ | ✓ | · | · | · | ✓ | ✓ |
-| `spectrum_bitmap` | · | · | ✓ | · | · | · | · | · |
-| `spectrum_petscii` | · | · | · | · | · | · | ✓ | ✓ |
-| `weather` | ✓ | ✓ | ✓ | · | · | · | ✓ | ✓ |
+| Overlay | `hires_edges` | `hires` | `mhires` | `kawari160` | `kawari320` | `mcm` | `dmcm` | `petscii` | `blank` |
+|---|---|---|---|---|---|---|---|---|---|
+| `big_text` | · | · | · | · | · | ✓ | · | · | ✓ |
+| `callsign` | ✓ | ✓ | ✓ | · | · | · | · | ✓ | ✓ |
+| `clock` | ✓ | ✓ | ✓ | · | · | · | · | ✓ | ✓ |
+| `countdown` | ✓ | ✓ | ✓ | · | · | · | · | ✓ | ✓ |
+| `logo` | ✓ | ✓ | ✓ | · | · | · | · | ✓ | ✓ |
+| `marquee` | ✓ | ✓ | ✓ | · | · | · | · | ✓ | ✓ |
+| `network` | ✓ | ✓ | ✓ | · | · | · | · | ✓ | ✓ |
+| `obs_status` | ✓ | ✓ | ✓ | · | · | · | · | ✓ | ✓ |
+| `rss` | ✓ | ✓ | ✓ | · | · | · | · | ✓ | ✓ |
+| `scrolling_text` | ✓ | ✓ | ✓ | · | · | · | · | ✓ | ✓ |
+| `spectrum_bitmap` | · | · | ✓ | · | · | · | · | · | · |
+| `spectrum_petscii` | · | · | · | · | · | · | · | ✓ | ✓ |
+| `weather` | ✓ | ✓ | ✓ | · | · | · | · | ✓ | ✓ |
 
 ## Why a Cell Is Refused
 

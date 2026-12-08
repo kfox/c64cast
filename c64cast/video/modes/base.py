@@ -9,6 +9,7 @@ import logging
 from dataclasses import dataclass
 from typing import TypedDict
 
+import cv2
 import numpy as np
 
 from c64cast.hw.backend import C64Backend
@@ -85,6 +86,17 @@ class MCMComposeBuffers(ComposeBuffers):
     bg: np.ndarray
 
 
+class DMCMComposeBuffers(TypedDict):
+    """``charset`` is the 256 characters' 2048 bytes, ``screen`` each cell's
+    character, ``color`` its own color as color RAM holds it, and ``bg`` the
+    three shared colors for $D021-$D023."""
+
+    charset: np.ndarray
+    screen: np.ndarray
+    color: np.ndarray
+    bg: np.ndarray
+
+
 class BitmapComposeBuffers(TypedDict):
     """The buffers a bitmap display's ``compose()`` produces and ``push()``
     consumes. ``bitmap`` is the 8000-byte VIC bitmap, ``screen`` the 1000-byte
@@ -153,12 +165,62 @@ VIDEO_MOTION_SMOOTHING = 0.3
 # [color].input_smoothing's "auto" on video. Live and still content stays at 0
 # because none of it was judged with input smoothing on.
 VIDEO_INPUT_SMOOTHING = 0.8
+# input_smoothing's motion gate, in 0..255 levels of a pixel's largest channel
+# change from the smoothed previous frame, averaged over 5x5 pixels: full
+# smoothing below the first, none above the second. Grain on a flat wall moves
+# about 3 levels a frame; a gate reaching higher smeared slow motion.
+_STILL_MOTION_LEVELS = (4.0, 12.0)
+_STILL_MOTION_WINDOW = (5, 5)
+
+
+def smooth_still_pixels(
+    flat: np.ndarray, prev: np.ndarray | None, strength: float, size: tuple[int, int]
+) -> np.ndarray:
+    """Blend each still pixel of `flat`, a (width, height) `size` picture,
+    toward `prev` by `strength`, fading to no blend as the pixel moves."""
+    if prev is None:
+        return flat
+    w, h = size
+    change = np.abs(flat - prev).max(axis=1).reshape(h, w)
+    motion = cv2.blur(change, _STILL_MOTION_WINDOW).ravel()
+    lo, hi = _STILL_MOTION_LEVELS
+    keep = strength * (1.0 - np.clip((motion - lo) / (hi - lo), 0.0, 1.0))
+    return flat + keep[:, None] * (prev - flat)
+
+
 # [color].sharpen's "auto" on video, the strength judged best on a U64 against
 # the stock palette; 0.6 made faces jagged. Live and still content was never
 # judged sharpened. On a palette fitted to the source, "auto" is 0: the
 # overshoot's dark fringe needs a fitted shade of its own, a cell runs out of
 # colors, and one-pixel lines such as Tron's grid break into dashes.
 VIDEO_SHARPEN = 0.3
+# The same for dmcm, on both palettes: judged on a VIC-II Kawari with a palette
+# fitted to each shot.
+DMCM_VIDEO_SHARPEN = 0.6
+# sharpen's edge gate, in Sobel magnitude of the blurred luma: no sharpening
+# below the first, full above the second. Ungated, the unsharp mask amplified
+# grain on flat walls into more shimmer.
+_SHARPEN_EDGE_LEVELS = (30.0, 90.0)
+_SHARPEN_SIGMA = 1.0
+LUMA_BGR = np.array([0.114, 0.587, 0.299], dtype=np.float32)
+
+
+def sharpen_edges(flat: np.ndarray, strength: float, size: tuple[int, int]) -> np.ndarray:
+    """Unsharp-mask `flat`, a (width, height) `size` picture, by `strength`,
+    only where the luma has an edge."""
+    w, h = size
+    img = flat.reshape(h, w, 3)
+    blur = cv2.GaussianBlur(img, (0, 0), _SHARPEN_SIGMA)
+    luma = blur @ LUMA_BGR
+    edge = np.hypot(
+        cv2.Sobel(luma, cv2.CV_32F, 1, 0, ksize=3),
+        cv2.Sobel(luma, cv2.CV_32F, 0, 1, ksize=3),
+    )
+    lo, hi = _SHARPEN_EDGE_LEVELS
+    gate = np.clip((edge - lo) / (hi - lo), 0.0, 1.0)
+    out = img + (strength * gate)[..., None] * (img - blur)
+    return np.clip(out, 0.0, 255.0).reshape(-1, 3)
+
 
 # Bitmap-code hysteresis for the percell path, in d² space (the units
 # quantize_distances returns). A pixel keeps its previous code while it stays

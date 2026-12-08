@@ -453,7 +453,13 @@ class BitmapDisplayMode(DisplayMode):
             )
         log.debug("%s: flicker pairs = %s", self.name, ", ".join(table.describe()))
 
-    def _setup_hostdma_doublebuffer(self, api: C64Backend) -> None:
+    def _setup_hostdma_doublebuffer(
+        self,
+        api: C64Backend,
+        handler: bytes = HOSTDMA_SWAP_IRQ_HANDLER,
+        reporting_handler: bytes = HOSTDMA_SWAP_REPORTING_IRQ_HANDLER,
+        tracker_len: int = HOSTDMA_TRACKER_LEN,
+    ) -> None:
         """Zero both VIC banks' bitmap+screen, pin bank 0, and install the
         minimal vblank swap IRQ. Mirrors the REU setup minus the REU staging —
         the caller has already set $D011/$D018/$D016 and the initial bg0/border.
@@ -469,10 +475,8 @@ class BitmapDisplayMode(DisplayMode):
         self._displayed_bank = 0
         self._install_bank_swap_irq(
             api,
-            self._page_flip_handler(
-                api, HOSTDMA_SWAP_IRQ_HANDLER, HOSTDMA_SWAP_REPORTING_IRQ_HANDLER
-            ),
-            HOSTDMA_TRACKER_LEN,
+            self._page_flip_handler(api, handler, reporting_handler),
+            tracker_len,
             audio_pump_active=False,
         )
 

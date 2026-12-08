@@ -19,6 +19,7 @@ from c64cast.hw.c64 import SCREEN, VIC_BANK_0
 from c64cast.video.modes.base import DisplayMode
 from c64cast.video.modes.bitmap import BitmapDisplayMode
 from c64cast.video.modes.char import CharDisplayMode
+from c64cast.video.modes.dmcm import BAR_CHAR, DMCMDisplayMode
 from c64cast.video.modes.mcm import MCMDisplayMode
 from c64cast.video.modes.mhires import MultiHiresDisplayMode
 
@@ -56,9 +57,11 @@ def bar_style_for(mode: DisplayMode | None) -> BarStyle | None:
 
     Subclass checks go most-specific first: MCM is a CharDisplayMode with
     its own charset semantics, mhires a BitmapDisplayMode with its own
-    screen-nibble semantics."""
+    screen-nibble semantics, and dmcm a BitmapDisplayMode that shows text."""
     if isinstance(mode, MCMDisplayMode):
         return BarStyle(kind="char", fill_code=_MCM_DIAGONAL, color_byte=_MCM_COLOR)
+    if isinstance(mode, DMCMDisplayMode):
+        return BarStyle(kind="char", fill_code=BAR_CHAR, color_byte=_MCM_COLOR)
     if isinstance(mode, MultiHiresDisplayMode):
         return BarStyle(kind="bitmap", fill_code=0, color_byte=_MHIRES_NIBBLES)
     if isinstance(mode, BitmapDisplayMode):

@@ -2148,6 +2148,11 @@ class SceneColorOverrideDiagnosticTest(unittest.TestCase):
         self.assertTrue(override_notes)
         self.assertEqual(override_notes[0].level, "ok")
 
+    def test_auto_dither_is_reported_for_the_scenes_display(self):
+        loaded = _load('[[scenes]]\ntype = "video"\nfile = "clip.mp4"\ndisplay = "dmcm"\n')
+        diags = doctor._validate_dither(loaded)
+        self.assertTrue(any("resolves to 'ordered'" in d.message for d in diags), diags)
+
     def test_a_bad_scene_override_is_an_error_naming_the_scene(self):
         loaded = _load(
             '[[scenes]]\ntype = "video"\nfile = "clip.mp4"\n  [scenes.color]\n  dither = "bogus"\n'

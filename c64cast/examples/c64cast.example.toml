@@ -393,7 +393,7 @@ double_buffer = "auto"              # Host-DMA double-buffer (page flip) for
                                     # No REU needed.
                                     # Tri-state: true | false | "auto" (default).
                                     #   "auto" enables it for bitmap modes
-                                    #     (hires/mhires) when use_reu_staged is
+                                    #     (hires/mhires) and dmcm when use_reu_staged is
                                     #     NOT active (mutually exclusive — both
                                     #     flip $DD00) AND the backend has no REU
                                     #     at all (e.g. TeensyROM — its only
@@ -759,14 +759,15 @@ fourcc = "mp4v"
 # set here applies on both.
 channel_boost = []
 #
-# dark_tone_taper (mhires and mcm): ease channel_boost's green gain to 1.0 on
+# dark_tone_taper (mhires, mcm and dmcm): ease channel_boost's green gain to 1.0 on
 # dark, colorful warm and navy pixels, so dark amber stays brown/orange
 # instead of turning green and navy floors stay blue instead of speckling
 # gray. Bright tones, teal and cyan keep the full boost.
 dark_tone_taper = true
 #
 # dither: spatial dither applied before nearest-palette quantization on
-# mhires/mcm/hires. "auto" (default) picks the best method that's actually
+# mhires/mcm/dmcm/hires. dmcm draws every method but "none" as "ordered".
+# "auto" (default) picks the best method that's actually
 # useful for the scene: floyd-steinberg (highest quality) for static scenes
 # (slideshow), blue_noise (vectorized, temporally stable — no shimmer, no
 # Bayer grid structure) for motion scenes (video/webcam/generative). Force
@@ -782,7 +783,7 @@ dither = "auto"
 dither_strength = 0.1
 #
 # color_match: color space for the nearest-palette match on the quantizing
-# modes (mcm/mhires/hires/petscii). "perceptual" measures nearest-color in
+# modes (mcm/dmcm/mhires/hires/petscii). "perceptual" measures nearest-color in
 # CIE-Lab — perceptually uniform, so it picks the color the eye calls closest
 # (e.g. a warm gray → orange/brown, not the muddy gray the brightness-weighted
 # metric picks). "rgb" is the classic brightness-weighted BGR metric. Both keep
@@ -924,19 +925,20 @@ flicker_score_pairs = []
 motion_smoothing = "auto"
 #
 # input_smoothing: how much of the previous frame a still pixel keeps before
-# mhires quantizes it, 0..1 (mhires only). Grain on a flat area that sits
+# mhires or dmcm quantizes it, 0..1 (those two only). Grain on a flat area that sits
 # between two palette colors flips pixels between them every frame; blending a
 # pixel with its own history steadies it, and the blend fades out as the pixel
 # moves, so motion is not smeared. 0 turns it off. "auto" (default) is 0.8 for
 # video scenes and 0 for webcam, generative and slideshow scenes.
 input_smoothing = "auto"
 #
-# sharpen: how strongly mhires sharpens edges before quantizing, 0..1 (mhires
-# only). Only pixels on an edge are sharpened, so flat areas keep their grain
-# steady; it crisps soft footage, lines and grids, at the cost of some extra
-# shimmer along those edges. 0 turns it off. "auto" (default) is 0.3 for video
-# scenes, 0 while a palette fitted to the source is showing (hardware_palette),
-# and 0 for webcam, generative and slideshow scenes.
+# sharpen: how strongly mhires and dmcm sharpen edges before quantizing, 0..1
+# (those two only). Only pixels on an edge are sharpened, so flat areas keep
+# their grain steady; it crisps soft footage, lines and grids, at the cost of
+# some extra shimmer along those edges. 0 turns it off. "auto" (default), for
+# video scenes, is 0.6 on dmcm and 0.3 on mhires, or 0 on mhires while a palette
+# fitted to the source is showing (hardware_palette). It is 0 for webcam,
+# generative and slideshow scenes.
 sharpen = "auto"
 #
 # auto_fit: per-source ADAPTIVE color fit (the channel_boost/hue_corrections
@@ -965,10 +967,10 @@ auto_fit_shot_relax = 0.5
 # auto_fit_white_level is the luma (128..255) the fit puts the source's brightest
 # highlights at: 255 stretches them to full white, and a lower level leaves
 # headroom so a pale wall or sky stays light gray or pale instead of clipping
-# to white or cyan. Unset = 220 on mcm and mhires, 255 on petscii.
+# to white or cyan. Unset = 220 on mcm, dmcm and mhires, 255 on petscii.
 # auto_fit_white_level = 220.0
 #
-# gray_penalty (mhires and mcm): how much closer a chromatic palette entry must
+# gray_penalty (mhires, mcm and dmcm): how much closer a chromatic palette entry must
 # be before the five grays win a pixel, in squared color distance. Higher keeps
 # pale and desaturated regions colorful; lower lets a near-gray wall render
 # gray instead of cyan or light red. Not applied while hardware_palette shows
@@ -1383,7 +1385,7 @@ profile_interval = 10.0             # seconds between profiler summary lines
 #                 (they run until the video file ends).
 #   name        — display name (used by the interstitial). Optional.
 #   target_fps  — per-scene FPS cap. Default: system rate
-#                 (60 NTSC / 50 PAL). Bitmap (hires/mhires) video, webcam,
+#                 (60 NTSC / 50 PAL). Bitmap (hires/mhires) and dmcm video, webcam,
 #                 and generative scenes default lower to stay under the DMA
 #                 bus-halt ceiling: 20 fps while streaming digitized audio,
 #                 else half rate (30 NTSC / 25 PAL). EXCEPTION: video on the
@@ -1737,7 +1739,7 @@ palette_mode = "grayscale"
 # #   file = "assets/pictures/*.png"     # glob
 # file = "assets/pictures"
 # display = "mhires"                    # mhires | hires | hires_edges | mcm
-#                                       # | petscii | random. "random" picks a
+#                                       # | dmcm | petscii | random. "random" picks a
 #                                       # fresh mode each setup(); "hires_edges"
 #                                       # is treated as "mhires" for photos.
 # duration_s = 60.0                     # total scene runtime (30 s if unset)

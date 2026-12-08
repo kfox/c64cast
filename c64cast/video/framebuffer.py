@@ -20,6 +20,10 @@ from .flicker import fuse_indices
 from .modes_irq import (
     BANK_SWAP_IRQ_HANDLER_ADDR,
     DD00_BANK_2,
+    DMCM_HOSTDMA_SWAP_IRQ_HANDLER,
+    DMCM_HOSTDMA_SWAP_REPORTING_IRQ_HANDLER,
+    DMCM_HOSTDMA_TRACKER_OFF_BG1,
+    DMCM_HOSTDMA_TRACKER_OFF_BG2,
     FLICKER_SWAP_IRQ_HANDLER,
     FLICKER_SWAP_REPORTING_IRQ_HANDLER,
     FLICKER_TRACKER_OFF_BANK,
@@ -28,10 +32,16 @@ from .modes_irq import (
     HOSTDMA_SWAP_IRQ_HANDLER,
     HOSTDMA_SWAP_REPORTING_IRQ_HANDLER,
     HOSTDMA_TRACKER_OFF_BANK,
+    HOSTDMA_TRACKER_OFF_BG0,
 )
 from .palette import C64_PALETTE_BGR
 
-_HOSTDMA_HANDLERS = (HOSTDMA_SWAP_IRQ_HANDLER, HOSTDMA_SWAP_REPORTING_IRQ_HANDLER)
+_DMCM_HANDLERS = (DMCM_HOSTDMA_SWAP_IRQ_HANDLER, DMCM_HOSTDMA_SWAP_REPORTING_IRQ_HANDLER)
+_HOSTDMA_HANDLERS = (
+    HOSTDMA_SWAP_IRQ_HANDLER,
+    HOSTDMA_SWAP_REPORTING_IRQ_HANDLER,
+    *_DMCM_HANDLERS,
+)
 _FLICKER_HANDLERS = (FLICKER_SWAP_IRQ_HANDLER, FLICKER_SWAP_REPORTING_IRQ_HANDLER)
 
 
@@ -266,16 +276,17 @@ class Framebuffer:
 
     def _char_layout(self, ram: bytes) -> tuple[np.ndarray, bytes]:
         """The (25, 40) screen matrix and the 2 KB charset $D018 selects in
-        VIC bank 0."""
+        the VIC bank on show."""
         d018 = ram[VIC.D018_MEMORY]
-        screen_base = ((d018 >> 4) & 0x0F) * 0x400
-        charset_base = ((d018 >> 1) & 0x07) * 0x800
+        bank_base = self._vic_bank_base(ram)
+        screen_base = bank_base + ((d018 >> 4) & 0x0F) * 0x400
+        charset_base = bank_base + ((d018 >> 1) & 0x07) * 0x800
         screen = np.frombuffer(
             ram[screen_base : screen_base + SCREEN.N_CELLS],
             dtype=np.uint8,
         ).reshape(25, 40)
-        # The VIC sees the character ROM, not RAM, at $1000-$1FFF of bank 0.
-        if VIC_BANK_0.CHAR_ROM <= charset_base < VIC_BANK_0.CHAR_ROM + 0x1000:
+        # The VIC sees the character ROM, not RAM, at $1000-$1FFF of both banks.
+        if VIC_BANK_0.CHAR_ROM <= charset_base - bank_base < VIC_BANK_0.CHAR_ROM + 0x1000:
             return screen, self.charset
         return screen, ram[charset_base : charset_base + 0x800]
 
@@ -303,6 +314,20 @@ class Framebuffer:
                             img[cy * 8 + row, cx * 8 + col] = fg_col
         return img
 
+    def _mcm_shared_colors(self, ram: bytes) -> tuple[int, int, int]:
+        """$D021-$D023, from the tracker where dmcm's page flip writes them on
+        the C64 (see `_vic_bank_base`)."""
+        sources = (VIC.D021_BG0, VIC.D022_BG1, VIC.D023_BG2)
+        vector = ram[VECTORS.IRQ] | (ram[VECTORS.IRQ + 1] << 8)
+        if vector == BANK_SWAP_IRQ_HANDLER_ADDR and _installed_is_one_of(ram, _DMCM_HANDLERS):
+            sources = (
+                FRAME_TRACKER_ADDR + HOSTDMA_TRACKER_OFF_BG0,
+                FRAME_TRACKER_ADDR + DMCM_HOSTDMA_TRACKER_OFF_BG1,
+                FRAME_TRACKER_ADDR + DMCM_HOSTDMA_TRACKER_OFF_BG2,
+            )
+        bg0, bg1, bg2 = (ram[source] & 0x0F for source in sources)
+        return bg0, bg1, bg2
+
     def _render_mcm(self, ram: bytes) -> np.ndarray:
         """Multicolor text. If color RAM bit 3 = 0, behave as standard text
         (FG = color RAM low 3 bits). If bit 3 = 1, multicolor: 4 colors per
@@ -312,9 +337,7 @@ class Framebuffer:
             ram[SCREEN.COLOR_RAM : SCREEN.COLOR_RAM + SCREEN.N_CELLS],
             dtype=np.uint8,
         ).reshape(25, 40)
-        bg0 = ram[VIC.D021_BG0] & 0x0F
-        bg1 = ram[VIC.D022_BG1] & 0x0F
-        bg2 = ram[VIC.D023_BG2] & 0x0F
+        bg0, bg1, bg2 = self._mcm_shared_colors(ram)
         img = np.empty((200, 320, 3), dtype=np.uint8)
         img[:, :] = C64_PALETTE_BGR[bg0]
         for cy in range(25):

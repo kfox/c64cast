@@ -20,6 +20,7 @@ from _fakes import FakeAPI, quiet_logging
 from c64cast.hw.backend import BackendCapabilityError, C64Backend, HardwareProfile, LinkError
 from c64cast.hw.c64 import VIC_BANK_0, VIC_BANK_2
 from c64cast.video.modes import bitmap
+from c64cast.video.modes.dmcm import DMCMDisplayMode
 from c64cast.video.modes.hires import HiresDisplayMode
 from c64cast.video.modes.mhires import MultiHiresDisplayMode
 from c64cast.video.modes_irq import (
@@ -27,6 +28,8 @@ from c64cast.video.modes_irq import (
     COMMIT_REPORT_ADDR,
     DD00_BANK_0,
     DD00_BANK_2,
+    DMCM_HOSTDMA_SWAP_IRQ_HANDLER,
+    DMCM_HOSTDMA_SWAP_REPORTING_IRQ_HANDLER,
     FLICKER_SWAP_IRQ_HANDLER,
     FLICKER_SWAP_REPORTING_IRQ_HANDLER,
     FRAME_TRACKER_ADDR,
@@ -40,7 +43,11 @@ _BANK_PAGES = {
     DD00_BANK_0: {VIC_BANK_0.BITMAP, VIC_BANK_0.SCREEN, VIC_BANK_0.SCREEN_ALT},
     DD00_BANK_2: {VIC_BANK_2.BITMAP, VIC_BANK_2.SCREEN, VIC_BANK_2.SCREEN_ALT},
 }
-_REPORTING = (HOSTDMA_SWAP_REPORTING_IRQ_HANDLER, FLICKER_SWAP_REPORTING_IRQ_HANDLER)
+_REPORTING = (
+    HOSTDMA_SWAP_REPORTING_IRQ_HANDLER,
+    FLICKER_SWAP_REPORTING_IRQ_HANDLER,
+    DMCM_HOSTDMA_SWAP_REPORTING_IRQ_HANDLER,
+)
 _HANDLER_KEY = f"{BANK_SWAP_IRQ_HANDLER_ADDR:04X}"
 _TRACKER_KEY = f"{FRAME_TRACKER_ADDR:04X}"
 
@@ -127,6 +134,7 @@ def _page_flip_modes():
             lambda: MultiHiresDisplayMode(flicker_tolerance="clean", perceptual=True),
         ),
         ("plain mhires", lambda: MultiHiresDisplayMode(double_buffer=True)),
+        ("dmcm", lambda: DMCMDisplayMode(double_buffer=True)),
     )
 
 
@@ -217,7 +225,11 @@ class WithoutTheCapabilityTest(_PageFlipTest):
     they keep the plain handlers and never wait."""
 
     def test_keeps_the_plain_handlers_and_never_reads(self):
-        plain = (HOSTDMA_SWAP_IRQ_HANDLER, FLICKER_SWAP_IRQ_HANDLER)
+        plain = (
+            HOSTDMA_SWAP_IRQ_HANDLER,
+            FLICKER_SWAP_IRQ_HANDLER,
+            DMCM_HOSTDMA_SWAP_IRQ_HANDLER,
+        )
         for name, make in _page_flip_modes():
             with self.subTest(mode=name):
                 api = PageFlipC64(reports=False)

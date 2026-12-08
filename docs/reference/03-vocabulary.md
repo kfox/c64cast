@@ -215,7 +215,7 @@ duration_s = 90.0
 *Needs the `mic` extra for `audio_source = "mic"` or `"listen"` and the `video`
 extra for `"file"`; no extra otherwise. `file` defaults to `assets/sids/` for a
 `sid` source and is required for a `file` one. Display modes: `hires_edges`
-(the default), `hires`, `mhires`, `mcm`, `petscii`.*
+(the default), `hires`, `mhires`, `mcm`, `dmcm`, `petscii`.*
 
 The twenty sources and eight effects are Appendix E; the pipeline they feed is
 Chapter 3. `audio_source` is what turns a pattern into a visualizer:
@@ -338,7 +338,7 @@ aspect_mode = "crop"
 
 *Needs no extra. `file` defaults to `assets/pictures/`. Display modes:
 `mhires` (the default, and what `hires_edges` becomes here), `hires`, `mcm`,
-`petscii`, and `random`.*
+`dmcm`, `petscii`, and `random`.*
 
 Two durations doing different jobs: `image_duration_s` is how long one picture
 holds, `duration_s` how long the whole scene runs. The picker shuffles and
@@ -376,7 +376,8 @@ aspect_mode = "crop"
 
 *Needs the `video` extra, and the `yt` extra as well for a URL that is a page
 rather than a media file. `file` defaults to `assets/videos/`. Display modes:
-`mhires` (the default), `hires`, `hires_edges`, `mcm`, `petscii`, `blank`.*
+`mhires` (the default), `hires`, `hires_edges`, `mcm`, `dmcm`, `petscii`,
+`blank`.*
 
 The recognized extensions are `.mp4 .avi .mkv .mov .webm .m4v`.
 
@@ -470,7 +471,7 @@ duration_s = 45.0
 
 *Needs no extra to run, and the `camera` extra to name a camera by name or USB
 identifier rather than by index. Takes no files. Display modes: `hires_edges`
-(the default), `hires`, `mhires`, `mcm`, `petscii`, `blank`.*
+(the default), `hires`, `mhires`, `mcm`, `dmcm`, `petscii`, `blank`.*
 
 Choose the camera with `-d` — an index, part of the camera's name, or its USB
 identifier — and `c64cast --list-devices` prints what it can find. Frames are
@@ -503,7 +504,7 @@ duration_s = 0.0
 ```
 
 *Needs no extra — the sink speaks plain UDP. Takes no files. Display modes:
-`mhires` (the default), `hires`, `hires_edges`, `mcm`, `petscii`.*
+`mhires` (the default), `hires`, `hires_edges`, `mcm`, `dmcm`, `petscii`.*
 
 A sender on the network — LedFx, xLights, Jinx!, Glediator, or another WLED
 device with sync enabled — streams frames over UDP; c64cast assembles them
@@ -685,9 +686,9 @@ run rather than a blank corner during it.
 Every refusal is one of three rules:
 
 **Text needs somewhere to put characters.** The text overlays work on
-`petscii`, `blank`, `hires` and `mhires`. They refuse `mcm`, which is the
-non-obvious one: that mode uses the high bit of color memory to mark a cell
-as multicolor and halves the horizontal resolution, so neither a character
+`petscii`, `blank`, `hires` and `mhires`. They refuse `mcm` and `dmcm`, which
+are the non-obvious ones: multicolor text uses the high bit of color memory to
+mark a cell as multicolor and halves the horizontal resolution, so neither a character
 glyph nor a folded bitmap glyph lands where it should.
 
 **A few overlays are written against one mode's memory layout.**
@@ -701,7 +702,7 @@ When a combination is refused, there is nearly always a neighbor that works:
 
 | You wanted | Do this instead |
 |---|---|
-| A clock over an `mcm` scene | Use `mhires` for a comparable color budget, or `petscii` |
+| A clock over an `mcm` or `dmcm` scene | Use `mhires` for a comparable color budget, or `petscii` |
 | A spectrum over `mhires` | `spectrum_bitmap` — the same overlay, native to that mode |
 | `big_text` and a clock together | Two scenes, one each |
 | A spectrum over a video | `mhires` with `spectrum_bitmap`, or a `petscii` video with `spectrum_petscii` |

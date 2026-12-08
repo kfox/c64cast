@@ -220,7 +220,7 @@ That seam exists because the wiring had a second copy. `SlideshowScene._maybe_re
 
 Split out of `config.py` (which it imports the declarative model from): config stays clear of the scene/display runtime, while this module imports it at module top — the ~30 imports config.py had to defer to function level (its docstring called the placement cycle-avoidance) live at the top here. The two `quickcast` imports are the deliberate exception: quickcast imports this module's `*_EXTS` constants at module top, so the reverse import stays deferred. The config-metadata single source of truth is untouched — introspect/schema/serializer/wizard read the dataclass metadata in `config.py`, and nothing in this module feeds that pipeline.
 
-`_display_mode_for_scene` (shared by the webcam/video/slideshow/generative builders) is also where `[color].dither = "auto"` resolves to a concrete method per scene type via `resolve_dither_method` (static `slideshow` → `floyd-steinberg`; motion scenes → `blue_noise`) before threading `dither_method`/`dither_strength` into `_build_display_mode` → the mhires/mcm/hires constructors. See the `[color].dither` note under `modes/` for the mechanism.
+`_display_mode_for_scene` (shared by the webcam/video/slideshow/generative builders) is also where `[color].dither = "auto"` resolves to a concrete method per scene type via `resolve_dither_method` (static `slideshow` → `floyd-steinberg`; motion scenes → `blue_noise`; `dmcm` always `ordered` unless `none`) before threading `dither_method`/`dither_strength` into `_build_display_mode` → the mhires/mcm/hires constructors. See the `[color].dither` note under `modes/` for the mechanism.
 
 ### The `file =` grammar
 

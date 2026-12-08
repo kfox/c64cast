@@ -1324,7 +1324,8 @@ def _validate_dither(loaded: LoadResult) -> list[Diagnostic]:
                     continue
             if color.dither != "auto":
                 continue
-            resolved = resolve_dither_method(color.dither, s.type)
+            display = resolve_scene_display(s.display, s.type)
+            resolved = resolve_dither_method(color.dither, s.type, display)
             override_note = " (per-scene [scenes.color] override)" if "dither" in s.color else ""
             out.append(
                 Diagnostic(

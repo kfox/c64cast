@@ -198,8 +198,10 @@ TRACKER_OFF_READY_FLAG = 15  # 1 byte
 #   $C707-$C70D : screen REU regs
 #   $C70E-$C714 : color REU regs (dest = $D800, len = 1000)
 #   $C715       : bg0 value to write to $D021
-#   $C716       : reserved, written 0
+#   $C716       : dmcm's $D022 (low nibble) and $D023 (high); 0 on mhires
 #   $C717       : ready flag
+#
+# dmcm uses this layout too, with its character set as the bitmap family.
 #
 # The hires and mhires dispatchers share BANK_SWAP_IRQ_HANDLER_ADDR ($C500)
 # and FRAME_TRACKER_ADDR ($C700) because they're mutually exclusive (a
@@ -209,7 +211,7 @@ MHIRES_TRACKER_OFF_BITMAP_REGS = 0  # 7 bytes
 MHIRES_TRACKER_OFF_SCREEN_REGS = 7  # 7 bytes
 MHIRES_TRACKER_OFF_COLOR_REGS = 14  # 7 bytes
 MHIRES_TRACKER_OFF_BG0 = 21  # 1 byte
-MHIRES_TRACKER_OFF_RESERVED = 22  # 1 byte
+MHIRES_TRACKER_OFF_BG1_BG2 = 22  # 1 byte
 MHIRES_TRACKER_OFF_READY_FLAG = 23  # 1 byte
 
 # Handler-owned state, past the longer tracker so no host frame write reaches
@@ -569,6 +571,7 @@ def _bank_swap_dispatcher(
     bg0_off: int | None,
     border_off: int | None,
     ready_off: int,
+    bg1_bg2_off: int | None = None,
     pump: bool,
     last_line: int,
     chunk_bytes: int,
@@ -580,7 +583,8 @@ def _bank_swap_dispatcher(
     A raster IRQ does up to two things, in this order:
 
     * **Commit** the frame the hidden bank holds, and only while the raster
-      gate says the beam is outside the picture: write bg0, flip $DD00 to the
+      gate says the beam is outside the picture: write the shared background
+      colors the mode has, flip $DD00 to the
       hidden bank, write the border if it changed, start the frame's palette
       copy if it was cued, copy the ``after_flip`` families. Out of the window
       the frame waits for the next field, and nothing is copied over it.
@@ -627,6 +631,19 @@ def _bank_swap_dispatcher(
     ready = FRAME_TRACKER_ADDR + ready_off
     nonraster = AUDIO_HANDLER_INSTALL_ADDR if pump else KERNAL.IRQ_HANDLER
     bg0 = f"LDA ${_SNAPSHOT + bg0_off:04X}\n STA $D021" if bg0_off is not None else ""
+    bg1_bg2 = (
+        f"""
+            LDA ${_SNAPSHOT + bg1_bg2_off:04X}
+            STA ${VIC.D022_BG1:04X}
+            LSR A
+            LSR A
+            LSR A
+            LSR A
+            STA ${VIC.D023_BG2:04X}
+        """
+        if bg1_bg2_off is not None
+        else ""
+    )
     border = (
         f"""
             LDA ${_SNAPSHOT + border_off:04X}
@@ -682,6 +699,7 @@ def _bank_swap_dispatcher(
             JMP chain
         commit:
             {bg0}
+            {bg1_bg2}
             LDA ${_DISPLAYED_BANK:04X}
             EOR #${CIA2.PORT_A_BANK_0 ^ CIA2.PORT_A_BANK_2:02X}
             STA ${_DISPLAYED_BANK:04X}
@@ -785,15 +803,17 @@ MHIRES_COMMIT_LAST_SAFE_LINE_SHORT_CHUNKS = 36
 MHIRES_COMMIT_LAST_SAFE_LINE_VERIFIED = 35
 
 
+def _mhires_last_line(chunk_bytes: int, *, verify: bool) -> int:
+    if verify:
+        return MHIRES_COMMIT_LAST_SAFE_LINE_VERIFIED
+    if chunk_bytes == BANK_SWAP_CHUNK_SIZE:
+        return MHIRES_COMMIT_LAST_SAFE_LINE
+    return MHIRES_COMMIT_LAST_SAFE_LINE_SHORT_CHUNKS
+
+
 def _mhires_dispatcher(
     *, pump: bool, chunk_bytes: int = BANK_SWAP_CHUNK_SIZE, verify: bool = False
 ) -> bytes:
-    if verify:
-        last_line = MHIRES_COMMIT_LAST_SAFE_LINE_VERIFIED
-    elif chunk_bytes == BANK_SWAP_CHUNK_SIZE:
-        last_line = MHIRES_COMMIT_LAST_SAFE_LINE
-    else:
-        last_line = MHIRES_COMMIT_LAST_SAFE_LINE_SHORT_CHUNKS
     return _bank_swap_dispatcher(
         tracker_len=MHIRES_FRAME_TRACKER_LEN,
         hidden=(
@@ -805,7 +825,7 @@ def _mhires_dispatcher(
         border_off=None,
         ready_off=MHIRES_TRACKER_OFF_READY_FLAG,
         pump=pump,
-        last_line=last_line,
+        last_line=_mhires_last_line(chunk_bytes, verify=verify),
         chunk_bytes=chunk_bytes,
         verify=verify,
     )
@@ -815,6 +835,44 @@ BANK_SWAP_IRQ_HANDLER = _hires_dispatcher(pump=False)
 MHIRES_BANK_SWAP_IRQ_HANDLER = _mhires_dispatcher(pump=False)
 BANK_SWAP_CHUNKED_PLUS_AUDIO_IRQ_HANDLER = _hires_dispatcher(pump=True)
 MHIRES_BANK_SWAP_CHUNKED_PLUS_AUDIO_IRQ_HANDLER = _mhires_dispatcher(pump=True)
+
+
+# dmcm's character set, padded to a whole number of either chunk size.
+DMCM_CHARSET_FAMILY_LEN = 2080
+assert DMCM_CHARSET_FAMILY_LEN >= 2048 and not DMCM_CHARSET_FAMILY_LEN % BANK_SWAP_CHUNK_SIZE
+
+# How many lines before mhires's a dmcm commit has to start, for the two more
+# registers it writes before the flip.
+_DMCM_EARLIER_LINES = 1
+
+
+@cache
+def _dmcm_dispatcher(*, pump: bool, chunk_bytes: int, verify: bool) -> bytes:
+    return _bank_swap_dispatcher(
+        tracker_len=MHIRES_FRAME_TRACKER_LEN,
+        hidden=(
+            (MHIRES_TRACKER_OFF_BITMAP_REGS, DMCM_CHARSET_FAMILY_LEN),
+            (MHIRES_TRACKER_OFF_SCREEN_REGS, REU_VIDEO_BITMAP_SCREEN_LEN),
+        ),
+        after_flip=((MHIRES_TRACKER_OFF_COLOR_REGS, REU_VIDEO_BITMAP_COLOR_LEN),),
+        bg0_off=MHIRES_TRACKER_OFF_BG0,
+        bg1_bg2_off=MHIRES_TRACKER_OFF_BG1_BG2,
+        border_off=None,
+        ready_off=MHIRES_TRACKER_OFF_READY_FLAG,
+        pump=pump,
+        last_line=_mhires_last_line(chunk_bytes, verify=verify) - _DMCM_EARLIER_LINES,
+        chunk_bytes=chunk_bytes,
+        verify=verify,
+    )
+
+
+def dmcm_bank_swap_irq_handler(profile: HardwareProfile, *, pump: bool) -> bytes:
+    """`bank_swap_irq_handler` for a dmcm scene."""
+    return _dmcm_dispatcher(
+        pump=pump,
+        chunk_bytes=bank_swap_chunk_size(profile),
+        verify=profile.reu_register_writes_unreliable,
+    )
 
 
 @cache
@@ -1076,8 +1134,14 @@ def _after_flip(
     return bytes(out[:after_flip]) + inserted + bytes(out[after_flip:chain]) + _ACCEPT_ANSWER
 
 
-def _hostdma_swap(inserted: bytes) -> bytes:
-    return _after_flip(_HOSTDMA_SWAP_FLIP, inserted, flip_at=34, exit_branches=(6, 14, 24))
+_HOSTDMA_GATE_LIMIT_AT = 22
+
+
+def _hostdma_swap(inserted: bytes, *, last_line: int = PAGE_FLIP_COMMIT_LAST_SAFE_LINE) -> bytes:
+    flip = bytearray(_HOSTDMA_SWAP_FLIP)
+    assert flip[_HOSTDMA_GATE_LIMIT_AT] == _PAGE_FLIP_GATE_LIMIT
+    flip[_HOSTDMA_GATE_LIMIT_AT] = _RASTER_GATE_BIAS + last_line + 1
+    return _after_flip(bytes(flip), inserted, flip_at=34, exit_branches=(6, 14, 24))
 
 
 def _flicker_swap(inserted: bytes) -> bytes:
@@ -1132,6 +1196,34 @@ FLICKER_SWAP_IRQ_HANDLER = _flicker_swap(_PAGE_FLIP_CUE)
 # goes ahead of the cue, which clobbers A.
 HOSTDMA_SWAP_REPORTING_IRQ_HANDLER = _hostdma_swap(_STA_COMMIT_REPORT + _PAGE_FLIP_CUE)
 FLICKER_SWAP_REPORTING_IRQ_HANDLER = _flicker_swap(_STA_COMMIT_REPORT + _PAGE_FLIP_CUE)
+
+# dmcm's page flip: the host-DMA one, with $D022 and $D023 from two more bytes
+# at the end of its tracker. They go out right after the flip, in the border.
+DMCM_HOSTDMA_TRACKER_OFF_BG1 = HOSTDMA_TRACKER_LEN
+DMCM_HOSTDMA_TRACKER_OFF_BG2 = HOSTDMA_TRACKER_LEN + 1
+DMCM_HOSTDMA_TRACKER_LEN = HOSTDMA_TRACKER_LEN + 2
+# The line before the page flips' own, for the two registers ahead of the cue.
+DMCM_PAGE_FLIP_COMMIT_LAST_SAFE_LINE = PAGE_FLIP_COMMIT_LAST_SAFE_LINE - 1
+_DMCM_SHARED_COLORS = assemble(
+    f"""
+            LDA ${FRAME_TRACKER_ADDR + DMCM_HOSTDMA_TRACKER_OFF_BG1:04X}
+            STA ${VIC.D022_BG1:04X}
+            LDA ${FRAME_TRACKER_ADDR + DMCM_HOSTDMA_TRACKER_OFF_BG2:04X}
+            STA ${VIC.D023_BG2:04X}
+    """,
+    0,
+)
+
+
+def _dmcm_hostdma_swap(report: bytes) -> bytes:
+    return _hostdma_swap(
+        report + _DMCM_SHARED_COLORS + _PAGE_FLIP_CUE,
+        last_line=DMCM_PAGE_FLIP_COMMIT_LAST_SAFE_LINE,
+    )
+
+
+DMCM_HOSTDMA_SWAP_IRQ_HANDLER = _dmcm_hostdma_swap(b"")
+DMCM_HOSTDMA_SWAP_REPORTING_IRQ_HANDLER = _dmcm_hostdma_swap(_STA_COMMIT_REPORT)
 
 
 # Also in c64.CIA2, kept here as Python ints rather than strings for the
@@ -1308,7 +1400,7 @@ def _stage_bitmap_and_screen(
     api.reu_write(REU_VIDEO_BITMAP_BASE + offset, bitmap_bytes)
     api.reu_write(REU_VIDEO_BITMAP_SCREEN_BASE + offset, screen_bytes)
     regs = _rec_regs(
-        VIC_BANK_0.BITMAP, REU_VIDEO_BITMAP_BASE + offset, REU_VIDEO_BITMAP_LEN
+        VIC_BANK_0.BITMAP, REU_VIDEO_BITMAP_BASE + offset, len(bitmap_bytes)
     ) + _rec_regs(
         VIC_BANK_0.SCREEN, REU_VIDEO_BITMAP_SCREEN_BASE + offset, REU_VIDEO_BITMAP_SCREEN_LEN
     )
@@ -1366,11 +1458,13 @@ def push_mhires_via_reu(
     bg0: int,
     slot: int,
     *,
+    bg1_bg2: int = 0,
     cue: int = 0,
 ) -> None:
     """MultiHires bank-swap push. Extends push_bitmap_via_reu with a third
     REUWRITE for the 1000-byte color RAM, plus a bg0 byte in the tracker
-    that the IRQ writes to $D021 as it flips.
+    that the IRQ writes to $D021 as it flips. dmcm sends its character set as
+    the bitmap, and $D022 and $D023 in the nibbles of ``bg1_bg2``.
 
     Per-frame host work: 3 REUWRITEs (bus-clean) + 1 DMAWRITE (24 bytes,
     halts C64 bus ~24 cycles — negligible). The big halts (bitmap ~8000,
@@ -1385,7 +1479,7 @@ def push_mhires_via_reu(
         + _rec_regs(
             SCREEN.COLOR_RAM, REU_VIDEO_BITMAP_COLOR_BASE + offset, REU_VIDEO_BITMAP_COLOR_LEN
         )
-        + bytes([bg0 & 0xFF, 0x00, 0x01])  # bg0, reserved, ready flag
+        + bytes([bg0 & 0xFF, bg1_bg2, 0x01])  # the last is the ready flag
     )
     assert len(tracker) == MHIRES_FRAME_TRACKER_LEN
     arm_frame(api, tracker, cue=cue)

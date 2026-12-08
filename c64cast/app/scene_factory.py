@@ -79,6 +79,7 @@ from c64cast.video.modes import (
     BitmapDisplayMode,
     BlankDisplayMode,
     DisplayMode,
+    DMCMDisplayMode,
     HiresDisplayMode,
     Kawari160DisplayMode,
     Kawari320DisplayMode,
@@ -88,10 +89,12 @@ from c64cast.video.modes import (
 )
 from c64cast.video.modes.base import (
     DEFAULT_MOTION_SMOOTHING,
+    DMCM_VIDEO_SHARPEN,
     VIDEO_INPUT_SMOOTHING,
     VIDEO_MOTION_SMOOTHING,
     VIDEO_SHARPEN,
 )
+from c64cast.video.modes.dmcm import DMCM_DITHER
 from c64cast.video.modes_irq import reu_stages_bitmap
 from c64cast.video.palette import (
     CELL_STRATEGIES,
@@ -143,9 +146,10 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 # Bitmap modes push a full 8000-byte frame per frame, so staging it in an REU
-# bank and swapping $DD00 at vblank removes the single-buffer tearing. Char modes
+# bank and swapping $DD00 at vblank removes the single-buffer tearing. dmcm
+# redraws a character set in the bitmap's place and tears the same way. Char modes
 # are delta-cached small writes where staging is a net regression; mcm cannot stage.
-_REU_BITMAP_MODES = frozenset({"hires", "hires_edges", "mhires"})
+_REU_BITMAP_MODES = frozenset({"hires", "hires_edges", "mhires", "dmcm"})
 # Display modes whose REU staging is a host-driven REC transfer
 # (modes_irq.push_screen_via_reu) rather than a C64-side IRQ.
 _HOST_REC_STAGED_MODES = frozenset({"petscii", "blank"})
@@ -165,7 +169,7 @@ MAX_SCENE_NAME_CHARS = 120
 # `_DISPLAY_CHOICES` minus "blank" (nothing to paint into), "random" (not a
 # mode) and the two that need a Kawari: what `display = "random"` picks from
 # and what every "pick a real mode" refusal quotes.
-QUANTIZING_DISPLAYS = ("mhires", "hires", "hires_edges", "mcm", "petscii")
+QUANTIZING_DISPLAYS = ("mhires", "hires", "hires_edges", "mcm", "dmcm", "petscii")
 
 
 @functools.cache
@@ -439,6 +443,24 @@ def _build_display_mode(
             flicker_max_luma_delta=color.flicker_max_luma_delta,
             flicker_score_pairs=color.flicker_score_pairs,
         )
+    if name == "dmcm":
+        return DMCMDisplayMode(
+            use_reu_staged=use_reu_staged,
+            double_buffer=double_buffer,
+            audio_reu_pump_active=audio_reu_pump_active,
+            input_smoothing=input_smoothing,
+            sharpen=sharpen,
+            channel_boost=channel_boost,
+            dark_tone_taper=color.dark_tone_taper,
+            gray_penalty=color.gray_penalty,
+            hue_corrections=hue_corrections,
+            hue_corrections_replace=hue_corrections_replace,
+            dither_method=dither_method,
+            dither_strength=dither_strength,
+            perceptual=perceptual,
+            auto_fit_strength=auto_fit_strength,
+            auto_fit_white_level=color.auto_fit_white_level,
+        )
     if name in ("kawari160", "kawari320"):
         kawari_mode = Kawari160DisplayMode if name == "kawari160" else Kawari320DisplayMode
         return kawari_mode(
@@ -457,7 +479,8 @@ def _build_display_mode(
         return BlankDisplayMode(border=border, background=background, use_reu_staged=use_reu_staged)
     raise ValueError(
         f"unknown display mode {name!r} "
-        "(want: hires_edges, hires, petscii, mcm, mhires, kawari160, kawari320, blank)"
+        "(want: hires_edges, hires, petscii, mcm, dmcm, mhires, kawari160, kawari320, "
+        "blank)"
     )
 
 
@@ -808,7 +831,7 @@ def build_wired_display_mode(display: str, wiring: DisplayWiring) -> DisplayMode
     if flicker_tolerance != "off":
         use_reu_staged = False
         double_buffer = False
-    sharpen, sharpen_fitted = resolve_sharpen(color.sharpen, wiring.scene_type)
+    sharpen, sharpen_fitted = resolve_sharpen(color.sharpen, wiring.scene_type, display)
     return _build_display_mode(
         display,
         palette_mode=wiring.palette_mode,
@@ -820,7 +843,7 @@ def build_wired_display_mode(display: str, wiring: DisplayWiring) -> DisplayMode
         audio_reu_pump_active=wiring.audio_reu_pump_active,
         color=color,
         text_double_height=wiring.text_double_height,
-        dither_method=resolve_dither_method(color.dither, wiring.scene_type),
+        dither_method=resolve_dither_method(color.dither, wiring.scene_type, display),
         cell_strategy=resolve_cell_strategy(color.cell_strategy, wiring.scene_type),
         flicker_tolerance=flicker_tolerance,
         motion_smoothing=resolve_motion_smoothing(color.motion_smoothing, wiring.scene_type),
@@ -1178,7 +1201,7 @@ def _validate_slideshow(s: SceneCfg, cfg: Config) -> DisplayMode:
     if display == "blank":
         raise ValueError(
             "slideshow scene cannot use display = 'blank' (no place "
-            "to paint the image — pick mhires/hires/hires_edges/mcm/"
+            "to paint the image — pick mhires/hires/hires_edges/mcm/dmcm/"
             "petscii, or use display = 'random')."
         )
     return _display_mode_for_scene(display, s, cfg)
@@ -1490,7 +1513,7 @@ DITHER_CHOICES: tuple[str, ...] = ("auto", *DITHER_METHODS)
 _STATIC_DITHER_SCENE_TYPES = frozenset({"slideshow"})
 
 
-def resolve_dither_method(dither_setting: str, scene_type: str) -> str:
+def resolve_dither_method(dither_setting: str, scene_type: str, display: str = "") -> str:
     """Resolve [color].dither's `"auto"` to a concrete dither.DITHER_METHODS
     value for a given scene type; an explicit non-auto value passes through
     unchanged (a user may force floyd-steinberg/atkinson, or the older
@@ -1507,7 +1530,12 @@ def resolve_dither_method(dither_setting: str, scene_type: str) -> str:
     frame-to-frame shimmer the way independently-diffused frames would) —
     strictly better than 'ordered' (Bayer) at the same cost, since it drops
     Bayer's visible cross-hatch/grid structure without giving up either
-    property (see dither.py's module docstring)."""
+    property (see dither.py's module docstring).
+
+    dmcm always gets 'ordered', the one method whose pattern its 256
+    characters can hold (see dmcm.py)."""
+    if display == "dmcm" and dither_setting != "none":
+        return DMCM_DITHER
     if dither_setting != "auto":
         return dither_setting
     return "floyd-steinberg" if scene_type in _STATIC_DITHER_SCENE_TYPES else "blue_noise"
@@ -1578,12 +1606,17 @@ def resolve_input_smoothing(setting: str | float, scene_type: str) -> float:
     return VIDEO_INPUT_SMOOTHING if scene_type == "video" else 0.0
 
 
-def resolve_sharpen(setting: str | float, scene_type: str) -> tuple[float, float]:
-    """Resolve [color].sharpen for a scene type into its strength on the stock
-    palette and on a palette fitted to the source; an explicit number is both."""
+def resolve_sharpen(setting: str | float, scene_type: str, display: str) -> tuple[float, float]:
+    """Resolve [color].sharpen for a scene type and display into its strength
+    on the stock palette and on a palette fitted to the source; an explicit
+    number is both."""
     if setting != "auto":
         return float(setting), float(setting)
-    return (VIDEO_SHARPEN if scene_type == "video" else 0.0), 0.0
+    if scene_type != "video":
+        return 0.0, 0.0
+    if display == "dmcm":
+        return DMCM_VIDEO_SHARPEN, DMCM_VIDEO_SHARPEN
+    return VIDEO_SHARPEN, 0.0
 
 
 def _auto_or_unit_error(label: str, name: str, value: str | float) -> str | None:
@@ -1670,7 +1703,7 @@ COLOR_MATCH_CHOICES: tuple[str, ...] = ("auto", *COLOR_MATCH_MODES)
 # modes that make a genuine nearest-of-16 decision. The others pick no colors, so
 # the setting is a no-op and auto resolves to rgb.
 _COLOR_MATCH_AUTO_PERCEPTUAL: frozenset[str] = frozenset(
-    {"mcm", "mhires", "hires", "petscii", "kawari160", "kawari320"}
+    {"mcm", "dmcm", "mhires", "hires", "petscii", "kawari160", "kawari320"}
 )
 
 
@@ -2520,6 +2553,8 @@ def _video_tempo_configured(cfg: Config, mode: DisplayMode) -> float | None:
     """The ``[audio].dac_bitmap_tempo_*`` value set for ``mode``, or None when
     unset: then the scene starts from the backend's figure and follows the
     drain it measures (VideoScene._follow_drain)."""
+    if isinstance(mode, DMCMDisplayMode):
+        return None
     if isinstance(mode, MultiHiresDisplayMode):
         return cfg.audio.dac_bitmap_tempo_mhires
     return cfg.audio.dac_bitmap_tempo_hires
@@ -3258,7 +3293,7 @@ DEFAULT_SLIDESHOW_DIR = "assets/pictures"
 DEFAULT_PROGRAM_DIR = "assets/programs"
 
 # Blank is excluded (no video source); bitmap and char modes all accept a BGR frame.
-SLIDESHOW_RANDOM_DISPLAYS = ("mhires", "hires", "hires_edges", "mcm", "petscii")
+SLIDESHOW_RANDOM_DISPLAYS = ("mhires", "hires", "hires_edges", "mcm", "dmcm", "petscii")
 
 
 def _resolve_slideshow_display(spec: str | None) -> str:
