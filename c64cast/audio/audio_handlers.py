@@ -260,6 +260,10 @@ def encode_floats_to_dac(
 CHUNK_SIZE = 1024
 AUDIO_QUEUE_MAX_BLOBS = 256  # outer cap (per-blob, not per-sample)
 MAX_QUEUED_SAMPLES = 16384  # soft cap (~1.4 s @ 12 kHz)
+# On top of the soft cap for a video's sound, which sets how far ahead its
+# pictures are decoded: ~2.5 s @ 12 kHz with the prebuffer. At ~1.9 s a shot's
+# palette was fitted to 5-9 frames and shots showed the wrong colors.
+VIDEO_EXTRA_QUEUED_SAMPLES = 8192
 PREBUFFER_CHUNKS = 6  # chunks to buffer before starting NMI
 QUEUE_PUT_TIMEOUT_S = 0.2
 BACKPRESSURE_SPIN_S = 0.005  # sleep between full-queue retries
