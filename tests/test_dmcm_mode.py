@@ -170,6 +170,13 @@ class PickCellColorsTest(unittest.TestCase):
         cells[star, :4, 0], cells[star, :4, 1] = 100.0, 0.0
         self.assertEqual(int(pick_cell_colors(cells, np.array([0, 11, 15]))[star]), 1)
 
+    def test_a_clear_preference_outweighs_the_cells_around(self):
+        cells = np.full((SCREEN.N_CELLS, 32, 16), 100.0, dtype=np.float32)
+        cells[:, :, 7] = 0.0
+        red = 12 * SCREEN.W_CHARS + 20
+        cells[red, :, 7], cells[red, :, 2] = 100.0, 0.0
+        self.assertEqual(int(pick_cell_colors(cells, np.array([0, 11, 15]))[red]), 2)
+
 
 class CharsetFitterTest(unittest.TestCase):
     def test_up_to_256_distinct_cells_are_drawn_exactly(self):
