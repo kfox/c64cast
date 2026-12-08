@@ -51,6 +51,7 @@ _CUT_LEVELS = 20.0
 # The share of the error a different shared color has to save to be taken
 # between cuts, since the change recolors the whole screen.
 _SHARED_SWITCH_MARGIN = 0.05
+_NEIGHBOR_CELLS = (3, 3)
 _FIT_PASSES = 3
 _FIT_PASSES_AFTER_CUT = 8
 # How much cheaper, in squared distance summed over a cell, another character
@@ -118,10 +119,13 @@ class SharedColors:
 
 
 def pick_cell_colors(cells: np.ndarray, shared: np.ndarray) -> np.ndarray:
-    """Each cell's own color, one of the first eight."""
+    """Each cell's own color, one of the first eight. What a color costs the
+    cells around counts too: left to itself, a cell of bright skin that is
+    barely nearer white turns into a white block among skin-colored ones."""
     best_shared = cells[:, :, shared].min(axis=2)
     per_color = np.minimum(best_shared[:, :, None], cells[:, :, :N_CELL_COLORS]).sum(axis=1)
-    return per_color.argmin(axis=1)
+    grid = per_color.reshape(SCREEN.H_CHARS, SCREEN.W_CHARS, N_CELL_COLORS)
+    return (grid + cv2.blur(grid, _NEIGHBOR_CELLS)).reshape(per_color.shape).argmin(axis=1)
 
 
 def _assign_chars(

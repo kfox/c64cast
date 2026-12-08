@@ -15,7 +15,7 @@ from c64cast.scenes.setup_progress import bar_style_for
 from c64cast.video.framebuffer import Framebuffer
 from c64cast.video.modes import DMCMDisplayMode
 from c64cast.video.modes.base import DMCM_VIDEO_SHARPEN
-from c64cast.video.modes.dmcm import BAR_CHAR, CharsetFitter
+from c64cast.video.modes.dmcm import BAR_CHAR, CharsetFitter, pick_cell_colors
 from c64cast.video.modes_irq import (
     BANK_SWAP_IRQ_HANDLER_ADDR,
     DD00_BANK_2,
@@ -153,6 +153,22 @@ class ComposeTest(unittest.TestCase):
         faded = mode.apply_fade(buffers)
         self.assertFalse(_shown(faded).any())
         self.assertTrue((faded["color"] & 0x08).all())
+
+
+class PickCellColorsTest(unittest.TestCase):
+    def test_a_near_tie_goes_to_the_color_that_suits_the_cells_around(self):
+        cells = np.full((SCREEN.N_CELLS, 32, 16), 100.0, dtype=np.float32)
+        cells[:, :, 7] = 10.0
+        highlight = 12 * SCREEN.W_CHARS + 20
+        cells[highlight, :, 1] = 9.0
+        self.assertEqual(int(pick_cell_colors(cells, np.array([0, 11, 15]))[highlight]), 7)
+
+    def test_a_cell_unlike_its_neighbors_keeps_its_color(self):
+        cells = np.full((SCREEN.N_CELLS, 32, 16), 100.0, dtype=np.float32)
+        cells[:, :, 0] = 0.0
+        star = 12 * SCREEN.W_CHARS + 20
+        cells[star, :4, 0], cells[star, :4, 1] = 100.0, 0.0
+        self.assertEqual(int(pick_cell_colors(cells, np.array([0, 11, 15]))[star]), 1)
 
 
 class CharsetFitterTest(unittest.TestCase):
