@@ -5269,7 +5269,7 @@ class VideoSceneAudioHoldTest(unittest.TestCase):
         audio = mock.create_autospec(AudioStreamer, instance=True)
         audio.use_reu_pump = False
         scene = self._setup(audio)
-        audio.start_for_external_source.assert_called_once_with(hold=True)
+        audio.start_for_external_source.assert_called_once_with(hold=True, on_held_full=None)
         audio.release_hold.assert_not_called()
         self.assertTrue(scene._audio_held)
 
@@ -5311,7 +5311,7 @@ class VideoSceneAudioHoldTest(unittest.TestCase):
             scene.setup()
         preload.assert_not_called()
         audio.start_for_reu_staged.assert_not_called()
-        audio.start_for_external_source.assert_called_once_with(hold=True)
+        audio.start_for_external_source.assert_called_once_with(hold=True, on_held_full=None)
         # Streamed sound is normalized by the source's own peak scan.
         self.assertIs(source_cls.call_args.kwargs["scan_audio_peak"], True)
         self.assertEqual(

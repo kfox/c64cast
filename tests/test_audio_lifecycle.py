@@ -4013,6 +4013,43 @@ class LifecycleTest(unittest.TestCase):
         s.release_hold()
         self.assertTrue(started.wait(5.0))
 
+    def test_a_push_the_held_start_leaves_no_room_for_says_so(self):
+        s = _make_worker_streamer(chunk_size=32)
+        s.host_dma_servo = False
+        s._max_queued_samples = 32
+        told: list[tuple[int, int]] = []
+
+        def on_held_full() -> None:
+            told.append((threading.get_ident(), s._pushed_count - s._queued_samples))
+            s.release_hold()
+
+        s.start_for_external_source(hold=True, on_held_full=on_held_full)
+        self.addCleanup(_stop_quietly, s)
+        for _ in range(8):
+            self.assertEqual(s.push_samples(np.zeros(32, dtype=np.int16)), 32)
+        primed = PREBUFFER_CHUNKS * 32
+        self.assertEqual(told, [(threading.get_ident(), primed)])
+
+    def _push_into_a_full_queue(self, *, parked: bool, released: bool) -> mock.Mock:
+        s = _make_worker_streamer(chunk_size=32)
+        s._max_queued_samples = 32
+        told = mock.Mock()
+        with mock.patch.object(s, "_start_worker"):
+            s.start_for_external_source(hold=True, on_held_full=told)
+        self.addCleanup(_stop_quietly, s)
+        s._queued_samples = 32
+        s._worker_parked = parked
+        if released:
+            s.release_hold()
+        with mock.patch.object(s, "_backpressure_wait_s", return_value=0.02):
+            self.assertEqual(s.push_samples(np.zeros(32, dtype=np.int16)), 0)
+        return told
+
+    def test_a_full_queue_is_held_full_only_while_the_worker_is_parked_on_the_hold(self):
+        self._push_into_a_full_queue(parked=True, released=False).assert_called()
+        self._push_into_a_full_queue(parked=False, released=False).assert_not_called()
+        self._push_into_a_full_queue(parked=True, released=True).assert_not_called()
+
     def test_stop_ends_a_worker_still_held(self):
         s, started = self._held_worker()
         s.stop()

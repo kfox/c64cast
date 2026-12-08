@@ -22,6 +22,7 @@ from test_hardware_palette import (
 )
 from test_uci import PALETTE_BYTES, PALETTE_RGB, _FakeUltimate
 
+from c64cast.audio.audio import AudioStreamer
 from c64cast.hw import hardware_palette as hp
 from c64cast.hw import uci
 from c64cast.hw.api import Ultimate64API
@@ -198,6 +199,23 @@ class PaletteShotTrackerTest(unittest.TestCase):
     def test_before_the_picture_starts_a_stretch_takes_its_full_fit(self):
         _, rec, _ = _track(_frames((RED, 3), (BLUE, 3)), ready_ahead_s=10.0)
         self.assertEqual(len(rec.ready[0].frames), int(ps.FIT_S * FPS))
+
+    def test_a_stalled_decode_hands_the_first_stretch_over_with_the_frames_it_has(self):
+        _, rec, tracker = _track(_frames((RED, 1)))
+        self.assertEqual(rec.ready, [])
+        tracker.decode_stalled()
+        tracker.decode_stalled()
+        self.assertEqual([len(s.frames) for s in rec.ready], [int(FPS)])
+
+    def test_a_stalled_decode_leaves_a_later_stretch_collecting(self):
+        _, rec, tracker = _track(_frames((RED, 1), (BLUE, 0.5)), min_stretch_s=0.5)
+        tracker.decode_stalled()
+        self.assertEqual([s.pts for s in rec.ready], [0.0])
+
+    def test_a_decode_stalled_before_its_first_frame_hands_nothing_over(self):
+        _, rec, tracker = _track([])
+        tracker.decode_stalled()
+        self.assertEqual(rec.ready, [])
 
     def test_ready_ahead_s_covers_the_load_and_the_fit(self):
         self.assertAlmostEqual(
@@ -863,6 +881,32 @@ class VideoShotWiringTest(unittest.TestCase):
         found = tracker.observe(0.0, picture)
         assert found is not None
         self.assertEqual(found[1].frames[0].shape, picture.shape)
+
+    def test_sound_held_full_loads_the_first_shot_before_setup_returns(self):
+        audio = mock.create_autospec(AudioStreamer, instance=True)
+        audio.use_reu_pump = False
+        audio.effective_rate = 12000.0
+        self.scene.audio = audio
+
+        def decode_until_the_sound_is_full(**_kw) -> None:
+            source = self.scene.source
+            assert source is not None
+            assert isinstance(source.shot_tracker, ps.PaletteShotTracker)
+            for i, frame in enumerate(_frames((RED, 1))):
+                source.shot_tracker.observe(i / FPS, frame)
+            audio.start_for_external_source.call_args.kwargs["on_held_full"]()
+
+        with (
+            mock.patch("c64cast.scenes.scenes.AVFileSource") as source_cls,
+            mock.patch("c64cast.scenes.scenes.FIRST_SHOT_PALETTE_WAIT_S", 5.0),
+            self.assertLogs("c64cast.scenes.scenes", level="INFO"),
+        ):
+            source_cls.return_value.start.side_effect = decode_until_the_sound_is_full
+            self.scene.setup()
+        self.addCleanup(self.scene.teardown)
+        pusher = self.scene._shot_pusher
+        assert pusher is not None
+        self.assertTrue(pusher.wait_loaded(0.0))
 
     def test_off_keeps_one_palette_per_video(self):
         self.scene._color.hardware_palette_shots = False

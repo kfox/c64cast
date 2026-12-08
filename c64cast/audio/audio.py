@@ -394,6 +394,8 @@ class AudioStreamer:
         # _pending_arm. Set by stop() too, so a parked worker never outlives it.
         self._start_hold = threading.Event()
         self._start_hold.set()
+        self._worker_parked = False
+        self._on_held_full: Callable[[], None] | None = None
         self._pending_arm: Callable[[], None] | None = None
         self._release_lock = threading.Lock()
         # A failed install's $0314 restore that never confirmed: stop() owes
@@ -1382,6 +1384,7 @@ class AudioStreamer:
 
                 bytes_prebuffered += n
                 if bytes_prebuffered >= prebuffer_bytes:
+                    self._worker_parked = True
                     while current() and not self._start_hold.wait(timeout=0.05):
                         pass
                     if not current():
@@ -1706,6 +1709,11 @@ class AudioStreamer:
         of a 44.1 kHz WAV at 12 kHz)."""
         return QUEUE_PUT_TIMEOUT_S + (n + 2 * self.chunk_size) / self.effective_rate
 
+    def _tell_if_held_full(self) -> None:
+        held = self._worker_parked and not self._start_hold.is_set()
+        if held and self._on_held_full is not None:
+            self._on_held_full()
+
     def _encode_and_enqueue(
         self, floats: np.ndarray, block_on_full: bool = False, *, epoch: int | None = None
     ) -> int:
@@ -1758,6 +1766,7 @@ class AudioStreamer:
             ):
                 if time.monotonic() >= deadline:
                     return 0
+                self._tell_if_held_full()
                 time.sleep(BACKPRESSURE_SPIN_S)
         # Drop the blob if a splice cut while we encoded or waited for
         # capacity: the worker would only discard it.
@@ -2711,15 +2720,21 @@ class AudioStreamer:
             f"{last_err}"
         )
 
-    def start_for_external_source(self, *, hold: bool = False) -> None:
+    def start_for_external_source(
+        self, *, hold: bool = False, on_held_full: Callable[[], None] | None = None
+    ) -> None:
         """Bring up NMI + worker without an input thread. Caller feeds samples
         via push_samples().
 
         With ``hold`` the worker primes the ring but leaves the NMI off until
         :meth:`release_hold`, and ``position_seconds`` reads 0 meanwhile: a
         video scene holds the sound until its first frame is on screen, so the
-        clock starts from the picture."""
+        clock starts from the picture. ``on_held_full`` is called on the
+        producer's thread, more than once, while a push waits for room that
+        only the release will make."""
         self._listen_mode = False
+        self._worker_parked = False
+        self._on_held_full = on_held_full
         self._upload_nmi_and_buffers()
         self.reset_position()
         if hold:

@@ -1832,7 +1832,13 @@ class VideoScene(MediaFileMixin, Scene):
             self.source.start(audio_push=None)
         elif has_audio:
             assert isinstance(self.audio, AudioStreamer)
-            self.audio.start_for_external_source(hold=True)
+            tracker = self.source.shot_tracker
+            self.audio.start_for_external_source(
+                hold=True,
+                on_held_full=(
+                    tracker.decode_stalled if isinstance(tracker, PaletteShotTracker) else None
+                ),
+            )
             self._audio_held = True
             self.source.start(
                 audio_push=self.audio.push_samples,

@@ -123,6 +123,13 @@ class PaletteShotTracker:
         self._recent.clear()
         self._restarted = True
 
+    def decode_stalled(self) -> None:
+        """No frame follows until the picture starts. Hands over the first
+        stretch, which the picture waits for, with the frames it has; a later
+        one goes on collecting once the decode does."""
+        if self._shot is not None and self._shot.starts_over:
+            self._finish()
+
     def observe(
         self, pts: float, frame_bgr: np.ndarray, shown_pts: float | None = None
     ) -> tuple[float, PaletteShot] | None:
