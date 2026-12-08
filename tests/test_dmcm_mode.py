@@ -27,7 +27,12 @@ from c64cast.video.modes_irq import (
     REU_VIDEO_BITMAP_BASE,
     dmcm_bank_swap_irq_handler,
 )
-from c64cast.video.palette import C64_PALETTE_BGR, PERCEPTUAL_DIST_SCALE
+from c64cast.video.palette import (
+    C64_PALETTE_BGR,
+    PERCEPTUAL_DIST_SCALE,
+    active_host_palette_name,
+    set_host_palette,
+)
 
 
 def _bands(*colors: int) -> np.ndarray:
@@ -79,6 +84,16 @@ class ComposeTest(unittest.TestCase):
         mode = _exact_mode()
         mode.compose(_bands(8, 9, 10))
         self.assertEqual(set(mode.compose(_bands(13, 14, 15))["bg"].tolist()), {13, 14, 15})
+
+    def test_a_new_palette_is_fitted_like_a_cut(self):
+        mode, frame = _exact_mode(), _bands(8, 9, 10)
+        stock = C64_PALETTE_BGR.copy()
+        self.addCleanup(set_host_palette, stock, name=active_host_palette_name())
+        mode.compose(frame)
+        moved = stock.copy()
+        moved[[8, 9, 10, 13, 14, 15]] = stock[[13, 14, 15, 8, 9, 10]]
+        set_host_palette(moved)
+        self.assertEqual(set(mode.compose(frame)["bg"].tolist()), {13, 14, 15})
 
     def test_a_revisited_scene_starts_over(self):
         mode, fresh = _exact_mode(), _exact_mode()

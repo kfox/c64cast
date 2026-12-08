@@ -28,7 +28,7 @@ from c64cast.video.modes_irq import (
     dmcm_bank_swap_irq_handler,
     push_mhires_via_reu,
 )
-from c64cast.video.palette import PERCEPTUAL_DIST_SCALE, build_fade_lut
+from c64cast.video.palette import PERCEPTUAL_DIST_SCALE, build_fade_lut, palette_generation
 
 from .base import DMCMComposeBuffers, sharpen_edges, smooth_still_pixels
 from .bitmap import BitmapDisplayMode, engage_bitmap_mode
@@ -222,6 +222,7 @@ class DMCMDisplayMode(ShapedPixelDisplayMode, BitmapDisplayMode):
         self._last_input: np.ndarray | None = None
         self._shared = SharedColors()
         self._charset = CharsetFitter()
+        self._pal_generation = palette_generation()
 
     def setup(self, api: C64Backend) -> None:
         super().setup(api)
@@ -274,7 +275,14 @@ class DMCMDisplayMode(ShapedPixelDisplayMode, BitmapDisplayMode):
         img = cv2.resize(frame, self.frame_target_size, interpolation=cv2.INTER_AREA)
         flat = self.quantizer_input(img).reshape(-1, 3)
         last = self._last_input
-        cut = last is None or float(np.abs(flat - last).mean()) > _CUT_LEVELS
+        generation = palette_generation()
+        # A palette fitted to a dissolve, or pushed late, arrives with no cut.
+        cut = (
+            last is None
+            or generation != self._pal_generation
+            or float(np.abs(flat - last).mean()) > _CUT_LEVELS
+        )
+        self._pal_generation = generation
         if self._input_smoothing > 0.0:
             flat = smooth_still_pixels(flat, last, self._input_smoothing, self.frame_target_size)
         self._last_input = flat
