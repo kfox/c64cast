@@ -18,6 +18,7 @@ import sys
 import threading
 import time
 import unittest
+from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest import mock
@@ -4053,7 +4054,10 @@ class LifecycleTest(unittest.TestCase):
         s._worker_parked = parked
         if released:
             s.release_hold()
-        with mock.patch.object(s, "_backpressure_wait_s", return_value=0.02):
+        with (
+            mock.patch.object(s, "_backpressure_wait_s", return_value=0.02),
+            mock.patch("c64cast.audio.audio.time.sleep", side_effect=lambda _: s.release_hold()),
+        ):
             self.assertEqual(s.push_samples(np.zeros(32, dtype=np.int16)), 0)
         return told
 
@@ -4061,6 +4065,50 @@ class LifecycleTest(unittest.TestCase):
         self._push_into_a_full_queue(parked=True, released=False).assert_called()
         self._push_into_a_full_queue(parked=False, released=False).assert_not_called()
         self._push_into_a_full_queue(parked=True, released=True).assert_not_called()
+
+    def _push_through_a_long_hold(self, s: AudioStreamer, make_room: Callable[[], object]) -> int:
+        with mock.patch.object(s, "_start_worker"):
+            s.start_for_external_source(hold=True)
+        self.addCleanup(_stop_quietly, s)
+        now = 100.0
+
+        def sleep(_seconds: float) -> None:
+            nonlocal now
+            now += 1.0
+            if now == 110.0:
+                s.release_hold()
+                make_room()
+
+        with (
+            mock.patch("c64cast.audio.audio.time.monotonic", side_effect=lambda: now),
+            mock.patch("c64cast.audio.audio.time.sleep", side_effect=sleep),
+        ):
+            return s.push_samples(np.zeros(32, dtype=np.int16))
+
+    def test_extra_queue_room_is_for_the_blocking_push_alone(self):
+        s = _make_worker_streamer(chunk_size=32)
+        s._max_queued_samples = 32
+        with mock.patch.object(s, "_start_worker"):
+            s.start_for_external_source(extra_queued_samples=32)
+        self.addCleanup(_stop_quietly, s)
+        blob = np.zeros(32, dtype=np.float32)
+        with mock.patch.object(s, "_backpressure_wait_s", return_value=0.0):
+            self.assertEqual(s._encode_and_enqueue(blob), 32)
+            self.assertEqual(s._encode_and_enqueue(blob), 0)
+            self.assertEqual(s._encode_and_enqueue(blob, block_on_full=True), 32)
+            self.assertEqual(s._encode_and_enqueue(blob, block_on_full=True), 0)
+
+    def test_a_push_waiting_for_samples_to_drain_outlasts_the_held_start(self):
+        s = _make_worker_streamer(chunk_size=32)
+        s._max_queued_samples = s._queued_samples = 32
+        accepted = self._push_through_a_long_hold(s, lambda: setattr(s, "_queued_samples", 0))
+        self.assertEqual(accepted, 32)
+
+    def test_a_push_waiting_for_a_blob_slot_outlasts_the_held_start(self):
+        s = _make_worker_streamer(chunk_size=32)
+        s.q = queue.Queue(maxsize=1)
+        s.q.put((0, b""))
+        self.assertEqual(self._push_through_a_long_hold(s, s.q.get_nowait), 32)
 
     def test_stop_ends_a_worker_still_held(self):
         s, started = self._held_worker()

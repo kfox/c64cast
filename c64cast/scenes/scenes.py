@@ -32,6 +32,7 @@ from c64cast.audio.audio_handlers import (
     INT16_FULL_SCALE,
     REU_AUDIO_MAX_BYTES,
     REU_PUMP_CHUNK_SIZE_HEAVY_BUS,
+    VIDEO_EXTRA_QUEUED_SAMPLES,
     encode_floats_to_dac,
 )
 from c64cast.audio.audio_servo import NMI_BITMAP_SEED_MODES
@@ -1834,7 +1835,11 @@ class VideoScene(MediaFileMixin, Scene):
             self.source.start(audio_push=None)
         elif has_audio:
             assert isinstance(self.audio, AudioStreamer)
-            self.audio.start_for_external_source(hold=True, on_held_full=on_held_full)
+            self.audio.start_for_external_source(
+                hold=True,
+                on_held_full=on_held_full,
+                extra_queued_samples=VIDEO_EXTRA_QUEUED_SAMPLES,
+            )
             self._audio_held = True
             self.source.start(
                 audio_push=self.audio.push_samples,
@@ -2129,6 +2134,10 @@ class VideoScene(MediaFileMixin, Scene):
                 return True
         # Through a resync splice's hold this is the target, ahead of clock_s.
         frame_clock_s = tr.target_clock_s(clock_s)
+        if self._audio_held:
+            # The held clock waits for this frame, so it never reaches a first
+            # PTS above 0, common where the video stream starts a frame late.
+            frame_clock_s = max(frame_clock_s, self.source.next_frame_pts or 0.0)
         img = self.source.current_frame(frame_clock_s)
         if img is None:
             return True  # still pre-rolling

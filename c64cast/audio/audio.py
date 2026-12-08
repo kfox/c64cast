@@ -473,6 +473,7 @@ class AudioStreamer:
         # MAX_QUEUED_SAMPLES caps the buffer so a stalled consumer cannot
         # accumulate a wall of stale audio.
         self._max_queued_samples = MAX_QUEUED_SAMPLES
+        self._extra_queued_samples = 0
         # Set by end_input() once the producer has pushed its last sample for
         # now. A producer that ends short of the prebuffer would otherwise
         # leave the worker waiting for it forever, the NMI never started and
@@ -1725,11 +1726,13 @@ class AudioStreamer:
         acquisitions/sec on a 44.1 kHz PyAV stream; this is one per
         producer call (~10-40/sec).
 
-        block_on_full: if True, block for queue capacity, up to the drain bound (used
+        block_on_full: if True, block for queue capacity, up to the drain bound,
+        counted from the release of a held start (used
         by the PyAV push path so the demuxer naturally throttles). If
         False, drop the whole blob when full (mic path, where the
         sounddevice callback is real-time and can't block). Backpressure
-        is counted in samples (not blobs) against self._max_queued_samples.
+        is counted in samples (not blobs) against self._max_queued_samples,
+        plus self._extra_queued_samples for a blocking push.
 
         epoch: the caller's capture, taken before its own ``running`` check,
         or a producer's own (see :meth:`push_samples`). Captured here instead,
@@ -1749,7 +1752,8 @@ class AudioStreamer:
         payload = vol.tobytes()
         # Reading _queued_samples unlocked races the worker's decrement; the
         # worst case is one blob over what is already a soft cap.
-        if self._queued_samples + n > self._max_queued_samples:
+        cap = self._max_queued_samples + (self._extra_queued_samples if block_on_full else 0)
+        if self._queued_samples + n > cap:
             if not block_on_full:
                 return 0
             # monotonic, like every other deadline here: a wall-clock step would
@@ -1759,11 +1763,9 @@ class AudioStreamer:
             # `self._queued_samples and` admits a blob bigger than the whole
             # cap once the queue drains. Without it the condition never clears
             # however empty the queue gets, and the caller returns 0 forever.
-            while (
-                self._queued_samples
-                and self._queued_samples + n > self._max_queued_samples
-                and self.running
-            ):
+            while self._queued_samples and self._queued_samples + n > cap and self.running:
+                if not self._start_hold.is_set():
+                    deadline = time.monotonic() + self._backpressure_wait_s(n)
                 if time.monotonic() >= deadline:
                     return 0
                 self._tell_if_held_full()
@@ -1794,6 +1796,8 @@ class AudioStreamer:
                     return n
                 except queue.Full:
                     pass
+            if not self._start_hold.is_set():
+                put_deadline = time.monotonic() + QUEUE_PUT_TIMEOUT_S
             if not block_on_full or time.monotonic() >= put_deadline:
                 break
             self._tell_if_held_full()
@@ -2722,7 +2726,11 @@ class AudioStreamer:
         )
 
     def start_for_external_source(
-        self, *, hold: bool = False, on_held_full: Callable[[], None] | None = None
+        self,
+        *,
+        hold: bool = False,
+        on_held_full: Callable[[], None] | None = None,
+        extra_queued_samples: int = 0,
     ) -> None:
         """Bring up NMI + worker without an input thread. Caller feeds samples
         via push_samples().
@@ -2732,8 +2740,11 @@ class AudioStreamer:
         video scene holds the sound until its first frame is on screen, so the
         clock starts from the picture. ``on_held_full`` is called on the
         producer's thread, more than once, while a push waits for room that
-        only the release will make."""
+        only the release will make. ``extra_queued_samples`` raises the cap on
+        what push_samples() may queue, for a producer that has to run further
+        ahead."""
         self._listen_mode = False
+        self._extra_queued_samples = extra_queued_samples
         self._worker_parked = False
         self._on_held_full = on_held_full
         self._upload_nmi_and_buffers()
@@ -3135,7 +3146,8 @@ class AudioStreamer:
 
         Returns the samples enqueued: 0 once stopped, or when the queue stayed
         full past ``QUEUE_PUT_TIMEOUT_S`` plus the worker's drain time for the
-        blob, and the blob was dropped."""
+        blob, counted from the release of a held start, and the blob was
+        dropped."""
         # Ahead of the running check, which stop()'s bump precedes: a stop()
         # that lands after the check finds this capture already stale. A
         # producer's own is older still.

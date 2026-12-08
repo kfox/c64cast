@@ -2362,6 +2362,12 @@ class AVFileSource:
             return shot
 
     @property
+    def next_frame_pts(self) -> float | None:
+        """The oldest buffered frame's PTS, None with nothing decoded yet."""
+        with self._lock:
+            return self._video_buf[0][0] if self._video_buf else None
+
+    @property
     def video_buffer_depth(self) -> int:
         """Number of decoded frames waiting ahead of the consumer. Read by the
         A/V-lag telemetry: a depth that stays near 0 while the lag grows is the

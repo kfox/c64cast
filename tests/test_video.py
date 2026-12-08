@@ -24,7 +24,7 @@ from _fakes import FakeAPI, FrozenClock, mock_backend
 from c64cast.app.config import ColorCfg
 from c64cast.audio import sampler as sampler_mod
 from c64cast.audio.audio import AudioStreamer, PumpInstallError
-from c64cast.audio.audio_handlers import CHUNK_SIZE, PREBUFFER_CHUNKS
+from c64cast.audio.audio_handlers import CHUNK_SIZE, PREBUFFER_CHUNKS, VIDEO_EXTRA_QUEUED_SAMPLES
 from c64cast.audio.audio_servo import HOST_DMA_SERVO_TARGET_GAP
 from c64cast.audio.sampler import DEFAULT_LEAD_SECONDS, UltimateAudioSampler
 from c64cast.audio.splice import FlushCut
@@ -914,6 +914,7 @@ class _StubSource:
         self.accepts_seeks = True
         self.last_frame_pts = 0.0
         self.video_buffer_depth = 0
+        self.next_frame_pts: float | None = 0.0
         self.demux_ended = False
         self.seeks: list[float] = []
         self.exacts: list[bool] = []
@@ -5291,7 +5292,9 @@ class VideoSceneAudioHoldTest(unittest.TestCase):
         audio = mock.create_autospec(AudioStreamer, instance=True)
         audio.use_reu_pump = False
         scene = self._setup(audio)
-        audio.start_for_external_source.assert_called_once_with(hold=True, on_held_full=None)
+        audio.start_for_external_source.assert_called_once_with(
+            hold=True, on_held_full=None, extra_queued_samples=VIDEO_EXTRA_QUEUED_SAMPLES
+        )
         audio.release_hold.assert_not_called()
         self.assertTrue(scene._audio_held)
 
@@ -5333,7 +5336,9 @@ class VideoSceneAudioHoldTest(unittest.TestCase):
             scene.setup()
         preload.assert_not_called()
         audio.start_for_reu_staged.assert_not_called()
-        audio.start_for_external_source.assert_called_once_with(hold=True, on_held_full=None)
+        audio.start_for_external_source.assert_called_once_with(
+            hold=True, on_held_full=None, extra_queued_samples=VIDEO_EXTRA_QUEUED_SAMPLES
+        )
         # Streamed sound is normalized by the source's own peak scan.
         self.assertIs(source_cls.call_args.kwargs["scan_audio_peak"], True)
         self.assertEqual(
@@ -5416,6 +5421,26 @@ class VideoSceneAudioHoldTest(unittest.TestCase):
         self._process(scene, events, now=scenes.AUDIO_HOLD_MAX_S * 0.5)
         self.assertEqual(events, [])
         self.assertTrue(scene._audio_held)
+
+    def test_a_first_frame_stamped_after_the_sound_starts_shows_at_once(self):
+        scene, _, events = self._held_scene()
+        img = np.zeros((200, 320, 3), dtype=np.uint8)
+        src = _make_av_source_stub([(0.033, img), (0.067, img)], eof=False)
+        scene.source = src
+        self._process(scene, events)
+        self.assertEqual(events, ["render", "release"])
+        self.assertEqual(src.last_frame_pts, 0.033)
+
+    def test_a_first_frame_decoded_after_the_cap_waits_for_its_stamp(self):
+        scene, audio, events = self._held_scene()
+        img = np.zeros((200, 320, 3), dtype=np.uint8)
+        scene.source = _make_av_source_stub([(4.0, img), (4.033, img)], eof=False)
+        late = scenes.AUDIO_HOLD_MAX_S + 0.1
+        self._process(scene, events, now=late)
+        self.assertEqual(events, ["release"])
+        audio._position = 4.0
+        self._process(scene, events, now=late)
+        self.assertEqual(events, ["release", "render"])
 
     def test_a_source_with_no_first_frame_gets_its_sound_after_the_cap(self):
         scene, _, events = self._held_scene()
