@@ -829,6 +829,17 @@ def _coarse_to_fine(count: int) -> Iterator[int]:
     yield 0
 
 
+def _budgeted_order(count: int) -> list[int]:
+    """`_coarse_to_fine`, with the samples no budget cuts short in timeline
+    order but for the first two, which are swapped. A server without Range
+    support fails the first jump back, and everything read up to there is read
+    again by the sequential fallback."""
+    order = list(_coarse_to_fine(count))
+    always = sorted(order[:_PRESCAN_MIN_SAMPLES])
+    always[:2] = always[1::-1]
+    return always + order[_PRESCAN_MIN_SAMPLES:]
+
+
 def _budget_spent(deadline: float | None, taken: int) -> bool:
     return deadline is not None and taken >= _PRESCAN_MIN_SAMPLES and time.monotonic() >= deadline
 
@@ -855,14 +866,17 @@ def _seek_sample_frames(
     scan of a long/4K source is decode-bound and scales with the whole file).
 
     Past ``deadline`` (``time.monotonic``) it stops once it has
-    `_PRESCAN_MIN_SAMPLES`."""
+    `_PRESCAN_MIN_SAMPLES`. A jump back that lands later drops the deadline:
+    FFmpeg reads an MKV from a server without Range support straight on
+    through every seek, so stopping early would sample only its opening."""
     time_base = v_stream.time_base
     if not time_base:
         return 0
     start_time = v_stream.start_time or 0
     plan = _DecodePlan(decode_target)
     taken = 0
-    for n in range(max_samples) if deadline is None else _coarse_to_fine(max_samples):
+    last: tuple[int, int] | None = None
+    for n in range(max_samples) if deadline is None else _budgeted_order(max_samples):
         # Interval midpoints, so the last target is not at/after EOF, where it
         # can decode to nothing.
         target_s = (n + 0.5) / max_samples * duration_s
@@ -871,6 +885,9 @@ def _seek_sample_frames(
         frame = next(_video_frames(container, path, v_stream), None)
         if frame is None:
             continue
+        if last is not None and n < last[0] and frame.pts > last[1]:
+            deadline = None
+        last = (n, frame.pts)
         img = _frame_to_picture(frame, plan)
         for acc in accumulators:
             acc.add(img)
@@ -958,8 +975,8 @@ def scan_video_samples(
     the fraction can end short of 1.0 — callers mark their own completion.
 
     ``budget_s`` stops the sampling that long after the open, once it has
-    `_PRESCAN_MIN_SAMPLES`. A source with a length that cannot seek is read to
-    its end anyway: its opening alone would set the colors of the whole video.
+    `_PRESCAN_MIN_SAMPLES`. It does not apply to a source with a length that
+    cannot seek: its opening alone would set the colors of the whole video.
     """
     if not accumulators or not ensure_pyav():
         return False

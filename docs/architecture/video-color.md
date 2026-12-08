@@ -88,7 +88,7 @@ Short clips pay a small per-seek overhead — an accepted trade for bounding the
 
 **Duration and fallback.** Duration comes from the stream (`v_stream.duration × time_base`), else the container (`container.duration / av.time_base`). When neither is known (a live or unbounded stream), or seeking raises (a non-seekable input), it re-opens and falls back to the original sequential-decode stride (`_decode_sample_frames`), so nothing regresses on sources that can't seek.
 
-**Network inputs get a time budget.** Each jump there costs a request, and 120 of them held an archive.org 720p MP4 at the progress bar for 40 s. A scene's pre-scan (`prescan_source_color`) therefore stops `_REMOTE_PRESCAN_S` (3 s) after the open on any input `_is_local_file` does not call local, once it has `_PRESCAN_MIN_SAMPLES` (9). It takes its samples in bit-reversed order (`_coarse_to_fine`), so the ones it got to are spread over the whole video, with the opening last because it is often black.
+**Network inputs get a time budget.** Each jump there costs a request, and 120 of them held an archive.org 720p MP4 at the progress bar for 40 s. A scene's pre-scan (`prescan_source_color`) therefore stops `_REMOTE_PRESCAN_S` (3 s) after the open on any input `_is_local_file` does not call local, once it has `_PRESCAN_MIN_SAMPLES` (9). It takes its samples in bit-reversed order (`_coarse_to_fine`), so the ones it got to are spread over the whole video, with the opening last because it is often black. The nine it always takes go in timeline order with the first two swapped (`_budgeted_order`): a server without Range support fails the first jump back, and in plain bit-reversed order that came after reading half the file, which the sequential fallback then read again.
 
 The minimum is there for the auto-fit, which a fitted `hardware_palette` keeps for the whole video. Against the full scan, over a collection of music videos, film clips and commercials:
 
@@ -100,7 +100,7 @@ The minimum is there for the auto-fit, which a fitted `hardware_palette` keeps f
 
 archive.org opens a new connection for each jump, about a second each, so it stops at the minimum, while a fast CDN finishes all 120 inside the budget.
 
-A stream with no length is held to the same budget in its sequential decode. One that reports a length but cannot seek is still read to its end, because its opening alone, often a fade from black, would set the fit for the whole video. `--suggest-palette` calls `scan_video_samples` without a budget.
+A stream with no length is held to the same budget in its sequential decode. One that reports a length but cannot seek has no budget, because its opening alone, often a fade from black, would set the fit for the whole video. That shows in one of two ways: the seek or the read after it raises (MP4), or FFmpeg reads straight on to the next keyframe (MKV), which `_seek_sample_frames` sees as a jump back that lands later. `--suggest-palette` calls `scan_video_samples` without a budget.
 
 Both paths share `_frame_to_scan_bgr`, the decode-time downscale above, and one decode pass serves force_palette and auto_fit alike.
 

@@ -3695,6 +3695,17 @@ class ScanVideoSamplesTest(unittest.TestCase):
             self.assertTrue(scan_video_samples(self._make(), [acc], 18, budget_s=4.0))
         self.assertEqual({self._dominant(m) for m in acc.means}, {"r", "g", "b"})
 
+    def test_a_video_read_straight_on_through_its_seeks_has_no_budget(self):
+        acc = self._tick_per_sample(1.0)
+        with mock.patch.object(video_mod, "_seek"):
+            self.assertTrue(scan_video_samples(self._make(), [acc], budget_s=4.0))
+        self.assertEqual({self._dominant(m) for m in acc.means}, {"r", "g", "b"})
+
+    def test_a_budgeted_scan_jumps_back_before_it_reads_far(self):
+        order = video_mod._budgeted_order(120)
+        self.assertEqual(order[:2], [16, 8])
+        self.assertEqual(sorted(order), list(range(120)))
+
     def test_only_a_network_input_gets_a_prescan_budget(self):
         with mock.patch.object(video_mod, "scan_video_samples", return_value=False) as scan:
             for path, budget in (
