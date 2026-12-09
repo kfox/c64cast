@@ -781,17 +781,17 @@ class WaveformScene(VoiceScopeRenderer, Scene):
 
     @property
     def wled_label(self) -> str:
-        # A multi-entry pool re-picks each setup(), so self.name is a moving
+        # An unnamed multi-entry pool re-picks each setup(), so self.name is a moving
         # target: a stable pool label keeps the WLED dropdown from churning and
         # keeps a preset named from it from promising one tune.
-        if len(self._candidates) > 1:
+        if len(self._candidates) > 1 and not self.name_pinned:
             return "SID: random pool"
         return self.name
 
     def _repick_sid(self) -> bool:
         """Multi-entry pool: re-pick + load a tune so directories rotate
         between iterations, then refresh derived state (duration, title row,
-        scene name — with the SID's embedded title, extension-stripped
+        content name — with the SID's embedded title, extension-stripped
         basename fallback) to reflect it. Returns False if every candidate
         was rejected / the directory is now empty."""
         self._adopt_live_duration()
@@ -804,7 +804,7 @@ class WaveformScene(VoiceScopeRenderer, Scene):
         self._pick_held = True
         self._set_derived_duration(float(self._resolve_duration_for_current_sid()))
         name = self.header.name.strip() or os.path.splitext(os.path.basename(self._sid_file))[0]
-        self.name = f"SID: {name} #{self.song}"
+        self.name_after_content(f"SID: {name} #{self.song}")
         return True
 
     def prepare_next(self) -> None:

@@ -105,7 +105,9 @@ Three fields are common to every scene, whatever its type:
   `--describe scene:video` for everything a particular type accepts.
 
 - **`name`** is what the scene is called. It appears on the card between
-  scenes, so it is worth setting to something readable.
+  scenes, so it is worth setting to something readable. Without one, a scene
+  that plays files is named after the file, or after the page's title for a
+  video from a URL.
 
 - **`duration_s`** is how many seconds it runs before the playlist moves on.
   Video scenes are the exception: they play until the video ends, and setting

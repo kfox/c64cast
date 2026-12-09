@@ -182,7 +182,7 @@ def _video_source(scene: Scene) -> dict[str, Any]:
         # is legitimately reached with a `user:token@` URL.
         "url": scene_factory.redact_media_spec(link) if is_url else None,
         "local_file": None if is_url or not filepath else os.path.basename(filepath),
-        "title": getattr(scene, "name", None),
+        "title": getattr(scene, "content_name", None),
     }
     if is_url:
         resolved = getattr(scene, "source_info", None)
