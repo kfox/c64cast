@@ -13,6 +13,7 @@ URL is. These tests hold each converged seam to one implementation.
 
 from __future__ import annotations
 
+import math
 import os
 import sys
 import tempfile
@@ -301,6 +302,19 @@ class BigTextReuPumpRefusalTest(unittest.TestCase):
     def test_a_single_system_build_is_refused(self):
         with self.assertRaisesRegex(ValueError, "use_reu_pump"):
             self._build_blank(is_ensemble=False)
+
+
+class VideoDurationWiringTest(unittest.TestCase):
+    def test_only_a_positive_duration_limits_a_video(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            clip = os.path.join(tmp, "clip.mp4")
+            open(clip, "wb").close()
+            for configured, expected in ((None, math.inf), (0.0, math.inf), (12.5, 12.5)):
+                with self.subTest(configured=configured):
+                    s = SceneCfg(type="video", file=clip, duration_s=configured)
+                    with mock.patch.object(scene_factory, "ensure_pyav", return_value=True):
+                        scene = scene_factory.build_scene(s, Config(), _api(), None, None)
+                    self.assertEqual(scene.duration_s, expected)
 
 
 class InterleavedVideoWiringTest(unittest.TestCase):

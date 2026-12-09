@@ -95,9 +95,9 @@ display = "mhires"
 file = "~/Videos/clip.mp4"
 ```
 
-Note the absence of `duration_s`. A video scene runs for exactly as long as
-the video does, and setting a duration on one is rejected rather than
-quietly ignored, because the two ideas conflict.
+Note the absence of `duration_s`. Without one, a video scene runs for exactly
+as long as the video does. Set it to stop sooner: the scene ends when the
+video does or after `duration_s` seconds, whichever comes first.
 
 Video is where c64cast works hardest. Each frame is decoded, scaled, color
 corrected and quantized into whatever the display mode allows, then written

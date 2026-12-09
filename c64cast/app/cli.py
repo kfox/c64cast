@@ -224,7 +224,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--duration",
         type=float,
         default=None,
-        help="Seconds for quick-playback scenes that honor it (waveform/slideshow).",
+        help="Seconds each quick-playback video, audio, SID or slideshow scene plays; "
+        "a video or audio file that ends sooner ends its scene.",
     )
 
     v = p.add_argument_group("video input")

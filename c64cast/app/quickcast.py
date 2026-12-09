@@ -137,10 +137,10 @@ _TIMESTR_HMS_RE = re.compile(r"^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$", re.IGNORECA
 # scene_factory._resolve_slideshow_display).
 _DEFAULT_VIDEO_DISPLAY = "mhires"
 
-# Scene types that accept a `duration_s` override from `-t/--duration`. Video
-# rejects it outright; launcher would read it as an idle timeout. "audio" honors
-# it as a cap over the track's natural length.
-_DURATION_TYPES = ("waveform", "slideshow", "audio")
+# Scene types that accept a `duration_s` override from `-t/--duration`.
+# Launcher would read it as an idle timeout. "audio" and "video" honor it as a
+# cap over the track's or video's natural length.
+_DURATION_TYPES = ("waveform", "slideshow", "audio", "video")
 
 
 def _is_url(arg: str) -> bool:
@@ -415,14 +415,14 @@ def resolve_video_url(url: str) -> ResolvedMedia:
     return dataclasses.replace(media, start_s=_parse_start_offset(url))
 
 
-def classify_url(arg: str, *, display: str | None) -> SceneCfg:
+def classify_url(arg: str, *, display: str | None, duration_s: float | None = None) -> SceneCfg:
     """Turn a URL argument into a video SceneCfg.
 
     The URL is stored **verbatim**; it is resolved (yt-dlp) and audio-rejected
     later in :func:`c64cast.app.scene_factory.build_scene` — the single resolution path
     shared with config-driven runs. The ``t=``/``start=`` timestamp is parsed
     here (offline) so it rides onto the SceneCfg's ``start_s``."""
-    scene = _make_scene("video", arg, display=display, duration_s=None)
+    scene = _make_scene("video", arg, display=display, duration_s=duration_s)
     start_s = _parse_start_offset(arg)
     if start_s:
         scene.start_s = start_s
@@ -454,7 +454,7 @@ def build_config(args: argparse.Namespace) -> Config:
     scenes: list[SceneCfg] = []
     for arg in args.inputs:
         if _is_url(arg):
-            scenes.append(classify_url(arg, display=args.display))
+            scenes.append(classify_url(arg, display=args.display, duration_s=args.duration))
         else:
             scenes.append(classify_local(arg, display=args.display, duration_s=args.duration))
     cfg.scenes = scenes

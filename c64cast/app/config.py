@@ -1243,10 +1243,13 @@ class SceneCfg:
             "they're the only scene, else 30s; waveform = song length or 180s; "
             'generative with audio_source = "file" = the track\'s length, '
             "or 30s when the container reports none; everything else = 30s). "
-            "Video scenes reject this (they run until the file ends). "
+            "Video plays until it ends or for duration_s, whichever is shorter, "
+            "counted from its first picture and not while it is frozen; unset "
+            "or 0 = to the end. "
             "For launcher this is the idle timeout (reset by player input).",
             "applies_to": (
                 "webcam",
+                "video",
                 "blank",
                 "waveform",
                 "midi",
@@ -3758,7 +3761,8 @@ def clip_scene_cfg(clip: dict[str, Any]) -> SceneCfg:
     `loop` and `duration_s` interact: a looping clip of a continuous type
     (`_CLIP_CONTINUOUS_TYPES`) is forced to ``duration_s = 0`` (run forever) so
     it holds until another clip fires; the launch engine re-runs any other
-    finished clip instead (video rejects duration_s). A one-shot clip keeps its scene-type default duration."""
+    finished clip instead, so a looping video clip with a `duration_s` repeats
+    its opening. A one-shot clip keeps its scene-type default duration."""
     scene_keys = {k: v for k, v in clip.items() if k not in _CLIP_LAUNCH_KEYS}
     sc = SceneCfg()
     _apply_section(sc, scene_keys, "performance.clips")
