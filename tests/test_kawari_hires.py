@@ -703,6 +703,24 @@ class UltimatePushTest(unittest.TestCase):
         self._fields(3)
         self.assertEqual(self._shown(), picture["pixels"].tobytes())
 
+    def test_a_frame_after_one_that_may_have_landed_is_sent_again(self):
+        self._set_up()
+        first, second = _picture(self.mode, 12), _picture(self.mode, 13)
+        self.mode.push(self.api, first)
+        self._fields(3)
+        with mock.patch.object(self.machine, "writes_lost_since", return_value=True):
+            self.mode.push(self.api, second)
+        self._fields(3)
+        self.mode.push(self.api, first)
+        self._fields(3)
+        self.assertEqual(self._shown(), first["pixels"].tobytes())
+
+    def test_teardown_waits_out_a_copy_the_irq_may_be_making(self):
+        self._set_up()
+        with mock.patch.object(modes_irq, "wait_out_reu_copy") as drain:
+            self.mode.teardown(self.api)
+        drain.assert_called_once_with()
+
     def test_nothing_moves_while_a_copy_runs(self):
         self._set_up()
         self.mode.push(self.api, _picture(self.mode, 8))

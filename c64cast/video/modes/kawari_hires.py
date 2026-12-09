@@ -303,7 +303,7 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
 def _require_an_enabled_reu(api: C64Backend, name: str) -> None:
     from c64cast.hw.hw_provision import reu_is_enabled
 
-    if not api.profile.supports_reu or reu_is_enabled(api) is not True:
+    if reu_is_enabled(api) is not True:
         raise RuntimeError(
             f"display = '{name}' over an Ultimate II+ stages its frames in the REU, "
             "and the REU is not enabled (F2 -> C64 and Cartridge Settings -> "
