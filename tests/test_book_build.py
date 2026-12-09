@@ -126,6 +126,12 @@ class InlineConversionTest(unittest.TestCase):
         out = convert("see [the docs](https://example.com/a)").strip()
         self.assertEqual(out, 'see #link("https://example.com/a")[the docs]')
 
+    def test_autolink(self):
+        out = convert("docs at **<https://example.com/a>** now").strip()
+        self.assertEqual(
+            out, 'docs at *#link("https://example.com/a")[https:\\/\\/example.com\\/a]* now'
+        )
+
     def test_typst_special_characters_are_escaped(self):
         out = convert("costs $5 #1 <tag> [x] ~y @z").strip()
         for fragment in ("\\$", "\\#", "\\<", "\\[", "\\~", "\\@"):
