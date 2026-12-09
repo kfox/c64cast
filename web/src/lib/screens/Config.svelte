@@ -194,9 +194,9 @@
 
   /** A save changes what the file *is*, so the form is re-read and both
    *  editors drop what they had staged for it. */
-  async function reread(): Promise<void> {
-    drafts.clear(selected);
-    await load(selected);
+  async function reread(ref: string): Promise<void> {
+    drafts.clear(ref);
+    if (ref === selected) await load(ref);
     await refreshIndex();
   }
 
@@ -235,9 +235,9 @@
     }
   }
 
-  async function afterSave(held: string[]): Promise<void> {
-    heldBack = held;
-    await reread();
+  async function afterSave(ref: string, held: string[]): Promise<void> {
+    if (ref === selected) heldBack = held;
+    await reread(ref);
   }
 
   /** A file just landed on the host for a scene of `sceneType` — drop that
@@ -411,7 +411,7 @@
           baseline={detail.text}
           readOnly={host.readOnly}
           onchange={edit}
-          onsaved={() => void reread()}
+          onsaved={(written) => void reread(written.path)}
         />
       {:else if detail.form && docs}
         {#key detail.path}
@@ -423,7 +423,7 @@
             {pending}
             {media}
             onpending={stage}
-            onsaved={(_written, held) => void afterSave(held)}
+            onsaved={(written, held) => void afterSave(written.path, held)}
             onuploaded={(sceneType) => void handleUploaded(sceneType)}
           />
         {/key}

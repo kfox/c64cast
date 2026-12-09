@@ -38,6 +38,8 @@
      *  yet: half a number is not an edit, but the text stays and the save
      *  waits rather than discarding it. */
     onedit: (value: unknown, error: string) => void;
+    /** The refused text is gone without a value replacing it. */
+    onunrefuse?: () => void;
   }
 
   let {
@@ -53,6 +55,7 @@
     error = "",
     disabled = false,
     onedit,
+    onunrefuse,
   }: Props = $props();
 
   const listId = $props.id();
@@ -90,6 +93,7 @@
   function switchTo(k: FieldKind): void {
     chosen = k;
     typing = null;
+    if (error) onunrefuse?.();
   }
 
   const shown = $derived(kindHolds(kind, value) ? value : null);
@@ -140,6 +144,13 @@
   }
 
   const blur = () => (focused = false);
+
+  // A number box reads back "" for text like "-", so going from that to an
+  // unset value is no change to `text` and leaves the "-" on screen.
+  let numberBox = $state<HTMLInputElement | undefined>();
+  $effect(() => {
+    if (!error && !focused && numberBox?.validity.badInput) numberBox.value = text;
+  });
 
   const box = `min-h-11 w-full rounded-lg border border-[var(--edge)] bg-[var(--panel-alt)]
                px-2 py-1 font-mono text-sm disabled:opacity-40
@@ -218,6 +229,7 @@
   ></textarea>
 {:else}
   <input
+    bind:this={numberBox}
     class={box}
     type={kind === "str" ? "text" : "number"}
     inputmode={kind === "int" ? "numeric" : kind === "float" ? "decimal" : undefined}
