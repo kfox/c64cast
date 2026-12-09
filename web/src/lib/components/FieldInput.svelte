@@ -1,6 +1,6 @@
 <script lang="ts">
   import ColorSwatches from "$lib/components/ColorSwatches.svelte";
-  import type { FieldKind } from "$lib/introspect";
+  import { kindHolding, kindHolds, type FieldKind } from "$lib/introspect";
   import type { Swatch } from "$lib/types";
 
   interface Props {
@@ -57,21 +57,10 @@
   const searchable = $derived(vocabulary === "media");
   const media = $derived(searchable && options.length > 0);
 
-  /** Which half of a union the value in hand already is, so a field opens on
-   *  the control that can show it. */
-  function kindOf(v: unknown): FieldKind | null {
-    if (typeof v === "boolean") return "bool";
-    if (typeof v === "object" && v !== null) return "complex";
-    if (typeof v === "number") return Number.isInteger(v) ? "int" : "float";
-    if (typeof v === "string") return "str";
-    return null;
-  }
-
   // Sticky once touched: switching to the number box and typing nothing must
   // not bounce back to the text box on the next render.
   let chosen = $state<FieldKind | null>(null);
-  const fromValue = $derived(kinds.find((k) => k === kindOf(value)) ?? null);
-  const kind = $derived(chosen ?? fromValue ?? kinds[0] ?? "str");
+  const kind = $derived(chosen ?? kindHolding(kinds, value) ?? kinds[0] ?? "str");
   const swatches = $derived(vocabulary === "c64color" && palette.length > 0);
 
   const KIND_LABELS: Record<FieldKind, string> = {
@@ -99,7 +88,7 @@
     typing = null;
   }
 
-  const shown = $derived(fromValue === kind ? value : null);
+  const shown = $derived(kindHolds(kind, value) ? value : null);
 
   // Held only while the field has the caret: the value round-trips through the
   // parent and comes back formatted, so binding straight to it would rewrite
