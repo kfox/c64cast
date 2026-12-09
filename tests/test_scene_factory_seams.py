@@ -341,6 +341,31 @@ class KawariReuPumpRefusalTest(unittest.TestCase):
     def test_a_backend_with_no_reu_is_allowed(self):
         self._validate("kawari160", backend="teensyrom")
 
+    def _validate_generative(self, audio_source, *, is_ensemble=False):
+        cfg = Config()
+        cfg.audio.use_reu_pump = True
+        cfg.hardware.backend = "ultimate"
+        scene_factory.validate_scene_cfg(
+            SceneCfg(type="generative", display="kawari160", audio_source=audio_source),
+            cfg,
+            audio_enabled=True,
+            is_ensemble=is_ensemble,
+        )
+
+    def test_an_ensemble_generative_mic_scene_is_allowed(self):
+        # An ensemble mutes every live scene's mic, so the pump never starts.
+        self._validate_generative("mic", is_ensemble=True)
+
+    def test_a_generative_mic_scene_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "use_reu_pump"):
+            self._validate_generative("mic")
+
+    def test_a_generative_scene_with_no_mic_is_allowed(self):
+        # Only the mic capture starts the pump in a generative scene.
+        for audio_source in ("none", "listen"):
+            with self.subTest(audio_source=audio_source):
+                self._validate_generative(audio_source)
+
 
 class VideoDurationWiringTest(unittest.TestCase):
     def test_only_a_positive_duration_limits_a_video(self):

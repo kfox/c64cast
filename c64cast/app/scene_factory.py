@@ -2245,9 +2245,12 @@ def _scene_runs_reu_pump(
         return False
     if s.type not in _AUDIO_SCENE_TYPES or s.audio is False:
         return False
-    return not (
-        s.type in _LIVE_AUDIO_SCENE_TYPES and _live_audio_suppressed(s, is_ensemble=is_ensemble)
-    )
+    if s.type == "generative":
+        if s.audio_source != "mic":
+            return False
+    elif s.type not in _LIVE_AUDIO_SCENE_TYPES:
+        return True
+    return not _live_audio_suppressed(s, is_ensemble=is_ensemble)
 
 
 def reject_irq_hook_conflict(
