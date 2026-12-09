@@ -4,9 +4,11 @@
 
   interface Props {
     lines: LogLine[];
+    /** How much of the bottom of the viewport the drawer covers, in px. */
+    height?: number;
   }
 
-  let { lines }: Props = $props();
+  let { lines, height = $bindable(0) }: Props = $props();
 
   let open = $state(false);
 
@@ -24,7 +26,10 @@
   }
 </script>
 
-<div class="fixed inset-x-0 bottom-0 z-10 border-t border-[var(--edge)] bg-[var(--panel)]">
+<div
+  bind:offsetHeight={height}
+  class="fixed inset-x-0 bottom-0 z-10 border-t border-[var(--edge)] bg-[var(--panel)]"
+>
   <div class="mx-auto max-w-5xl px-4 sm:px-6">
     <button
       type="button"

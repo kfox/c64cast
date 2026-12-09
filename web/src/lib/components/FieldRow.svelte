@@ -48,6 +48,8 @@
     onclear?: () => void;
     /** Drop the unsaved edit and show what is on disk again. */
     onrevert?: () => void;
+    /** Drop `error`, leaving any staged edit alone. */
+    onunrefuse?: () => void;
     /** A file was picked (or dropped) for this field — present only for a
      *  `vocabulary === "media"` field. The row hands the `File` up rather than
      *  uploading it. */
@@ -75,6 +77,7 @@
     onedit,
     onclear,
     onrevert,
+    onunrefuse,
     onupload,
   }: Props = $props();
 
@@ -148,7 +151,9 @@
           {truncated}
           {onsearch}
           {value}
+          {error}
           onedit={(v, e) => onedit?.(v, e)}
+          {onunrefuse}
         />
       </div>
       {#if onupload}

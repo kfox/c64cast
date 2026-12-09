@@ -162,6 +162,28 @@ export function fieldKinds(type: string): FieldKind[] {
   return [...new Set(unionMembers(type).map(fieldKind))];
 }
 
+/** Whether a control of this kind can show `value`. JSON has one number type,
+ *  so a float field's `120.0` arrives as `120`. */
+export function kindHolds(kind: FieldKind, value: unknown): boolean {
+  switch (kind) {
+    case "bool":
+      return typeof value === "boolean";
+    case "int":
+      return Number.isInteger(value);
+    case "float":
+      return typeof value === "number";
+    case "str":
+      return typeof value === "string";
+    case "complex":
+      return typeof value === "object" && value !== null;
+  }
+}
+
+/** Which half of a union `value` already is, or null for one that is unset. */
+export function kindHolding(kinds: FieldKind[], value: unknown): FieldKind | null {
+  return kinds.find((kind) => kindHolds(kind, value)) ?? null;
+}
+
 /** A loaded value as one line of text. Lists and tables get JSON rather than
  *  TOML: they are shown, not edited, and JSON is what the API sent. */
 export function showValue(value: unknown): string {

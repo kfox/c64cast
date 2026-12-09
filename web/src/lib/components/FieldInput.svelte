@@ -1,6 +1,6 @@
 <script lang="ts">
   import ColorSwatches from "$lib/components/ColorSwatches.svelte";
-  import type { FieldKind } from "$lib/introspect";
+  import { kindHolding, kindHolds, type FieldKind } from "$lib/introspect";
   import type { Swatch } from "$lib/types";
 
   interface Props {
@@ -30,11 +30,16 @@
      *  host. */
     onsearch?: (q: string) => void;
     value: unknown;
+    /** Why the last text reported through `onedit` is not a value, until the
+     *  parent drops it. */
+    error?: string;
     disabled?: boolean;
     /** The parsed value, or `null` and a reason when what is typed is not one
      *  yet: half a number is not an edit, but the text stays and the save
      *  waits rather than discarding it. */
     onedit: (value: unknown, error: string) => void;
+    /** The refused text is gone without a value replacing it. */
+    onunrefuse?: () => void;
   }
 
   let {
@@ -47,8 +52,10 @@
     truncated = false,
     onsearch,
     value,
+    error = "",
     disabled = false,
     onedit,
+    onunrefuse,
   }: Props = $props();
 
   const listId = $props.id();
@@ -57,21 +64,10 @@
   const searchable = $derived(vocabulary === "media");
   const media = $derived(searchable && options.length > 0);
 
-  /** Which half of a union the value in hand already is, so a field opens on
-   *  the control that can show it. */
-  function kindOf(v: unknown): FieldKind | null {
-    if (typeof v === "boolean") return "bool";
-    if (typeof v === "object" && v !== null) return "complex";
-    if (typeof v === "number") return Number.isInteger(v) ? "int" : "float";
-    if (typeof v === "string") return "str";
-    return null;
-  }
-
   // Sticky once touched: switching to the number box and typing nothing must
   // not bounce back to the text box on the next render.
   let chosen = $state<FieldKind | null>(null);
-  const fromValue = $derived(kinds.find((k) => k === kindOf(value)) ?? null);
-  const kind = $derived(chosen ?? fromValue ?? kinds[0] ?? "str");
+  const kind = $derived(chosen ?? kindHolding(kinds, value) ?? kinds[0] ?? "str");
   const swatches = $derived(vocabulary === "c64color" && palette.length > 0);
 
   const KIND_LABELS: Record<FieldKind, string> = {
@@ -97,16 +93,19 @@
   function switchTo(k: FieldKind): void {
     chosen = k;
     typing = null;
+    if (error) onunrefuse?.();
   }
 
-  const shown = $derived(fromValue === kind ? value : null);
+  const shown = $derived(kindHolds(kind, value) ? value : null);
 
-  // Held only while the field has the caret: the value round-trips through the
-  // parent and comes back formatted, so binding straight to it would rewrite
-  // "1.50" as "1.5" under the cursor and put the decimal out of reach.
+  // Held only while the field has the caret or its text is refused: the value
+  // round-trips through the parent and comes back formatted, so binding
+  // straight to it would rewrite "1.50" as "1.5" under the cursor and put the
+  // decimal out of reach.
   let typing = $state<string | null>(null);
+  let focused = $state(false);
 
-  const text = $derived(typing ?? asText(shown));
+  const text = $derived(focused || error ? (typing ?? asText(shown)) : asText(shown));
   const picker = $derived(choices.length > 0);
 
   function asText(v: unknown): string {
@@ -135,12 +134,23 @@
 
   function type(raw: string): void {
     typing = raw;
-    const [parsed, error] = parse(raw);
-    onedit(parsed, error);
+    onedit(...parse(raw));
     if (searchable) onsearch?.(raw);
   }
 
-  const settle = () => (typing = null);
+  function focus(): void {
+    if (!error) typing = null;
+    focused = true;
+  }
+
+  const blur = () => (focused = false);
+
+  // A number box reads back "" for text like "-", so going from that to an
+  // unset value is no change to `text` and leaves the "-" on screen.
+  let numberBox = $state<HTMLInputElement | undefined>();
+  $effect(() => {
+    if (!error && !focused && numberBox?.validity.badInput) numberBox.value = text;
+  });
 
   const box = `min-h-11 w-full rounded-lg border border-[var(--edge)] bg-[var(--panel-alt)]
                px-2 py-1 font-mono text-sm disabled:opacity-40
@@ -214,10 +224,12 @@
     aria-label={label}
     value={text}
     oninput={(e) => type(e.currentTarget.value)}
-    onblur={settle}
+    onfocus={focus}
+    onblur={blur}
   ></textarea>
 {:else}
   <input
+    bind:this={numberBox}
     class={box}
     type={kind === "str" ? "text" : "number"}
     inputmode={kind === "int" ? "numeric" : kind === "float" ? "decimal" : undefined}
@@ -229,7 +241,8 @@
     list={media ? listId : undefined}
     value={text}
     oninput={(e) => type(e.currentTarget.value)}
-    onblur={settle}
+    onfocus={focus}
+    onblur={blur}
   />
   {#if media}
     <datalist id={listId}>

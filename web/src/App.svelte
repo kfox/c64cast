@@ -1,10 +1,11 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
 
-  import { launch, PreflightRefused } from "$lib/actions";
+  import { launch, launchIsUp, PreflightRefused } from "$lib/actions";
   import { Console } from "$lib/console.svelte";
   import Button from "$lib/components/Button.svelte";
   import { refDisplayLabel } from "$lib/configListLogic";
+  import Diagnostics from "$lib/components/Diagnostics.svelte";
   import LogDrawer from "$lib/components/LogDrawer.svelte";
   import UpdateBanner from "$lib/components/UpdateBanner.svelte";
   import { drafts } from "$lib/drafts.svelte";
@@ -34,6 +35,7 @@
   // The one config every tab shares.
   let selectedConfig = $state("");
   let starting = $state(false);
+  let drawerHeight = $state(0);
 
   $effect(() => {
     if (!selectedConfig && host.session?.config_ref) selectedConfig = host.session.config_ref;
@@ -44,11 +46,14 @@
   });
 
   $effect(() => {
-    if (host.expectingStart && host.session?.state === "running") {
-      host.expectingStart = false;
+    if (launchIsUp(host)) {
+      host.launchedGeneration = null;
       router.go("live");
     }
   });
+
+  // The Session screen shows this one itself.
+  const hostError = $derived(router.screen === "session" ? null : host.session?.last_error);
 
   const phase = $derived(host.session?.state ?? "idle");
   const running = $derived(phase === "running");
@@ -64,14 +69,16 @@
         message: describeError(e),
         report: e instanceof PreflightRefused ? e.report : null,
       };
-      router.go("session");
     } finally {
       starting = false;
     }
   }
 </script>
 
-<div class="mx-auto flex min-h-full max-w-5xl flex-col gap-4 p-4 sm:p-6">
+<div
+  class="mx-auto flex min-h-full max-w-5xl flex-col gap-4 p-4 sm:p-6"
+  style:--drawer-height="{drawerHeight}px"
+>
   <header class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
     <h1 class="font-mono text-xl font-semibold tracking-tight">
       c64cast
@@ -130,9 +137,27 @@
     {/if}
   </nav>
 
-  <!-- `pb-14` clears LogDrawer's collapsed bar, which is fixed to the bottom
-       of the viewport. -->
-  <main class="flex-1 pb-14">
+  {#if host.launchProblem}
+    <div
+      class="flex items-start justify-between gap-3 rounded-lg border border-c64-red/50 px-3 py-2
+             text-sm text-c64-red"
+      role="alert"
+    >
+      <div class="min-w-0">
+        <p>{host.launchProblem.message}</p>
+        <Diagnostics diagnostics={host.launchProblem.report?.diagnostics ?? []} />
+      </div>
+      <Button onclick={() => (host.launchProblem = null)}>Dismiss</Button>
+    </div>
+  {/if}
+
+  {#if hostError}
+    <p class="rounded-lg border border-c64-red/50 px-3 py-2 text-sm break-words text-c64-red">
+      {hostError}
+    </p>
+  {/if}
+
+  <main class="flex-1">
     {#if router.screen === "config"}
       <ConfigScreen {host} {router} onselect={(ref) => (selectedConfig = ref)} />
     {:else if router.screen === "live"}
@@ -142,7 +167,7 @@
     {/if}
   </main>
 
-  <footer class="text-xs text-[var(--ink-dim)]">
+  <footer class="mb-[var(--drawer-height)] text-xs text-[var(--ink-dim)]">
     <a class="underline underline-offset-2" href="/perf">Performance console</a>
     <span aria-hidden="true"> · </span>
     <a
@@ -153,4 +178,4 @@
   </footer>
 </div>
 
-<LogDrawer lines={host.log} />
+<LogDrawer lines={host.log} bind:height={drawerHeight} />

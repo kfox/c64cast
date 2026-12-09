@@ -194,9 +194,9 @@
 
   /** A save changes what the file *is*, so the form is re-read and both
    *  editors drop what they had staged for it. */
-  async function reread(): Promise<void> {
-    drafts.clear(selected);
-    await load(selected);
+  async function reread(ref: string): Promise<void> {
+    drafts.clear(ref);
+    if (ref === selected) await load(ref);
     await refreshIndex();
   }
 
@@ -235,9 +235,9 @@
     }
   }
 
-  async function afterSave(held: string[]): Promise<void> {
-    heldBack = held;
-    await reread();
+  async function afterSave(ref: string, held: string[]): Promise<void> {
+    if (ref === selected) heldBack = held;
+    await reread(ref);
   }
 
   /** A file just landed on the host for a scene of `sceneType` — drop that
@@ -411,20 +411,22 @@
           baseline={detail.text}
           readOnly={host.readOnly}
           onchange={edit}
-          onsaved={() => void reread()}
+          onsaved={(written) => void reread(written.path)}
         />
       {:else if detail.form && docs}
-        <ConfigForm
-          form={detail.form}
-          {docs}
-          path={detail.path}
-          readOnly={host.readOnly}
-          {pending}
-          {media}
-          onpending={stage}
-          onsaved={(_written, held) => void afterSave(held)}
-          onuploaded={(sceneType) => void handleUploaded(sceneType)}
-        />
+        {#key detail.path}
+          <ConfigForm
+            form={detail.form}
+            {docs}
+            path={detail.path}
+            readOnly={host.readOnly}
+            {pending}
+            {media}
+            onpending={stage}
+            onsaved={(written, held) => void afterSave(written.path, held)}
+            onuploaded={(sceneType) => void handleUploaded(sceneType)}
+          />
+        {/key}
       {:else if detail.kind === "ensemble"}
         <p class="text-sm text-[var(--ink-dim)]">
           An ensemble master is authored across several files, so there is no single set of settings

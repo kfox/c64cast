@@ -200,8 +200,8 @@
 
   function shown(fields: FormField[], key: (f: FormField) => string, help: HelpOf): FormField[] {
     return fields.filter((f) => {
-      // An unsaved edit is never hidden by a filter.
-      if (pending[key(f)]) return true;
+      // An unsaved edit, or text blocking the save, is never hidden by a filter.
+      if (pending[key(f)] || invalid[key(f)]) return true;
       // A search outranks the "only what this file changes" filter.
       if (needle) return matches(f.name) || (!byName && help(f.name).toLowerCase().includes(needle));
       return !onlyChanged || !f.is_default;
@@ -271,12 +271,16 @@
   /** Stop setting the field here. On a row the file never set, that is the
    *  same as dropping the edit. */
   function clear(key: string, edit: ConfigEdit, field: FormField): void {
-    invalid = { ...invalid, [key]: "" };
+    unrefuse(key);
     onpending(field.is_default ? without(key) : { ...pending, [key]: { ...edit, reset: true } });
   }
 
-  function revert(key: string): void {
+  function unrefuse(key: string): void {
     invalid = { ...invalid, [key]: "" };
+  }
+
+  function revert(key: string): void {
+    unrefuse(key);
     onpending(without(key));
   }
 
@@ -312,10 +316,10 @@
                 text-[var(--ink-dim)] hover:text-[var(--ink)] disabled:opacity-40`;
 
   /** Adding or removing a scene renumbers the ones after it, and every staged
-   *  edit is keyed by index — so the two cannot be in flight at once. Refusing
+   *  edit and refused text is keyed by index — so the two cannot be in flight at once. Refusing
    *  is better than renumbering the staged edits, which would silently move an
    *  unsaved change onto a different scene. */
-  const structuralBlocked = $derived(edits.length > 0);
+  const structuralBlocked = $derived(edits.length > 0 || blocked);
 
   /** The ↑/↓ chips for a scene at `index`, built from one shape so the
    *  earlier/later pair cannot drift apart. */
@@ -356,6 +360,9 @@
    *  add/remove's. */
   async function uploadFile(index: number, fieldName: string, file: File): Promise<void> {
     if (readOnly || busy || structuralBlocked) return;
+    // Props follow the screen to another file while the upload runs.
+    const target = path;
+    const sceneType = form.scenes[index]?.type ?? "";
     uploadingIndex = index;
     uploadingName = file.name;
     uploadLoaded = 0;
@@ -375,8 +382,8 @@
         // The XHR is in state DONE, so abort() would be a no-op from here.
         uploadAbort = null;
         uploadNote = uploadMessage(uploaded);
-        onuploaded?.(form.scenes[index]?.type ?? "");
-        return api.patchConfig(path, [{ scene: index, field: fieldName, value: uploaded.spec }]);
+        onuploaded?.(sceneType);
+        return api.patchConfig(target, [{ scene: index, field: fieldName, value: uploaded.spec }]);
       });
     } finally {
       uploadingIndex = null;
@@ -601,6 +608,7 @@
               onedit={(v, e) => stage(key, edit, field, v, e)}
               onclear={() => clear(key, edit, field)}
               onrevert={() => revert(key)}
+              onunrefuse={() => unrefuse(key)}
               onupload={fd?.vocabulary === "media"
                 ? (file) => void uploadFile(row.index, field.name, file)
                 : undefined}
@@ -698,6 +706,7 @@
               onedit={(v, e) => stage(key, edit, field, v, e)}
               onclear={() => clear(key, edit, field)}
               onrevert={() => revert(key)}
+              onunrefuse={() => unrefuse(key)}
             />
           {/each}
         </article>
@@ -711,13 +720,13 @@
     </p>
   {:else}
     <div
-      class="sticky bottom-0 -mx-5 mt-2 flex flex-wrap items-center gap-2 border-t
-             border-[var(--edge)] bg-[var(--panel)] px-5 py-3"
+      class="sticky bottom-[var(--drawer-height)] -mx-5 mt-2 flex flex-wrap items-center gap-2
+             border-t border-[var(--edge)] bg-[var(--panel)] px-5 py-3"
     >
       <Button variant="primary" disabled={busy || blocked || edits.length === 0} onclick={save}>
         {edits.length === 1 ? "Save 1 change" : `Save ${edits.length} changes`}
       </Button>
-      <Button disabled={busy || edits.length === 0} onclick={discard}>Discard</Button>
+      <Button disabled={busy || (edits.length === 0 && !blocked)} onclick={discard}>Discard</Button>
       {#if blocked}
         <span class="text-xs text-c64-red">Something typed isn't a value yet.</span>
       {:else if restart.length}
