@@ -68,12 +68,6 @@ class _Machine(FakeKawari):
                 self.staged_bytes += len(data)
             self.write_memory(f"{address:04X}", data.hex())
 
-    def write_loss_mark(self) -> int:
-        return self.losses
-
-    def writes_lost_since(self, mark: int) -> bool:
-        return self.losses != mark
-
     def write_regs(self, address: str, *values: int) -> None:
         self.write_memory(address, bytes(values).hex())
 

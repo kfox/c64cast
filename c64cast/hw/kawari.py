@@ -21,12 +21,23 @@ import time
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass
+from typing import Protocol
 
 from .c64 import CIA2
 from .spans import Span
 from .uci import MemoryBus
 
 log = logging.getLogger(__name__)
+
+
+class KawariBus(MemoryBus, Protocol):
+    """A `MemoryBus` that can say when a write it took may not have landed
+    (`C64Backend.write_loss_mark`)."""
+
+    def write_loss_mark(self) -> int: ...
+
+    def writes_lost_since(self, mark: int) -> bool: ...
+
 
 DMA_COUNT = 0xD035  # lo then hi, while both ports are set to DMA
 HIRES_MODE = 0xD037
@@ -218,7 +229,7 @@ class Kawari:
     0-15) and, on a Kawari whose `info.composite` is set, the 48 composite
     values in the same layout, so both outputs change together."""
 
-    def __init__(self, bus: MemoryBus, info: KawariInfo) -> None:
+    def __init__(self, bus: KawariBus, info: KawariInfo) -> None:
         self._bus = bus
         self.info = info
         self._lock = threading.Lock()
@@ -240,11 +251,12 @@ class Kawari:
         """Write the palette and read it back, channels then composite values,
         or None when the Kawari would not activate, a hires copy did not finish
         or a read went unanswered. Without `read_back` it answers with what it
-        wrote, and while the C64 drives a hires picture's copies it reads
-        nothing at all: the registers are already active, and the hold has
-        waited the copies out."""
+        wrote, or None when the link may have lost a write, and while the C64
+        drives a hires picture's copies it reads nothing at all: the registers
+        are already active, and the hold has waited the copies out."""
         writes = _palette_writes(channels, composite)
         bus = self._bus
+        mark = bus.write_loss_mark()
         with self._lock, self._frames_held():
             if not self._c64_copies and not _activate(bus):
                 return None
@@ -264,6 +276,8 @@ class Kawari:
                 )
             finally:
                 self._release()
+        if not read_back and bus.writes_lost_since(mark):
+            return None
         return read
 
     def stage_palette(
@@ -505,7 +519,7 @@ def _activate(bus: MemoryBus) -> bool:
     return False
 
 
-def probe(bus: MemoryBus) -> Kawari | None:
+def probe(bus: KawariBus) -> Kawari | None:
     """The run's `Kawari` when the C64's VIC is one that answers, else None.
 
     A hires mode an earlier run or program left on survives a C64 reset, and
