@@ -573,6 +573,16 @@ class LandingTest(unittest.TestCase):
         with self.assertRaisesRegex(bd.BookError, "headline"):
             bs.load_landing(path)
 
+    def test_a_file_with_no_tiles_is_an_error(self) -> None:
+        path = self._landing_file('[hero]\nheadline = "h"\n')
+        with self.assertRaisesRegex(bd.BookError, r"\[\[tile\]\]"):
+            bs.load_landing(path)
+
+    def test_malformed_toml_is_an_error_naming_the_file(self) -> None:
+        path = self._landing_file("[hero\n")
+        with self.assertRaisesRegex(bd.BookError, "landing.toml"):
+            bs.load_landing(path)
+
 
 class ArchitectureStaysOffTest(unittest.TestCase):
     """docs/architecture* addresses a reader with the checkout already open."""
