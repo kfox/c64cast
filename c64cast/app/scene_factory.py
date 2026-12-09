@@ -1070,13 +1070,6 @@ def _validate_video(s: SceneCfg, cfg: Config) -> DisplayMode:
                         "resolved. Give the URL a scene of its own, or use a "
                         "direct media URL here."
                     )
-    if s.duration_s is not None:
-        raise ValueError(
-            "video scene does not accept `duration_s` — the scene "
-            "runs until the video file ends. Remove the field from the "
-            "config; use a [[scenes]] timeout via a different scene type "
-            "if you want a hard cap."
-        )
     if s.start_s is not None and s.start_s < 0:
         raise ValueError(f"video: start_s must be >= 0, got {s.start_s!r}")
     _validate_aspect_mode(s)
@@ -3091,17 +3084,14 @@ def build_scene(
     #     30 s in a multi-scene one, since an infinite live scene never becomes
     #     is_done and would wedge the rotation. Every other type keeps the default
     #     already set above.
-    # Video sets its own math.inf in __init__ and rejects explicit duration_s in
-    # _validate_video.
-    if s.type != "video":
-        # The count has to be of scenes that actually reach the playlist: `scenes_from_config`
-        # skips every `follower_only` scene and `Playlist.single_scene` counts what it was
-        # handed, so one live scene plus a follower-only sibling is a single-scene playlist.
-        single_scene_playlist = sum(1 for x in cfg.scenes if not x.follower_only) <= 1
-        if s.duration_s is not None:
-            scene.duration_s = math.inf if s.duration_s == 0 else s.duration_s
-        elif s.type in _LIVE_INPUT_TYPES and single_scene_playlist:
-            scene.duration_s = math.inf
+    # The count has to be of scenes that actually reach the playlist: `scenes_from_config`
+    # skips every `follower_only` scene and `Playlist.single_scene` counts what it was
+    # handed, so one live scene plus a follower-only sibling is a single-scene playlist.
+    single_scene_playlist = sum(1 for x in cfg.scenes if not x.follower_only) <= 1
+    if s.duration_s is not None:
+        scene.duration_s = math.inf if s.duration_s == 0 else s.duration_s
+    elif s.type in _LIVE_INPUT_TYPES and single_scene_playlist:
+        scene.duration_s = math.inf
     if s.target_fps is not None:
         scene.target_fps = float(s.target_fps)
     # Validated frame-bearing and mutually exclusive in validate_scene_cfg; applied in

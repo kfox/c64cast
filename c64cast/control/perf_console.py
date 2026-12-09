@@ -574,9 +574,8 @@ def scene_rows(pl: Playlist, index: int | None = None) -> list[dict[str, Any]]:
     """The playlist's scenes, for a console that offers a jump.
 
     Shared with the control plane's ``/scenes`` so the two answers cannot
-    disagree about what is playing. ``duration_s`` is None for a scene that runs
-    until its source ends — VideoScene uses ``math.inf`` for that and JSON
-    cannot carry it.
+    disagree about what is playing. ``duration_s`` is None for a scene with
+    no time limit — that is ``math.inf`` on the scene and JSON cannot carry it.
 
     ``index`` names which row is current, for a caller that has already sampled
     ``pl.index`` and needs these rows to agree with the rest of its snapshot

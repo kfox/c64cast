@@ -1636,7 +1636,7 @@
               "number",
               "null"
             ],
-            "description": "Seconds before auto-advance; 0 = run forever. Unset = scene-type default (webcam/blank/midi/asid run forever when they're the only scene, else 30s; waveform = song length or 180s; generative with audio_source = \"file\" = the track's length, or 30s when the container reports none; everything else = 30s). Video scenes reject this (they run until the file ends). For launcher this is the idle timeout (reset by player input)."
+            "description": "Seconds before auto-advance; 0 = run forever. Unset = scene-type default (webcam/blank/midi/asid run forever when they're the only scene, else 30s; waveform = song length or 180s; generative with audio_source = \"file\" = the track's length, or 30s when the container reports none; everything else = 30s). Video plays until it ends or for duration_s, whichever is shorter, counted from its first picture and not while it is frozen; unset or 0 = to the end. For launcher this is the idle timeout (reset by player input)."
           },
           "target_fps": {
             "type": [

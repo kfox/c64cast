@@ -393,7 +393,13 @@ class ClipConfigTest(unittest.TestCase):
 
     def test_video_clip_keeps_unset_duration(self):
         sc = cfgmod.clip_scene_cfg({"slot": 1, "type": "video", "file": "x.mp4", "loop": True})
-        self.assertIsNone(sc.duration_s)  # video rejects duration_s; engine re-setups to loop
+        self.assertIsNone(sc.duration_s)  # plays to its end; engine re-setups to loop
+
+    def test_looping_video_clip_keeps_its_duration(self):
+        sc = cfgmod.clip_scene_cfg(
+            {"slot": 1, "type": "video", "file": "x.mp4", "loop": True, "duration_s": 5.0}
+        )
+        self.assertEqual(sc.duration_s, 5.0)
 
     def test_one_shot_keeps_default_duration(self):
         sc = cfgmod.clip_scene_cfg({"slot": 1, "type": "generative", "loop": False})

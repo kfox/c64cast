@@ -136,7 +136,7 @@ def _build_duration(scene, cfg, mode, api, fd) -> MenuItem | None:
     if not hasattr(scene, "duration_s"):
         return None
     cur = getattr(scene, "duration_s", None)
-    # Video scenes run until EOF (duration_s = inf).
+    # inf = no time limit to step from.
     if cur is None or cur == float("inf"):
         return None
     return MenuItem(

@@ -33,8 +33,8 @@ Four things, in this order of authority:
 **A CTRL skip** always wins, immediately, from the keyboard, the control
 plane, a MIDI pad or a gesture.
 
-**The source running out.** A video scene ends when its file does; this is why
-`duration_s` is rejected on a video scene rather than accepted and ignored.
+**The source running out.** A video scene ends when its file does, however
+long its `duration_s`.
 
 **`duration_s` elapsing.** The default depends on the type: a waveform scene
 without one plays for the tune's real length if the song-length database is
@@ -45,8 +45,9 @@ makes `c64cast tune.mp3` play the whole song (30 seconds if the container
 reports no duration); slideshow and every other generative scene default to
 30 seconds; webcam, blank, midi and asid scenes run forever *when they are the only scene*
 and 30 seconds otherwise, because an infinite scene in a rotation would never
-hand over. An explicit `duration_s = 0` means "run forever" for every type
-except video. A negative value is rejected.
+hand over. A video without one plays to its end. An
+explicit `duration_s = 0` means no time limit for every type, so a video still
+ends when its file does. A negative value is rejected.
 
 **An overlay reporting itself busy** defers the handover: when the timer
 expires the playlist asks every attached overlay whether it is mid-something,
@@ -403,6 +404,14 @@ keyframe before it and the picture and sound before the second are dropped. A
 file that reports no stream start has nothing to place the second against, and
 starts on the keyframe at or just before it. To loop one video forever, make it the only
 scene; to play it once and exit, set `[playlist].loop = false`.
+
+`duration_s` stops a video that is still playing after that many seconds. It
+counts real time from the first picture, so a slow network start does not use
+it up, and with `start_s = 60` a `duration_s = 30` plays 1:00 to 1:30. Freezing
+the video with the transport stops the count; seeking, rewind, fast-forward and
+an A/B loop do not change it, and a loop ends when the time is up. A playlist
+pause starts the scene over, and the count with it. A looping video clip on a
+launch pad repeats its first `duration_s` seconds.
 
 `aspect_mode` fits each frame to the screen the same way it fits a
 slideshow's pictures: `crop` (the default), `fit`, `hybrid` or `stretch`. A

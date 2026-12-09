@@ -38,7 +38,7 @@ Every option `c64cast` accepts, in the groups `-h` prints them in and alphabetic
 | Flag | Description |
 |---|---|
 | **`--display`**<br>`DISPLAY` | VIC-II display mode for quick-playback video/slideshow scenes (default: mhires). |
-| **`-t`, `--duration`**<br>`DURATION` | Seconds for quick-playback scenes that honor it (waveform/slideshow). |
+| **`-t`, `--duration`**<br>`DURATION` | Seconds each quick-playback video, audio, SID or slideshow scene plays; a video or audio file that ends sooner ends its scene. |
 
 ## Video Input
 

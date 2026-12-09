@@ -110,8 +110,8 @@ Three fields are common to every scene, whatever its type:
   video from a URL.
 
 - **`duration_s`** is how many seconds it runs before the playlist moves on.
-  Video scenes are the exception: they play until the video ends, and setting
-  a duration on one is an error rather than a silent override.
+  A video scene does not need one: it plays until the video ends, or until
+  `duration_s` if you set one and it comes first.
 
 Everything else depends on the type. A `slideshow` wants to know where the
 pictures are; a `waveform` wants a `.sid` file; a `blank` scene wants only

@@ -44,5 +44,5 @@ display = "mhires"            # bitmap video; sampler audio leaves the bus free,
 # `file =` accepts a path, directory, glob, or comma-separated combination;
 # each setup picks a random match. Omit it to scan assets/videos/.
 file = "assets/videos/your-video.mp4"
-# No `duration_s` — video scenes run until EOF (the loader rejects the field);
-# single-scene mode loops the file forever.
+# No `duration_s`, so the video plays to its end; single-scene mode loops the
+# file forever.

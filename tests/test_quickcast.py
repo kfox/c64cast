@@ -104,12 +104,15 @@ class ClassifyLiteralFileTest(unittest.TestCase):
         scene = quickcast.classify_local("clip.mp4", display="hires", duration_s=None)
         self.assertEqual(scene.display, "hires")
 
-    def test_duration_applies_to_waveform_not_video(self):
-        wav = quickcast.classify_local("t.sid", display=None, duration_s=42.0)
-        self.assertEqual(wav.duration_s, 42.0)
-        # Video rejects duration_s (video-driven) — must stay unset.
-        com = quickcast.classify_local("c.mp4", display=None, duration_s=42.0)
-        self.assertIsNone(com.duration_s)
+    def test_duration_applies_to_waveform_and_video_not_launcher(self):
+        for media, expected in (("t.sid", 42.0), ("c.mp4", 42.0), ("p.prg", None)):
+            with self.subTest(media=media):
+                scene = quickcast.classify_local(media, display=None, duration_s=42.0)
+                self.assertEqual(scene.duration_s, expected)
+
+    def test_the_duration_flag_reaches_local_and_url_videos(self):
+        cfg = quickcast.build_config(_parse(["-t", "42", "c.mp4", "https://youtu.be/abc?t=90"]))
+        self.assertEqual([s.duration_s for s in cfg.scenes], [42.0, 42.0])
 
 
 class ClassifyDirAndGlobTest(unittest.TestCase):

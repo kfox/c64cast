@@ -19,7 +19,7 @@ from typing import Any, cast
 from unittest import mock
 
 import numpy as np
-from _fakes import FakeAPI, FrozenClock, mock_backend
+from _fakes import FakeAPI, FrozenClock, mock_backend, quiet_logging
 
 from c64cast.app.config import ColorCfg
 from c64cast.audio import sampler as sampler_mod
@@ -30,7 +30,7 @@ from c64cast.audio.sampler import DEFAULT_LEAD_SECONDS, UltimateAudioSampler
 from c64cast.audio.splice import FlushCut
 from c64cast.control.transport import LoopPresetStore, timecode
 from c64cast.hw.api import Ultimate64API
-from c64cast.hw.backend import C64Backend, DacPacing
+from c64cast.hw.backend import C64Backend, DacPacing, LinkError
 from c64cast.hw.c64 import DEFAULT_DAC_SAMPLE_RATE, RegionID
 from c64cast.scenes import scenes, video_transport
 from c64cast.scenes.scenes import VideoScene
@@ -3036,6 +3036,108 @@ class VideoSceneProcessFrameLoopTest(unittest.TestCase):
         scene.transport.loop_state = "armed"
         scene.transport.loop_a = 5.0
         self.assertFalse(scene.process_frame(current_time=0.0))
+
+
+class VideoSceneDurationTest(unittest.TestCase):
+    """`duration_s` on a video: it ends at its own end or after that much
+    time played, whichever comes first."""
+
+    def setUp(self):
+        self.source = _StubSource(duration=100.0)
+        self.scene = _make_video_scene_stub(self.source)
+        cast(Any, self.scene.api).delivery_epoch = 0
+        render = mock.patch.object(scenes, "_render_with_overlays")
+        self.render = render.start()
+        self.addCleanup(render.stop)
+
+    def _tick(self, now: float) -> bool:
+        with _freeze_time(now):
+            return self.scene.process_frame(now)
+
+    def _play(self, start: float, *nows: float) -> None:
+        for now in (start, start, *nows):
+            self.assertTrue(self._tick(now), f"ended at {now}")
+
+    def test_a_limit_shorter_than_the_video_ends_it(self):
+        self.scene.duration_s = 10.0
+        self._play(1000.0, 1009.9)
+        self.assertFalse(self._tick(1010.0))
+
+    def test_a_limit_longer_than_the_video_leaves_it_to_the_end_of_the_video(self):
+        self.scene.duration_s = 200.0
+        self._play(1000.0, 1099.0)
+        self.source.finished = True
+        self.assertFalse(self._tick(1100.0))
+
+    def test_no_limit_plays_until_the_video_ends(self):
+        self._play(1000.0, 1.0e9)
+        self.source.finished = True
+        self.assertFalse(self._tick(1.0e9 + 1.0))
+
+    def test_the_wait_for_the_first_frame_is_not_counted(self):
+        self.scene.duration_s = 10.0
+        with mock.patch.object(self.source, "current_frame", return_value=None):
+            self._play(1000.0, 1060.0)
+        self._play(1060.0, 1069.9)
+        self.assertFalse(self._tick(1070.0))
+
+    def test_a_frozen_video_is_not_counted(self):
+        self.scene.duration_s = 10.0
+        self._play(1000.0, 1004.0)
+        with _freeze_time(1004.0):
+            self.scene.transport_pause()
+        self._play(1004.0)
+        # One tick after a long gap, as when the on-C64 menu closes.
+        with _freeze_time(1064.0):
+            self.scene.transport_resume()
+        self._play(1064.0, 1069.9)
+        self.assertFalse(self._tick(1070.0))
+
+    def test_a_seek_does_not_move_the_count(self):
+        self.scene.duration_s = 10.0
+        self._play(1000.0, 1004.0)
+        with _freeze_time(1004.0):
+            self.scene.transport_seek(60.0)
+        self._play(1004.0, 1009.9)
+        self.assertFalse(self._tick(1010.0))
+
+    def test_an_active_loop_ends_at_the_limit(self):
+        self.scene.duration_s = 10.0
+        self._play(1000.0)
+        tr = self.scene.transport
+        with _freeze_time(1000.0):
+            tr.touch()
+        tr.loop_state, tr.loop_a, tr.loop_b = "active", 0.0, 3.0
+        self._play(1003.0, 1009.9)
+        self.assertFalse(self._tick(1010.0))
+
+    def test_the_picture_plays_on_while_an_overlay_holds_the_scene(self):
+        self.scene.duration_s = 10.0
+        self._play(1000.0)
+        self.render.reset_mock()
+        for now in (1010.0, 1010.1):
+            self.source._frame = np.zeros((200, 320, 3), dtype=np.uint8)
+            self.assertFalse(self._tick(now))
+        self.assertEqual(self.render.call_count, 2)
+
+    def test_a_dead_link_does_not_hold_the_scene_past_the_limit(self):
+        self.scene.duration_s = 10.0
+        self._play(1000.0)
+        self.render.side_effect = LinkError("down")
+        self.source._frame = np.zeros((200, 320, 3), dtype=np.uint8)
+        with self.assertRaises(LinkError):
+            self._tick(1005.0)
+        self.assertFalse(self._tick(1010.0))
+
+    def test_setting_up_again_starts_the_count_over(self):
+        self.scene.duration_s = 10.0
+        self._play(1000.0, 1009.9)
+        with mock.patch.object(scenes, "ensure_pyav", return_value=False), quiet_logging():
+            self.scene.teardown()
+            self.scene.setup()
+        self.scene.source = self.source  # type: ignore[assignment]  # duck-typed stub
+        self._play(1010.0, 1019.9)
+        self.assertFalse(self._tick(1020.0))
 
 
 class VideoSceneFrameNumberLabelTest(unittest.TestCase):

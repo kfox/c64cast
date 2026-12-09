@@ -1625,9 +1625,8 @@ class VideoScene(MediaFileMixin, Scene):
         # again (a looping clip, a playlist lap) neither decodes it again nor
         # pushes colors the machine is already showing.
         self._hw_prescan: _HardwarePrescan | None = None
-        # Lifetime is video-driven; math.inf disables the base-class duration
-        # timer, and the config layer rejects a user-supplied `duration_s`.
         self.duration_s = math.inf
+        self._reset_played_time()
         # DJ transport collaborator; reset in setup() so a repeated or looped
         # scene starts fresh.
         self.transport = VideoTransportControls(self, loop_audio=loop_audio)
@@ -1663,6 +1662,7 @@ class VideoScene(MediaFileMixin, Scene):
         # Back onto the audio-master clock, untouched, rather than inheriting a
         # prior run's pause/seek/loop/mute.
         self.transport.reset()
+        self._reset_played_time()
         self._audio_held = False
         self.transport.loop_store = make_loop_preset_store(self.filepath)
         if not ensure_pyav():
@@ -2129,7 +2129,35 @@ class VideoScene(MediaFileMixin, Scene):
     def transport_loop_slots(self) -> list[int]:
         return self.transport.loop_slots()
 
+    def _reset_played_time(self) -> None:
+        self._first_frame_shown = False
+        self._played_s = 0.0
+        self._playing_since: float | None = None
+
+    def _count_played_time(self, now: float) -> float:
+        """Real seconds played by `now`: from the first shown frame, less the
+        time the transport held it frozen. Seeks and A/B loop laps do not move
+        it."""
+        if self._playing_since is not None:
+            self._played_s += now - self._playing_since
+        running = self._first_frame_shown and not self.transport.paused
+        self._playing_since = now if running else None
+        return self._played_s
+
     def process_frame(self, current_time: float) -> bool:
+        # Plays on past duration_s for as long as a busy overlay holds the
+        # scene, so its message finishes over a live picture.
+        expired = self._count_played_time(current_time) >= self.duration_s
+        try:
+            playing = self._play_frame(current_time)
+        except LinkError:
+            # As in BlankScene: the playlist keeps a scene that raises this.
+            if not expired:
+                raise
+            return False
+        return playing and not expired
+
+    def _play_frame(self, current_time: float) -> bool:
         # A source at EOF under an active A/B loop is about to wrap to A below,
         # so it does not end the scene — unless its demux thread is gone, when
         # the wrap's seek would never land and the loop would hold its last
@@ -2240,6 +2268,7 @@ class VideoScene(MediaFileMixin, Scene):
                 assert self._shot_pusher is not None
                 self._shot_pusher.after_render()
         self.release_audio_hold()
+        self._first_frame_shown = True
         return True
 
     def _install_shot_fit(self, shot: ShotFit) -> None:

@@ -1852,11 +1852,15 @@ class ValidateSceneCfgTest(unittest.TestCase):
             finally:
                 os.chdir(cwd)
 
-    def test_video_scene_rejects_duration_s(self):
-        # Video lifetime is video-driven; a finite duration_s would be a silent no-op
-        # or truncate the file, so the loader rejects it at config time.
-        s = cfgmod.SceneCfg(type="video", file="video.mp4", duration_s=30.0)
-        with self.assertRaisesRegex(ValueError, "does not accept .*duration_s"):
+    def test_video_scene_accepts_duration_s(self):
+        for duration_s in (0.0, 30.0):
+            with self.subTest(duration_s=duration_s):
+                s = cfgmod.SceneCfg(type="video", file="video.mp4", duration_s=duration_s)
+                scene_factory.validate_scene_cfg(s, self._cfg(), audio_enabled=False)
+
+    def test_video_scene_rejects_negative_duration_s(self):
+        s = cfgmod.SceneCfg(type="video", file="video.mp4", duration_s=-1.0)
+        with self.assertRaisesRegex(ValueError, "duration_s must be >= 0"):
             scene_factory.validate_scene_cfg(s, self._cfg(), audio_enabled=False)
 
     def test_video_scene_without_duration_s_passes(self):

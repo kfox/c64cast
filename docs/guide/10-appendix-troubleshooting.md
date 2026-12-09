@@ -154,9 +154,8 @@ normal behavior.
 `big_text` message part-way through its scroll defers the transition until
 it finishes. Pressing <kbd>CTRL</kbd> always cuts through immediately.
 
-**A `video` scene is rejected when the file loads.** Either the `video`
-feature is not installed, or the scene has a `duration_s`, which video
-scenes do not accept because they run until the video ends.
+**A `video` scene is rejected when the file loads.** The `video` feature is
+not installed.
 
 **The Commodore keyboard does nothing.** Keyboard control reads the
 Commodore's memory, which needs the Web Remote Control Service.

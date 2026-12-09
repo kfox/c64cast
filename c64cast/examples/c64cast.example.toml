@@ -1381,8 +1381,9 @@ profile_interval = 10.0             # seconds between profiler summary lines
 #   type        — "webcam" | "video" | "waveform" | "midi"
 #   duration_s  — seconds before advancing; 0 = run forever. Unset =
 #                 scene-type default (webcam/blank/midi/asid run forever
-#                 when they're the only scene, else 30s). Rejected on `video` scenes
-#                 (they run until the video file ends).
+#                 when they're the only scene, else 30s). A `video` scene
+#                 plays until the video ends or for duration_s, whichever is
+#                 shorter; unset or 0 = to the end.
 #   name        — display name (used by the interstitial). Optional.
 #   target_fps  — per-scene FPS cap. Default: system rate
 #                 (60 NTSC / 50 PAL). Bitmap (hires/mhires) and dmcm video, webcam,
@@ -1789,10 +1790,11 @@ palette_mode = "grayscale"
 #                                       # screen's aspects and letterboxes the
 #                                       # rest: 16:9 into 4:3 is broadcast 14:9.
 #
-# Video scenes run until the video file ends — `duration_s` is
-# rejected by the config loader (the playlist advances when the source
-# reports `finished`, so a duration field would silently be a no-op or
-# truncate the clip).
+# duration_s = 30.0                    # stop after this long if the video is
+#                                       # still playing. Unset or 0 = play to
+#                                       # the end. Counted from the first
+#                                       # picture, so with start_s = 60 this
+#                                       # plays 1:00 to 1:30.
 #
 # The audio track is pre-scanned and gain-normalized to ~90% of full
 # scale at scene setup (the 4-bit SID DAC has no usable range for quiet

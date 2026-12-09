@@ -637,9 +637,7 @@ This is exactly what the `#:schema` line catches, in the editor, as you type.
 
 **Building a scene.** The per-scene checks run when the playlist is assembled:
 an unknown display mode, a `file` spec that resolves to nothing, a required
-field that is absent, `duration_s` on a video scene (rejected, because a finite
-duration would either truncate a long clip or do nothing to a short one), an
-overlay attached to a display mode that cannot host it, and a scene declaring
+field that is absent, a negative `duration_s`, an overlay attached to a display mode that cannot host it, and a scene declaring
 `orchestrate` without the `name` that makes it addressable.
 
 **Running.** What is left is what only the hardware can answer: whether the
