@@ -16,21 +16,27 @@ export class PreflightRefused extends Error {
   }
 }
 
-/** Start `ref` (or switch to it if a show is already running), and arm the
- *  shell to jump to Live once it actually comes up.
+/** Start `ref` (or switch to it if a show is already running), and note which
+ *  run the shell should jump to Live for.
  *
  *  Pre-flights `ref` first and throws `PreflightRefused` rather than claiming
- *  the transition; the arm flag is cleared again on any failure. */
+ *  the transition. */
 export async function launch(host: Console, ref: string): Promise<void> {
-  host.expectingStart = true;
-  try {
-    const report = await api.checkConfig(ref);
-    if (!report.ok) throw new PreflightRefused(report);
-    await (host.session?.state === "running" ? api.switch(ref) : api.start(ref));
-  } catch (e) {
-    host.expectingStart = false;
-    throw e;
-  }
+  host.launchProblem = null;
+  const report = await api.checkConfig(ref);
+  if (!report.ok) throw new PreflightRefused(report);
+  const running = host.session?.state === "running";
+  const { generation } = await (running ? api.switch(ref) : api.start(ref));
+  host.launchedGeneration = generation;
+}
+
+/** Whether the show this browser launched is the one now running. An accepted
+ *  switch leaves the old show running for a moment, so `running` alone does
+ *  not say it. */
+export function launchIsUp(host: Console): boolean {
+  return (
+    host.session?.state === "running" && host.session.generation === host.launchedGeneration
+  );
 }
 
 /** Fetch the shared favorites/recents library. */

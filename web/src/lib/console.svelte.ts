@@ -29,15 +29,14 @@ export class Console {
   ready = $state(false);
   session = $state<SessionStatus | null>(null);
   role = $state<Role>(null);
-  /** Set by a screen right before it asks the host to start or switch to a
-   *  config, so the shell can jump to the Live tab once the show actually
-   *  comes up. Local to the browser that set it, not part of the state feed:
-   *  a start somebody else drove must not yank this one between tabs. */
-  expectingStart = $state(false);
-  /** The most recent failure from this browser's own start/switch attempt —
-   *  set by the shell's tab-bar Start button, which has nowhere of its own to
-   *  show a refusal, and consumed once by the Session screen. Local to the
-   *  browser that set it, same as `expectingStart`. */
+  /** The generation the host gave this browser's last start or switch, so the
+   *  shell can jump to the Live tab once that show actually comes up. Local to
+   *  the browser that set it, not part of the state feed: a start somebody
+   *  else drove must not yank this one between tabs. */
+  launchedGeneration = $state<number | null>(null);
+  /** Why the shell's tab-bar Start button was last refused, shown above
+   *  whichever screen is open until the next launch or a dismissal. Local to
+   *  the browser that set it, same as `launchedGeneration`. */
   launchProblem = $state<{ message: string; report: ValidationReport | null } | null>(null);
   log = $state<LogLine[]>([]);
   frame = $state<StateFrame>({});

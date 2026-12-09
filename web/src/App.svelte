@@ -1,10 +1,11 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
 
-  import { launch, PreflightRefused } from "$lib/actions";
+  import { launch, launchIsUp, PreflightRefused } from "$lib/actions";
   import { Console } from "$lib/console.svelte";
   import Button from "$lib/components/Button.svelte";
   import { refDisplayLabel } from "$lib/configListLogic";
+  import Diagnostics from "$lib/components/Diagnostics.svelte";
   import LogDrawer from "$lib/components/LogDrawer.svelte";
   import UpdateBanner from "$lib/components/UpdateBanner.svelte";
   import { drafts } from "$lib/drafts.svelte";
@@ -45,11 +46,14 @@
   });
 
   $effect(() => {
-    if (host.expectingStart && host.session?.state === "running") {
-      host.expectingStart = false;
+    if (launchIsUp(host)) {
+      host.launchedGeneration = null;
       router.go("live");
     }
   });
+
+  // The Session screen shows this one itself.
+  const hostError = $derived(router.screen === "session" ? null : host.session?.last_error);
 
   const phase = $derived(host.session?.state ?? "idle");
   const running = $derived(phase === "running");
@@ -65,7 +69,6 @@
         message: describeError(e),
         report: e instanceof PreflightRefused ? e.report : null,
       };
-      router.go("session");
     } finally {
       starting = false;
     }
@@ -133,6 +136,26 @@
       </span>
     {/if}
   </nav>
+
+  {#if host.launchProblem}
+    <div
+      class="flex items-start justify-between gap-3 rounded-lg border border-c64-red/50 px-3 py-2
+             text-sm text-c64-red"
+      role="alert"
+    >
+      <div class="min-w-0">
+        <p>{host.launchProblem.message}</p>
+        <Diagnostics diagnostics={host.launchProblem.report?.diagnostics ?? []} />
+      </div>
+      <Button onclick={() => (host.launchProblem = null)}>Dismiss</Button>
+    </div>
+  {/if}
+
+  {#if hostError}
+    <p class="rounded-lg border border-c64-red/50 px-3 py-2 text-sm break-words text-c64-red">
+      {hostError}
+    </p>
+  {/if}
 
   <main class="flex-1">
     {#if router.screen === "config"}

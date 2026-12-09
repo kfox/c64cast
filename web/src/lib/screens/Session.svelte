@@ -33,16 +33,6 @@
   // it claims the transition, so this covers only the request itself.
   let sending = $state(false);
 
-  // The shell's tab-bar Start button has nowhere of its own to show a
-  // refusal; it stashes one on the host, and this screen claims it once.
-  $effect(() => {
-    if (host.launchProblem) {
-      problem = host.launchProblem.message;
-      report = host.launchProblem.report;
-      host.launchProblem = null;
-    }
-  });
-
   const status = $derived(host.session);
   // Not named `state`: the rune stops resolving in a component that shadows
   // the name.

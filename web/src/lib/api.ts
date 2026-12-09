@@ -220,8 +220,10 @@ export const api = {
   /** `start`, `switch` and `stop` all answer 202: the supervisor has claimed
    *  the transition, not finished it. What actually happened arrives on the
    *  state feed, which is why nothing here waits for a result. */
-  start: (config: string | null) => request<unknown>("POST", "/api/session/start", { config }),
-  switch: (config: string | null) => request<unknown>("POST", "/api/session/switch", { config }),
+  start: (config: string | null) =>
+    request<{ generation: number }>("POST", "/api/session/start", { config }),
+  switch: (config: string | null) =>
+    request<{ generation: number }>("POST", "/api/session/switch", { config }),
   stop: () => request<unknown>("POST", "/api/session/stop"),
   reload: () => request<unknown>("POST", "/api/session/reload"),
 
