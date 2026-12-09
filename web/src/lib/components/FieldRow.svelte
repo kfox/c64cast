@@ -148,6 +148,7 @@
           {truncated}
           {onsearch}
           {value}
+          {error}
           onedit={(v, e) => onedit?.(v, e)}
         />
       </div>

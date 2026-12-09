@@ -717,7 +717,7 @@
       <Button variant="primary" disabled={busy || blocked || edits.length === 0} onclick={save}>
         {edits.length === 1 ? "Save 1 change" : `Save ${edits.length} changes`}
       </Button>
-      <Button disabled={busy || edits.length === 0} onclick={discard}>Discard</Button>
+      <Button disabled={busy || (edits.length === 0 && !blocked)} onclick={discard}>Discard</Button>
       {#if blocked}
         <span class="text-xs text-c64-red">Something typed isn't a value yet.</span>
       {:else if restart.length}

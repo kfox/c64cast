@@ -30,6 +30,9 @@
      *  host. */
     onsearch?: (q: string) => void;
     value: unknown;
+    /** Why the last text reported through `onedit` is not a value, until the
+     *  parent drops it. */
+    error?: string;
     disabled?: boolean;
     /** The parsed value, or `null` and a reason when what is typed is not one
      *  yet: half a number is not an edit, but the text stays and the save
@@ -47,6 +50,7 @@
     truncated = false,
     onsearch,
     value,
+    error = "",
     disabled = false,
     onedit,
   }: Props = $props();
@@ -90,12 +94,14 @@
 
   const shown = $derived(kindHolds(kind, value) ? value : null);
 
-  // Held only while the field has the caret: the value round-trips through the
-  // parent and comes back formatted, so binding straight to it would rewrite
-  // "1.50" as "1.5" under the cursor and put the decimal out of reach.
+  // Held only while the field has the caret or its text is refused: the value
+  // round-trips through the parent and comes back formatted, so binding
+  // straight to it would rewrite "1.50" as "1.5" under the cursor and put the
+  // decimal out of reach.
   let typing = $state<string | null>(null);
+  let focused = $state(false);
 
-  const text = $derived(typing ?? asText(shown));
+  const text = $derived(focused || error ? (typing ?? asText(shown)) : asText(shown));
   const picker = $derived(choices.length > 0);
 
   function asText(v: unknown): string {
@@ -124,12 +130,16 @@
 
   function type(raw: string): void {
     typing = raw;
-    const [parsed, error] = parse(raw);
-    onedit(parsed, error);
+    onedit(...parse(raw));
     if (searchable) onsearch?.(raw);
   }
 
-  const settle = () => (typing = null);
+  function focus(): void {
+    if (!error) typing = null;
+    focused = true;
+  }
+
+  const blur = () => (focused = false);
 
   const box = `min-h-11 w-full rounded-lg border border-[var(--edge)] bg-[var(--panel-alt)]
                px-2 py-1 font-mono text-sm disabled:opacity-40
@@ -203,7 +213,8 @@
     aria-label={label}
     value={text}
     oninput={(e) => type(e.currentTarget.value)}
-    onblur={settle}
+    onfocus={focus}
+    onblur={blur}
   ></textarea>
 {:else}
   <input
@@ -218,7 +229,8 @@
     list={media ? listId : undefined}
     value={text}
     oninput={(e) => type(e.currentTarget.value)}
-    onblur={settle}
+    onfocus={focus}
+    onblur={blur}
   />
   {#if media}
     <datalist id={listId}>

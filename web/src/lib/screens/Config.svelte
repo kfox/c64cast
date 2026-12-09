@@ -414,17 +414,19 @@
           onsaved={() => void reread()}
         />
       {:else if detail.form && docs}
-        <ConfigForm
-          form={detail.form}
-          {docs}
-          path={detail.path}
-          readOnly={host.readOnly}
-          {pending}
-          {media}
-          onpending={stage}
-          onsaved={(_written, held) => void afterSave(held)}
-          onuploaded={(sceneType) => void handleUploaded(sceneType)}
-        />
+        {#key detail.path}
+          <ConfigForm
+            form={detail.form}
+            {docs}
+            path={detail.path}
+            readOnly={host.readOnly}
+            {pending}
+            {media}
+            onpending={stage}
+            onsaved={(_written, held) => void afterSave(held)}
+            onuploaded={(sceneType) => void handleUploaded(sceneType)}
+          />
+        {/key}
       {:else if detail.kind === "ensemble"}
         <p class="text-sm text-[var(--ink-dim)]">
           An ensemble master is authored across several files, so there is no single set of settings
