@@ -355,6 +355,14 @@ class WritePaletteTest(unittest.TestCase):
         back = self.chip.write_palette(self.table)
         self.assertNotEqual(back, tuple(self.table))
 
+    def test_without_a_read_back_only_the_activation_is_read(self):
+        with mock.patch.object(self.bus, "read_memory", wraps=self.bus.read_memory) as read:
+            self.assertEqual(
+                self.chip.write_palette(self.table, read_back=False), tuple(self.table)
+            )
+        self.assertEqual({call.args[0] for call in read.call_args_list}, {kawari.VIDEO_MEM_FLAGS})
+        self.assertEqual(self.bus.palette_6bit(), self.table)
+
     def test_a_kawari_that_will_not_activate_is_no_answer(self):
         self.bus.stock = True
         self.assertIsNone(self.chip.write_palette(self.table))
@@ -705,6 +713,19 @@ class KawariWriterTest(unittest.TestCase):
 
     def test_a_push_lands_in_six_bits_and_reads_back(self):
         self.assertTrue(self._writer().push(self.scene))
+        self.assertEqual(self.bus.palette_6bit()[24:27], [60, 30, 10])
+
+    def test_a_push_over_playback_reads_reads_every_register_back(self):
+        with mock.patch.object(self.bus, "read_memory", wraps=self.bus.read_memory) as read:
+            self._writer().push(self.scene)
+        overlay_reads = [c for c in read.call_args_list if c.args[0] == kawari.VIDEO_MEM_1_VAL]
+        self.assertEqual(len(overlay_reads), kawari.PALETTE_CHANNELS + kawari.COMPOSITE_BYTES)
+
+    def test_a_push_without_playback_reads_reads_no_register_back(self):
+        writer = hp.KawariPaletteWriter(self.chip, self.record, playback_reads=None)
+        with mock.patch.object(self.bus, "read_memory", wraps=self.bus.read_memory) as read:
+            self.assertTrue(writer.push(self.scene))
+        self.assertEqual({call.args[0] for call in read.call_args_list}, {kawari.VIDEO_MEM_FLAGS})
         self.assertEqual(self.bus.palette_6bit()[24:27], [60, 30, 10])
 
     def test_a_write_the_link_dropped_fails_the_push(self):

@@ -183,8 +183,9 @@ class UltimatePaletteWriter:
 
 class KawariPaletteWriter:
     """A VIC-II Kawari with a configurable RGB palette, through its overlay
-    registers. Every push is read back, because the TeensyROM+ link absorbs a
-    failed write rather than raising. Where its composite colors can be set
+    registers. Over `playback_reads` every push is read back, because the
+    TeensyROM+ link absorbs a failed write rather than raising; where reads
+    must stay out of a stream, a push is not. Where its composite colors can be set
     too (`KawariInfo.composite`), each table goes to both outputs, through
     `CompositeModel`.
 
@@ -243,7 +244,7 @@ class KawariPaletteWriter:
 
     def push(self, table_bgr: np.ndarray) -> bool:
         table = np.asarray(table_bgr, dtype=np.uint8).reshape(16, 3)
-        if not _write_kawari(self._chip, table, self._model):
+        if not _write_kawari(self._chip, table, self._model, read_back=self._reads is not None):
             log.debug("hardware_palette: the Kawari's palette did not read back as written")
             return False
         self._may_show = [table]
@@ -369,10 +370,13 @@ def _composite(model: CompositeModel | None, table_bgr: np.ndarray) -> tuple[int
     return None if model is None else model.composite_for(table_bgr[:, ::-1])
 
 
-def _write_kawari(chip: kawari.Kawari, table_bgr: np.ndarray, model: CompositeModel | None) -> bool:
+def _write_kawari(
+    chip: kawari.Kawari, table_bgr: np.ndarray, model: CompositeModel | None, *, read_back: bool
+) -> bool:
     channels = _kawari_channels(table_bgr)
     composite = _composite(model, table_bgr)
-    return chip.write_palette(channels, composite) == (*channels, *(composite or ()))
+    written = chip.write_palette(channels, composite, read_back=read_back)
+    return written == (*channels, *(composite or ()))
 
 
 def _left_by_a_run(

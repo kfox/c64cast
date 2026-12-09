@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
 from unittest import mock
@@ -14,6 +15,7 @@ from test_kawari import FakeKawari
 
 from c64cast.app import scene_factory
 from c64cast.app.config import Config, SceneCfg
+from c64cast.hw import hardware_palette as hp
 from c64cast.hw import hw_provision, kawari
 from c64cast.hw.backend import C64Backend
 from c64cast.hw.c64 import KERNAL, REU
@@ -807,6 +809,16 @@ class UltimateHoldTest(unittest.TestCase):
         for _ in range(3):
             self.machine.field()
         self.assertEqual(self.machine.hires_block, BLOCKS[1])
+
+    def test_a_pushed_palette_lands_without_a_read(self):
+        writer = hp.KawariPaletteWriter(
+            self.found, Path(tempfile.mkdtemp()) / "kawari-palette.json", playback_reads=None
+        )
+        table = np.arange(48, dtype=np.uint8).reshape(16, 3) * 5
+        with mock.patch.object(self.machine, "read_memory", wraps=self.machine.read_memory) as read:
+            self.assertTrue(writer.push(table))
+        self.assertEqual(read.call_args_list, [])
+        self.assertEqual(self.machine.palette_6bit(), hp._kawari_channels(table))
 
     def test_teardown_drops_the_hold(self):
         with mock.patch.object(modes_irq, "wait_out_reu_copy"):

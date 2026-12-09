@@ -224,24 +224,32 @@ class Kawari:
         self._lock = threading.Lock()
         self._hires = False
         self._frames_held: Callable[[], AbstractContextManager[object]] = nullcontext
+        self._c64_copies = False
 
     def with_info(self, info: KawariInfo) -> Kawari:
         """This Kawari, taken to be in the state `info` describes."""
         return Kawari(self._bus, info)
 
     def write_palette(
-        self, channels: Sequence[int], composite: Sequence[int] | None = None
+        self,
+        channels: Sequence[int],
+        composite: Sequence[int] | None = None,
+        *,
+        read_back: bool = True,
     ) -> tuple[int, ...] | None:
         """Write the palette and read it back, channels then composite values,
         or None when the Kawari would not activate, a hires copy did not finish
-        or a read went unanswered."""
+        or a read went unanswered. Without `read_back` it answers with what it
+        wrote, and while the C64 drives a hires picture's copies it reads
+        nothing at all: the registers are already active, and the hold has
+        waited the copies out."""
         writes = _palette_writes(channels, composite)
         bus = self._bus
         with self._lock, self._frames_held():
-            if not _activate(bus):
+            if not self._c64_copies and not _activate(bus):
                 return None
             # The overlay flag would redirect a frame copy still running.
-            if self._hires and not _wait_for_dma(bus):
+            if self._hires and not self._c64_copies and not _wait_for_dma(bus):
                 return None
             try:
                 _write_flags(bus, FLAGS_OVERLAY)
@@ -249,7 +257,11 @@ class Kawari:
                     # The overlay port does not auto-increment on these
                     # registers, so each carries its own address.
                     _write_overlay(bus, offset, value)
-                read = _read_palette(bus, writes)
+                read = (
+                    _read_palette(bus, writes)
+                    if read_back
+                    else tuple(value for _offset, value in writes)
+                )
             finally:
                 self._release()
         return read
@@ -369,6 +381,7 @@ class Kawari:
         does."""
         with self._lock:
             self._frames_held = nullcontext if hold is None else hold
+            self._c64_copies = hold is not None
 
     @contextmanager
     def frame_copies(self) -> Iterator[None]:
