@@ -2576,7 +2576,7 @@ def _clean_scene_name(title: str) -> str:
 def _resolve_video_source(
     s: SceneCfg,
 ) -> tuple[str, float | None, str | None, ResolvedMedia | None]:
-    """The video scene's (file_spec, start_s, name, resolved) after URL
+    """The video scene's (file_spec, start_s, title, resolved) after URL
     resolution. `resolved` is the full ResolvedMedia (None for a local file) —
     the caller stashes its uploader/license/webpage_url onto the scene for
     recording_metadata to read.
@@ -2584,12 +2584,12 @@ def _resolve_video_source(
     A single media URL (YouTube et al.) is resolved here — the ONE resolution
     path shared with quick playback — so config-driven videos accept URLs
     too. Its t=/start= timestamp folds into start_s (an explicit start_s
-    wins), and the resolved title becomes the scene name (an explicit name
+    wins), and the resolved title names the scene (an explicit name
     wins). Local files / dir / glob / multi specs are untouched."""
     assert s.file is not None  # narrowed by validate_scene_cfg
     file_spec = s.file
     start_s = s.start_s
-    name = s.name
+    title = None
     resolved = None
     if _is_single_url_spec(s.file):
         # Deferred: cycle with quickcast (see _validate_video).
@@ -2610,9 +2610,9 @@ def _resolve_video_source(
         file_spec = resolved.stream_url
         if start_s is None:
             start_s = resolved.start_s
-        if name is None and resolved.title:
-            name = _clean_scene_name(resolved.title)
-    return file_spec, start_s, name, resolved
+        if resolved.title:
+            title = _clean_scene_name(resolved.title)
+    return file_spec, start_s, title, resolved
 
 
 def _build_webcam(ctx: _SceneBuildContext) -> Scene:
@@ -2680,7 +2680,7 @@ def _build_video(ctx: _SceneBuildContext) -> Scene:
             video_audio = sampler
             using_sampler = True
     has_dac_audio = video_audio is not None and not using_sampler
-    file_spec, start_s, video_name, resolved = _resolve_video_source(s)
+    file_spec, start_s, url_title, resolved = _resolve_video_source(s)
     scene = VideoScene(
         ctx.api,
         video_audio,
@@ -2695,8 +2695,8 @@ def _build_video(ctx: _SceneBuildContext) -> Scene:
         pixel_aspect=cfg.hardware.pixel_aspect,
         aspect_mode=s.aspect_mode,
     )
-    if video_name:
-        scene.name = video_name
+    if url_title:
+        scene.use_url_title(url_title)
     # Read only by recording_metadata._video_source for the SCENE_CONFIG_JSON snapshot.
     scene.source_info = resolved
     # The sampler plays off the C64 bus, so it imposes neither the 4-bit DAC's bitmap
@@ -2736,7 +2736,7 @@ def _build_waveform(ctx: _SceneBuildContext) -> Scene:
     s, cfg = ctx.s, ctx.cfg
     db = _load_songlengths(cfg.playlist.songlengths_file)
     assert s.file is not None  # narrowed by validate_scene_cfg
-    scene = WaveformScene(
+    return WaveformScene(
         ctx.api,
         ctx.audio,
         file=s.file,
@@ -2757,9 +2757,6 @@ def _build_waveform(ctx: _SceneBuildContext) -> Scene:
         sid_volume=cfg.ultimate64.sid_volume,
         sid_play_rate=_resolve_sid_play_rate(cfg),
     )
-    if s.name:
-        scene.name = s.name
-    return scene
 
 
 def _build_slideshow(ctx: _SceneBuildContext) -> Scene:
@@ -2953,7 +2950,6 @@ def _build_launcher(ctx: _SceneBuildContext) -> Scene:
         min_duration_s=s.min_duration_s,
         max_duration_s=(math.inf if s.max_duration_s is None else s.max_duration_s),
         bypass_audio_lock=s.bypass_audio_lock,
-        name=s.name,
     )
 
 
@@ -3069,8 +3065,8 @@ def build_scene(
 
     Per-type construction lives in the `_build_<type>` helpers dispatched
     through `_BUILDERS`, mirroring the `_validate_<type>` split; the epilogue
-    below applies what every scene gets — duration resolution, an explicit
-    target_fps, the effect chain, overlays, and the debug/OSD/pre-emphasis
+    below applies what every scene gets — an explicit name, duration
+    resolution, an explicit target_fps, the effect chain, overlays, and the debug/OSD/pre-emphasis
     stamps."""
     validate_scene_cfg(s, cfg, audio_enabled=audio is not None, is_ensemble=is_ensemble)
 
@@ -3085,6 +3081,8 @@ def build_scene(
         sampler_available=sampler_available,
     )
     scene = _BUILDERS[s.type](ctx)
+    if s.name:
+        scene.pin_name(s.name)
 
     # `scene.duration_s = math.inf` means "run until stopped":
     #   * explicit duration_s == 0 -> that sentinel (any type);

@@ -300,6 +300,7 @@ class Scene:
     # Consulted by the Playlist's ensemble audio lock before setup; ignored
     # entirely in single-system mode.
     WANTS_AUDIO_LOCK: bool = False
+    name_pinned: bool = False
     # True for a scene that hands the machine to a program of the user's, so
     # the playlist keeps c64cast's own bytes out of that program's RAM.
     HANDS_OVER_MACHINE: bool = False
@@ -337,6 +338,7 @@ class Scene:
         self.audio = audio
         self.display_mode = display_mode
         self.name = name
+        self.content_name = name
         self.osd = OsdState()
         self.is_done = False
         self.duration_s: float = 30.0
@@ -364,6 +366,19 @@ class Scene:
         self._is_conductor: bool = False
         self._system_index: int = 0
         self.dac_pacing: DacPacing | None = None
+
+    def pin_name(self, name: str) -> None:
+        """Give the scene its configured name, which `name_after_content`
+        then leaves alone."""
+        self.name = name
+        self.name_pinned = True
+
+    def name_after_content(self, content_name: str) -> None:
+        """Record what the scene now plays, and show it as the scene's name
+        unless the config gave it one."""
+        self.content_name = content_name
+        if not self.name_pinned:
+            self.name = content_name
 
     def bind_orchestrator(self, orch: Any, *, conductor: bool, index: int) -> None:
         """Stamp the cross-ensemble orchestrator role onto this scene, before
@@ -987,7 +1002,7 @@ class MediaFileMixin:
 
     file_spec: str
     filepath: str
-    name: str
+    name_after_content: Callable[[str], None]
     _prepared: bool
     report_setup_failure: Callable[..., None]
 
@@ -1003,6 +1018,9 @@ class MediaFileMixin:
         for the filename."""
         return _display_name(filepath)
 
+    def _content_name_for(self, filepath: str) -> str:
+        return f"{self.MEDIA_LABEL.title()}: {self._display_name_for(filepath)}"
+
     def _initial_scene_name(self, candidates: list[str]) -> str:
         """The build-time scene name: the file's basename for a single-entry
         pool, each spec entry's basename for a multi-entry one (the picked
@@ -1010,15 +1028,15 @@ class MediaFileMixin:
         from c64cast.app.scene_factory import split_file_spec
 
         if len(candidates) == 1:
-            return f"{self.MEDIA_LABEL.title()}: {self._display_name_for(candidates[0])}"
+            return self._content_name_for(candidates[0])
         entries = ", ".join(_media_basename(e) for e in split_file_spec(self.file_spec))
         return f"{self.MEDIA_LABEL.title()}: {entries}"
 
     def _pick_filepath(self) -> bool:
         """Re-resolve the spec (directories rescan between iterations so
         newly dropped files become eligible), pick a random candidate, and
-        refresh self.name to the picked file (extension stripped) so the
-        interstitial card + heartbeat log show it. Returns False if the spec
+        name an unnamed scene after the picked file (extension stripped) so
+        the interstitial card + heartbeat log show it. Returns False if the spec
         no longer resolves to anything."""
         self._pick_held = False
         try:
@@ -1034,7 +1052,7 @@ class MediaFileMixin:
             return False
         self.filepath = random.choice(candidates)
         self._pick_held = True
-        self.name = f"{self.MEDIA_LABEL.title()}: {self._display_name_for(self.filepath)}"
+        self.name_after_content(self._content_name_for(self.filepath))
         if len(candidates) > 1:
             log.info(
                 "%s: picked %s from %d candidates",
@@ -1311,7 +1329,7 @@ class SlideshowScene(MediaFileMixin, Scene):
                 map_acc = ColorMapAccumulator(n_colors=n_colors, indices=indices)
                 map_acc.add(img)
                 self.display_mode.set_color_map(map_acc.result())
-        self.name = f"Slideshow: {_display_name(path)}"
+        self.name_after_content(self._content_name_for(path))
         self._image_start = time.time()
         log.info(
             "slideshow: showing %s (%d remaining in bag)",
@@ -1328,8 +1346,8 @@ class SlideshowScene(MediaFileMixin, Scene):
         return cv2.resize(img, size, interpolation=cv2.INTER_AREA)
 
     def _pick_first_image(self) -> bool:
-        """Reset the shuffle bag and load the opening slide (updating
-        self.name to it, extension stripped). Returns False if the file
+        """Reset the shuffle bag and load the opening slide (naming
+        an unnamed scene after it, extension stripped). Returns False if the file
         spec no longer resolves to anything."""
         self._pick_held = False
         self._maybe_rebuild_display_mode()
@@ -1485,6 +1503,8 @@ class VideoScene(MediaFileMixin, Scene):
     MEDIA_EXTS = VIDEO_EXTS
     MEDIA_LABEL = "video"
 
+    _url_title: str | None = None
+
     def competes_for_audio_lock(self) -> bool:
         return self.WANTS_AUDIO_LOCK and self.audio is not None
 
@@ -1621,6 +1641,15 @@ class VideoScene(MediaFileMixin, Scene):
         a URL — its real title comes from yt-dlp instead, and probing a stream
         here would mean network I/O just to pick a display name."""
         return probe_container_title(filepath) or super()._display_name_for(filepath)
+
+    def use_url_title(self, title: str) -> None:
+        """Name the content after the page a one-URL spec was resolved from:
+        the stream URL every pick returns says nothing about it."""
+        self._url_title = title
+        self.name_after_content(title)
+
+    def _content_name_for(self, filepath: str) -> str:
+        return self._url_title or super()._content_name_for(filepath)
 
     def setup(self) -> None:
         if self._prepared:
@@ -2547,13 +2576,12 @@ class LauncherScene(MediaFileMixin, Scene):
         bypass_audio_lock: bool = False,
         poll_interval_s: float = 0.1,
         launch_grace_s: float = 1.5,
-        name: str | None = None,
     ):
         self.file_spec = file
         # Resolve once so a bad spec raises at construction; re-resolved at each
         # setup() so a newly dropped file becomes eligible.
         candidates = self._resolve_candidates()
-        super().__init__(api, None, None, name or self._initial_scene_name(candidates))
+        super().__init__(api, None, None, self._initial_scene_name(candidates))
         self.input_source = input_source
         self.reset_before_launch = reset_before_launch
         self.bypass_audio_lock = bool(bypass_audio_lock)

@@ -167,9 +167,9 @@ Loads are tolerant — missing or corrupt yields empty. Writes are atomic: a tem
 
 That WS sequencing is why the `/` page's live feed rides the `/ws` socket rather than a poll: a 4 s poll cannot tell the page *when* the target `fx` went live. `_apply_to_system` also skips a scene jump to the already-current scene, so recall never needlessly restarts a scene.
 
-**Randomization-aware naming.** The default preset name (when the client sends no `n`) and the WLED effect list both use `Scene.wled_label`, which defaults to `self.name`. `WaveformScene` overrides it to a stable `"SID: random pool"` for a multi-entry pool (`len(_candidates) > 1`).
+**Randomization-aware naming.** The default preset name (when the client sends no `n`) and the WLED effect list both use `Scene.wled_label`, which defaults to `self.name`. `WaveformScene` overrides it to a stable `"SID: random pool"` for a multi-entry pool (`len(_candidates) > 1`) the config gives no `name`.
 
-The reason: its `self.name` is the currently-loaded tune and rotates each `setup()`. Naming a preset — or the effect dropdown — after it would falsely promise one tune and churn `vid`. A single fixed tune keeps its real title. `self.name` itself, used for the interstitial "up next" and the on-screen title row, is untouched.
+The reason: an unnamed pool's `self.name` is the currently-loaded tune and rotates each `setup()`. Naming a preset — or the effect dropdown — after it would falsely promise one tune and churn `vid`. A single fixed tune keeps its real title, and a configured `name` never moves, so it is the label. `self.name` itself, used for the interstitial "up next" and the on-screen title row, is untouched.
 
 > **Follow-ups:** the queued-jump latency (an `fx` change lands at the next scene boundary, not instantly — ≈16–40 ms to the next rendered frame, with residual felt lag being scene teardown plus `safe_setup`), and ensemble-as-one-tiled-matrix (per-system segments already lay the groundwork).
 

@@ -22,8 +22,12 @@ from unittest.mock import MagicMock
 
 import cv2
 import numpy as np
-from _fakes import bare_waveform_scene, mock_backend
+from _fakes import FakeAPI, bare_waveform_scene, make_psid, mock_backend, quiet_logging
 
+from c64cast.app import scene_factory
+from c64cast.app.config import Config, SceneCfg
+from c64cast.app.quickcast import ResolvedMedia
+from c64cast.app.recording_metadata import build_scene_recording_metadata
 from c64cast.scenes.scenes import SlideshowScene, VideoScene, _display_name
 
 
@@ -187,6 +191,97 @@ class SlideshowPrepareNextTest(unittest.TestCase):
         self.assertFalse(scene._prepared)
         self.assertIn(scene.name, ("Slideshow: one", "Slideshow: two"))
         self.assertFalse(scene.is_done)
+
+
+class ConfiguredNameTest(unittest.TestCase):
+    """`[[scenes]].name` outlives every pick; without it the name follows the
+    content."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        no_songlengths = mock.patch.object(scene_factory, "_load_songlengths", return_value=None)
+        no_songlengths.start()
+        self.addCleanup(no_songlengths.stop)
+        img = np.zeros((4, 4, 3), dtype=np.uint8)
+        for stem in ("one", "two"):
+            cv2.imwrite(self._path(f"{stem}.png"), img)
+            for ext in ("mp4", "prg"):
+                open(self._path(f"{stem}.{ext}"), "wb").close()
+            with open(self._path(f"{stem}.sid"), "wb") as f:
+                f.write(make_psid())
+
+    def _path(self, name):
+        return os.path.join(self.tmp.name, name)
+
+    def _build(self, scene_type, file=None, **kw):
+        s = SceneCfg(type=scene_type, file=file or self.tmp.name, **kw)
+        cfg = Config()
+        cfg.ultimate64.system = "NTSC"
+        return scene_factory.build_scene(s, cfg, FakeAPI(), None, None)
+
+    def test_a_configured_name_outlives_every_pick(self):
+        for scene_type in ("video", "slideshow", "launcher", "waveform"):
+            with self.subTest(scene_type), quiet_logging():
+                scene = self._build(scene_type, name="My Scene")
+                self.assertEqual(scene.name, "My Scene")
+                for _ in range(3):
+                    scene.prepare_next()
+                    self.assertEqual(scene.name, "My Scene")
+                self.assertEqual(scene.wled_label, "My Scene")
+
+    def test_an_unnamed_scene_is_named_after_its_pick(self):
+        for scene_type, picked, name in (
+            ("video", "filepath", "Video: {}"),
+            ("slideshow", "_current_path", "Slideshow: {}"),
+            ("launcher", "filepath", "Launcher: {}"),
+            ("waveform", "_sid_file", "SID: {} #1"),
+        ):
+            with self.subTest(scene_type), quiet_logging():
+                scene = self._build(scene_type)
+                for _ in range(5):
+                    scene.prepare_next()
+                    self.assertEqual(scene.name, name.format(_display_name(getattr(scene, picked))))
+
+    def test_a_named_slideshow_keeps_its_name_as_the_slides_advance(self):
+        with quiet_logging():
+            scene = self._build("slideshow", name="Holiday")
+            scene.prepare_next()
+            scene._advance_image()
+        self.assertEqual(scene.name, "Holiday")
+
+    def _build_url(self, **kw):
+        resolved = ResolvedMedia("https://cdn.example/videoplayback", "video", title="Page Title")
+        with (
+            quiet_logging(),
+            mock.patch("c64cast.app.quickcast._ytdlp_available", return_value=True),
+            mock.patch("c64cast.app.quickcast.resolve_media_url", return_value=resolved),
+        ):
+            return self._build("video", file="https://youtu.be/abc", **kw)
+
+    def test_a_url_video_keeps_its_page_title_across_picks(self):
+        for unset in (None, ""):
+            with self.subTest(unset):
+                scene = self._build_url(name=unset)
+                scene.prepare_next()
+                self.assertEqual(scene.name, "Page Title")
+
+    def test_a_named_url_video_keeps_the_name(self):
+        scene = self._build_url(name="v")
+        scene.prepare_next()
+        self.assertEqual(scene.name, "v")
+
+    def test_the_recording_snapshot_still_titles_what_plays(self):
+        local = self._build("video", file=self._path("one.mp4"), name="Opener")
+        for scene, name, title in (
+            (local, "Opener", "Video: one"),
+            (self._build_url(name="v"), "v", "Page Title"),
+        ):
+            with self.subTest(name):
+                scene.prepare_next()
+                payload = build_scene_recording_metadata(scene, Config(), "system")
+                self.assertEqual(payload["scene"]["name"], name)
+                self.assertEqual(payload["source"]["title"], title)
 
 
 class WaveformPrepareNextTest(unittest.TestCase):
