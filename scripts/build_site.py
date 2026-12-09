@@ -840,14 +840,15 @@ def readme_parts(text: str) -> tuple[str, str]:
     return pitch, "\n".join(lines[body_at:])
 
 
-def pitch_for_site(pitch: str, home: str) -> str:
-    """The README's pitch less any paragraph that sends the reader to this site.
+def for_site(markdown: str, home: str) -> str:
+    """README Markdown less any paragraph that sends the reader to this site.
 
     On PyPI and GitHub that paragraph is the way here; on the site it is a link
     to the page the reader is already on.
     """
-    paragraphs = re.split(r"\n\s*\n", pitch)
-    return "\n\n".join(p for p in paragraphs if home not in p)
+    parts = re.split(r"(\n\s*\n)", markdown)
+    paragraphs, breaks = parts[0::2], parts[1::2] + [""]
+    return "".join(p + b for p, b in zip(paragraphs, breaks, strict=True) if home not in p)
 
 
 # Seconds each still holds on the hero's screen, and how long one takes to
@@ -896,7 +897,8 @@ def render_landing(site: Site) -> str:
     src = REPO_ROOT / "README.md"
     landing = site.landing
     pitch, body_md = readme_parts(src.read_text(encoding="utf-8"))
-    pitch = pitch_for_site(pitch, site.home)
+    pitch = for_site(pitch, site.home)
+    body_md = for_site(body_md, site.home)
 
     def link(href: str) -> str:
         return attr(site.links.rewrite(href, LANDING, url))

@@ -518,9 +518,14 @@ class LandingTest(unittest.TestCase):
         self.assertIn("turns a real Commodore 64", self.index)
         self.assertNotIn("The full documentation lives at", self.index)
 
-    def test_pitch_for_site_keeps_every_paragraph_but_the_self_link(self) -> None:
+    def test_the_body_drops_its_pointer_to_the_site(self) -> None:
+        """The README's Documentation section names the site the reader is on."""
+        self.assertIn('id="documentation"', self.index)
+        self.assertNotIn("Everything below is also a website", self.index)
+
+    def test_for_site_keeps_every_paragraph_but_the_self_link(self) -> None:
         pitch = f"First.\n\nSee <{self.home}> for docs.\n\nThird."
-        self.assertEqual("First.\n\nThird.", bs.pitch_for_site(pitch, self.home))
+        self.assertEqual("First.\n\nThird.", bs.for_site(pitch, self.home))
 
     def test_every_tile_and_the_share_card_reach_the_site(self) -> None:
         landing = bs.load_landing()
