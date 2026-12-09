@@ -549,11 +549,22 @@ class LandingTest(unittest.TestCase):
             f'<meta property="og:url" content="{self.home}guide/01-quick-start.html">', chapter
         )
 
-    def test_the_watch_button_follows_the_videos_url(self) -> None:
+    def test_the_video_links_follow_the_videos_url(self) -> None:
+        """The hero button and every page's footer, both from pyproject's `Videos`."""
         site = bs.load_site()
-        with_videos = dataclasses.replace(site, videos="https://example.invalid/videos")
-        self.assertIn('href="https://example.invalid/videos"', bs.render_landing(with_videos))
-        self.assertNotIn("Watch it run", bs.render_landing(dataclasses.replace(site, videos="")))
+        videos = "https://example.invalid/videos"
+        with_videos = bs.render_landing(dataclasses.replace(site, videos=videos))
+        self.assertIn(f'<a class="button" href="{videos}">Watch on YouTube</a>', with_videos)
+        self.assertIn(f'<a href="{videos}">videos on YouTube</a>', with_videos)
+        without = bs.render_landing(dataclasses.replace(site, videos=""))
+        self.assertNotIn("on YouTube", without)
+
+    def test_every_page_links_the_videos_in_its_footer(self) -> None:
+        videos = bs.project_urls()["Videos"]
+        for page in self.root.rglob("*.html"):
+            with self.subTest(page=page.relative_to(self.root).as_posix()):
+                text = page.read_text(encoding="utf-8")
+                self.assertIn(f'<a href="{videos}">videos on YouTube</a>', text)
 
     def _landing_file(self, body: str) -> Path:
         tmp = Path(tempfile.mkdtemp())

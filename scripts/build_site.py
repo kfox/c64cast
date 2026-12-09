@@ -648,7 +648,8 @@ def shell(
             "</div>",
             '<footer class="sitefoot">',
             f'<a href="{attr(site.repo)}/blob/main/LICENSE">MIT</a> · '
-            f'<a href="{attr(site.repo)}">source on GitHub</a>',
+            f'<a href="{attr(site.repo)}">source on GitHub</a>'
+            + (f' · <a href="{attr(site.videos)}">videos on YouTube</a>' if site.videos else ""),
             "</footer>",
             f'<script src="{rel("search.js")}" defer></script>',
             "</body>",
@@ -925,7 +926,7 @@ def render_landing(site: Site) -> str:
     )
     actions = [f'<a class="button primary" href="{link(landing.start)}">Get started</a>']
     if site.videos:
-        actions.append(f'<a class="button" href="{attr(site.videos)}">Watch it run</a>')
+        actions.append(f'<a class="button" href="{attr(site.videos)}">Watch on YouTube</a>')
     actions.append(f'<a class="button" href="{attr(site.repo)}">GitHub</a>')
 
     tiles = "".join(
