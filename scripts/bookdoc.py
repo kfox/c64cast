@@ -253,6 +253,7 @@ _INLINE = re.compile(
     | (?P<code>`{1,3})(?P<code_body>.+?)(?P=code)
     | <kbd>(?P<kbd>.+?)</kbd>
     | <br\s*/?>(?P<br>)
+    | <(?P<autolink>https?://[^\s<>]+)>
     | !\[(?P<img_alt>[^\]]*)\]\((?P<img_src>[^)]+)\)
     | \[(?P<link_text>[^\]]+)\]\((?P<link_href>[^)]+)\)
     | \*\*(?P<bold>.+?)\*\*
@@ -307,6 +308,9 @@ def convert_inline(
             # GFM's only way to break a line inside a table cell, which the
             # generated field tables stack a name, a type and a default with.
             out.append(emitter.linebreak())
+        elif m.group("autolink") is not None:
+            url = m.group("autolink")
+            out.append(emitter.link(url, None, emitter.text(url)))
         elif m.group("img_src") is not None:
             fail(path, lineno, "images must stand alone in their own paragraph")
         elif m.group("link_text") is not None:

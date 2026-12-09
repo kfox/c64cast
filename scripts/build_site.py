@@ -13,7 +13,7 @@ every check; this module only says what each construct looks like as HTML, and
 
 The site is one page per source file, mirroring the repo with `.html` for `.md`:
 
-    /                       README, under a generated hero
+    /                       README, under docs/shared/landing.toml's hero
     /guide/                 that book's contents page
     /guide/04-setting-up.html
     /caveats.html /troubleshooting.html /extending.html
@@ -24,10 +24,10 @@ its extension changed. A link at something the site does not publish
 (`docs/architecture.md`, `../c64cast/audio/audio.py`, `LICENSE`) is sent to GitHub
 instead, so nothing 404s and nothing has to be restated.
 
-Every URL the site emits is relative. GitHub Pages serves this under
-`/c64cast/`, and a root-absolute `/site.css` would resolve to the user's
-account page rather than the project's -- the same file also has to work from
-`python -m http.server -d docs/_site`.
+Every URL the site emits is relative, bar the share-card tags (`share_tags()`).
+GitHub Pages serves this under `/c64cast/`, and a root-absolute `/site.css`
+would resolve to the user's account page rather than the project's -- the same
+file also has to work from `python -m http.server -d docs/_site`.
 
 Search is client-side: `build_search_index()` strips each rendered page's own
 `<main class="content">` back down to plain text after every page exists, and
@@ -99,6 +99,11 @@ FONT_DIR = DOCS / "shared" / "fonts"
 STYLESHEET = DOCS / "shared" / "site.css"
 SEARCH_JS = DOCS / "shared" / "search.js"
 LOGO = REPO_ROOT / "assets" / "logo.png"
+LANDING = DOCS / "shared" / "landing.toml"
+# The picture a link to any page unfurls into. 1200x630 is the size Facebook,
+# LinkedIn and X all crop to without cutting anything off.
+SOCIAL_CARD = DOCS / "shared" / "landing" / "social.png"
+LANDING_ASSETS = "assets/landing"
 
 # Pulls a rendered page's own prose back out of its chrome, so the search
 # index holds no nav/sidebar/footer.
@@ -123,17 +128,108 @@ def attr(text: str) -> str:
     return html.escape(text, quote=True)
 
 
-def repo_url() -> str:
-    """The project's GitHub URL, read from the metadata that publishes it.
+def project_urls() -> dict[str, str]:
+    """`[project.urls]`, the metadata that publishes the project's addresses.
 
-    Not spelled here as a constant: `pyproject.toml` already names it for PyPI,
-    and a fork that changes it should not have to find a second copy.
+    Not spelled here as constants: `pyproject.toml` already names them for
+    PyPI, and a fork that changes one should not have to find a second copy.
     """
     data = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    url = data.get("project", {}).get("urls", {}).get("Source")
-    if not isinstance(url, str) or not url:
+    urls = data.get("project", {}).get("urls", {})
+    return {key: value for key, value in urls.items() if isinstance(value, str) and value}
+
+
+def repo_url() -> str:
+    """The project's GitHub URL."""
+    url = project_urls().get("Source")
+    if not url:
         raise BookError("pyproject.toml has no [project.urls] Source")
     return url.rstrip("/")
+
+
+def home_url() -> str:
+    """Where the site itself is published, ending in `/`."""
+    url = project_urls().get("Documentation")
+    if not url:
+        raise BookError("pyproject.toml has no [project.urls] Documentation")
+    return url.rstrip("/") + "/"
+
+
+@dataclass(frozen=True)
+class Tile:
+    title: str
+    blurb: str
+    image: Path
+    link: str
+
+
+@dataclass(frozen=True)
+class Machine:
+    name: str
+    note: str
+
+
+@dataclass(frozen=True)
+class Landing:
+    """The front page's own content, from `docs/shared/landing.toml`."""
+
+    headline: str
+    summary: str
+    install: str
+    start: str
+    tiles: list[Tile]
+    setup: str
+    machines: list[Machine]
+
+
+def load_landing(path: Path = LANDING) -> Landing:
+    """Read and check the front page's content; a gap is an error, not a blank."""
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except tomllib.TOMLDecodeError as exc:
+        raise BookError(f"{path.name}: {exc}") from None
+
+    def text(table: object, key: str, where: str) -> str:
+        value = table.get(key) if isinstance(table, dict) else None
+        if not isinstance(value, str) or not value.strip():
+            raise BookError(f"{path.name}: {where} needs a non-empty `{key}`")
+        return value.strip()
+
+    def rows(table: object, key: str, where: str) -> list[dict[str, object]]:
+        value = table.get(key) if isinstance(table, dict) else None
+        if not isinstance(value, list) or not value:
+            raise BookError(f"{path.name}: {where} needs at least one `[[{key}]]`")
+        return value
+
+    hero = data.get("hero")
+    tiles = []
+    for i, row in enumerate(rows(data, "tile", "the file"), start=1):
+        where = f"tile {i}"
+        image = path.parent / text(row, "image", where)
+        if not image.is_file():
+            raise BookError(f"{path.name}: {where}'s image {image.name} does not exist")
+        tiles.append(
+            Tile(
+                text(row, "title", where),
+                text(row, "blurb", where),
+                image,
+                text(row, "link", where),
+            )
+        )
+    compat = data.get("compat")
+    machines = [
+        Machine(text(row, "name", f"machine {i}"), text(row, "note", f"machine {i}"))
+        for i, row in enumerate(rows(compat, "machine", "[compat]"), start=1)
+    ]
+    return Landing(
+        headline=text(hero, "headline", "[hero]"),
+        summary=text(hero, "summary", "[hero]"),
+        install=text(hero, "install", "[hero]"),
+        start=text(hero, "start", "[hero]"),
+        tiles=tiles,
+        setup=text(compat, "setup", "[compat]"),
+        machines=machines,
+    )
 
 
 @dataclass
@@ -455,7 +551,35 @@ class Site:
     pages: dict[Path, str]
     links: SiteLinks
     repo: str
+    home: str
     version: str
+    landing: Landing
+    videos: str = ""
+
+
+def share_tags(site: Site, url: str, title: str, description: str) -> list[str]:
+    """What a link to this page unfurls into on a social site or in a chat.
+
+    Absolute, unlike every other URL the site emits: a crawler reads these
+    tags without the page's own address to resolve them against.
+    """
+    canonical = site.home + SiteLinks.relative(url, "index.html").removeprefix("./")
+    tags = [
+        '<meta property="og:type" content="website">',
+        '<meta property="og:site_name" content="c64cast">',
+        f'<meta property="og:title" content="{attr(title)}">',
+        f'<meta property="og:url" content="{attr(canonical)}">',
+        f'<meta property="og:image" content="{attr(site.home + LANDING_ASSETS)}/{SOCIAL_CARD.name}">',
+        '<meta property="og:image:width" content="1200">',
+        '<meta property="og:image:height" content="630">',
+        '<meta name="twitter:card" content="summary_large_image">',
+    ]
+    if description:
+        tags += [
+            f'<meta name="description" content="{attr(description)}">',
+            f'<meta property="og:description" content="{attr(description)}">',
+        ]
+    return tags
 
 
 def shell(
@@ -467,6 +591,7 @@ def shell(
     sidebar: str = "",
     hero: str = "",
     classes: str = "",
+    description: str = "",
 ) -> str:
     """One complete page, chrome and all."""
 
@@ -503,6 +628,7 @@ def shell(
             '<meta charset="utf-8">',
             '<meta name="viewport" content="width=device-width, initial-scale=1">',
             f"<title>{esc(title)}</title>",
+            *share_tags(site, url, title, description),
             f'<link rel="stylesheet" href="{rel("site.css")}">',
             f'<link rel="icon" href="{rel("assets/logo.png")}">',
             "</head>",
@@ -714,17 +840,68 @@ def readme_parts(text: str) -> tuple[str, str]:
     return pitch, "\n".join(lines[body_at:])
 
 
-def render_landing(site: Site) -> str:
-    """The front page: a generated hero over the README's own body.
+def for_site(markdown: str, home: str) -> str:
+    """README Markdown less any paragraph that sends the reader to this site.
 
-    The hero is generated rather than written because everything in it already
-    exists and is already maintained -- the pitch is the README's, each card is
-    a book's own `book.toml` -- and a fourth book should appear here without
-    anyone remembering to add it.
+    On PyPI and GitHub that paragraph is the way here; on the site it is a link
+    to the page the reader is already on.
+    """
+    parts = re.split(r"(\n\s*\n)", markdown)
+    paragraphs, breaks = parts[0::2], parts[1::2] + [""]
+    return "".join(p + b for p, b in zip(paragraphs, breaks, strict=True) if home not in p)
+
+
+# Seconds each still holds on the hero's screen, and how long one takes to
+# fade into the next.
+_FRAME_HOLD_S = 3.0
+_FRAME_FADE_S = 0.8
+
+
+def hero_screen(tiles: list[Tile]) -> str:
+    """The tiles' stills cycling on one screen, as a stand-in for a video loop.
+
+    The keyframes depend on how many stills there are, so they are written
+    here rather than in site.css.
+    """
+    cycle = _FRAME_HOLD_S * len(tiles)
+    fade_in = _FRAME_FADE_S / cycle * 100
+    hold_until = _FRAME_HOLD_S / cycle * 100
+    fade_out = (_FRAME_HOLD_S + _FRAME_FADE_S) / cycle * 100
+    keyframes = (
+        "@keyframes screen-frame{"
+        f"0%{{opacity:0}}{fade_in:.2f}%{{opacity:1}}{hold_until:.2f}%{{opacity:1}}"
+        f"{fade_out:.2f}%{{opacity:0}}100%{{opacity:0}}}}"
+    )
+    frames = "".join(
+        f'<img src="{LANDING_ASSETS}/{tile.image.name}" alt="" width="320" height="200"'
+        f' style="animation:screen-frame {cycle:g}s linear {i * _FRAME_HOLD_S:g}s infinite">'
+        for i, tile in enumerate(tiles)
+    )
+    return (
+        f"<style>{keyframes}</style>"
+        f'<div class="screen" aria-hidden="true"><div class="frames">{frames}</div></div>'
+    )
+
+
+def render_landing(site: Site) -> str:
+    """The front page: a hero, the feature tiles, then the README's own body.
+
+    The words and pictures that are the front page's alone live in
+    `docs/shared/landing.toml`. Everything else is generated from what already
+    exists and is already maintained -- the pitch is the README's, each book
+    card is that book's own `book.toml`, the Watch button is pyproject's
+    `Videos` URL -- so a fourth book appears here without anyone remembering to
+    add it.
     """
     url = "index.html"
     src = REPO_ROOT / "README.md"
+    landing = site.landing
     pitch, body_md = readme_parts(src.read_text(encoding="utf-8"))
+    pitch = for_site(pitch, site.home)
+    body_md = for_site(body_md, site.home)
+
+    def link(href: str) -> str:
+        return attr(site.links.rewrite(href, LANDING, url))
 
     # Its own headings, so the README's `[…](#hardware-needed)` shortcuts
     # resolve here exactly as they do on github.com.
@@ -746,22 +923,55 @@ def render_landing(site: Site) -> str:
         f'<span class="cta">Read online</span></a>'
         for book in site.books
     )
+    actions = [f'<a class="button primary" href="{link(landing.start)}">Get started</a>']
+    if site.videos:
+        actions.append(f'<a class="button" href="{attr(site.videos)}">Watch it run</a>')
+    actions.append(f'<a class="button" href="{attr(site.repo)}">GitHub</a>')
+
+    tiles = "".join(
+        f'<a class="tile" href="{link(tile.link)}">'
+        f'<img src="{LANDING_ASSETS}/{tile.image.name}" alt="" width="320" height="200"'
+        ' loading="lazy">'
+        f"<h3>{esc(tile.title)}</h3><p>{esc(tile.blurb)}</p></a>"
+        for tile in landing.tiles
+    )
+    machines = "".join(
+        f"<li><strong>{esc(m.name)}</strong><span>{esc(m.note)}</span></li>"
+        for m in landing.machines
+    )
     hero = (
         '<section class="hero">'
-        # The logo *is* the page's title, so it is marked up as one.
-        '<h1><img class="herologo" src="assets/logo.png" alt="c64cast"'
-        ' width="800" height="271"></h1>'
+        '<div class="hero-text">'
+        '<img class="herologo" src="assets/logo.png" alt="c64cast" width="800" height="271">'
+        f"<h1>{esc(landing.headline)}</h1>"
+        f'<p class="summary">{esc(landing.summary)}</p>'
+        f'<div class="actions">{"".join(actions)}</div>'
+        f'<pre class="install"><code>{esc(landing.install)}</code></pre>'
+        "</div>"
+        f"{hero_screen(landing.tiles)}"
+        "</section>"
+        '<section class="band">'
         f'<div class="pitch">{pitch_html}</div>'
+        f'<div class="tiles">{tiles}</div>'
+        "</section>"
+        '<section class="band compat">'
+        "<h2>Will it work with mine?</h2>"
+        f'<ul class="machines">{machines}</ul>'
+        f'<p><a class="more" href="{link(landing.setup)}">What each one needs</a></p>'
+        "</section>"
+        '<section class="band">'
+        "<h2>Read the manuals</h2>"
         f'<div class="bookcards">{cards}</div>'
         "</section>"
     )
     return shell(
         site,
         url=url,
-        title="c64cast — turn a real Commodore 64 into a programmable display",
+        title="c64cast — video, music and live visuals on Commodore 64 hardware",
         body=body_html,
         hero=hero,
         classes="landing",
+        description=landing.summary,
     )
 
 
@@ -797,20 +1007,29 @@ def load_book(book: Book) -> None:
     book.chapters = [load_chapter(p, scratch, book.numbers, book.anchors) for p in paths]
 
 
-def build(out: Path, *, write: bool = True) -> int:
+def load_site() -> Site:
     books = discover_books()
     for book in books:
         load_book(book)
 
     pages = build_page_map(books)
     repo = repo_url()
-    site = Site(
+    return Site(
         books=books,
         pages=pages,
         links=SiteLinks(pages, repo),
         repo=repo,
+        home=home_url(),
         version=book_version(),
+        landing=load_landing(),
+        videos=project_urls().get("Videos", ""),
     )
+
+
+def build(out: Path, *, write: bool = True) -> int:
+    site = load_site()
+    books = site.books
+    pages = site.pages
 
     rendered: dict[str, str] = {"index.html": render_landing(site)}
     figures: list[tuple[str, Path, str]] = []  # (src as written, resolved, page url)
@@ -849,12 +1068,14 @@ def build(out: Path, *, write: bool = True) -> int:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(text, encoding="utf-8")
 
-    copy_assets(out, figures, build_search_index(rendered))
+    copy_assets(out, figures, build_search_index(rendered), site.landing)
     print(f"wrote {out} ({len(rendered)} pages)")
     return 0
 
 
-def copy_assets(out: Path, figures: list[tuple[str, Path, str]], search_index: str) -> None:
+def copy_assets(
+    out: Path, figures: list[tuple[str, Path, str]], search_index: str, landing: Landing
+) -> None:
     """Everything the pages point at that is not itself a page."""
     (out / "site.css").write_bytes(STYLESHEET.read_bytes())
     (out / "search.js").write_bytes(SEARCH_JS.read_bytes())
@@ -862,6 +1083,10 @@ def copy_assets(out: Path, figures: list[tuple[str, Path, str]], search_index: s
 
     (out / "assets").mkdir(parents=True, exist_ok=True)
     shutil.copy2(LOGO, out / "assets" / LOGO.name)
+    stills = out / LANDING_ASSETS
+    stills.mkdir(parents=True, exist_ok=True)
+    for image in [SOCIAL_CARD] + [tile.image for tile in landing.tiles]:
+        shutil.copy2(image, stills / image.name)
 
     fonts = out / "fonts"
     fonts.mkdir(parents=True, exist_ok=True)

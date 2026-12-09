@@ -1,0 +1,67 @@
+# The front page's own words and pictures: everything on it that is not the
+# README or a book's book.toml. scripts/build_site.py reads it; links and
+# images are relative to this file, like a Markdown link in a chapter.
+
+[hero]
+headline = "Turn a Commodore 64 into a live display and synth."
+summary = """\
+c64cast streams video, your webcam, SID music, MIDI performance and generative \
+visuals into the C64's own video and sound chips, from a computer on your \
+network, in real time."""
+install = "uv tool install 'c64cast[all]'"
+start = "../guide/01-quick-start.md"
+
+[[tile]]
+title = "Video and pictures"
+blurb = "Video files, YouTube links and folders of pictures, converted to VIC-II graphics."
+image = "landing/pictures.png"
+link = "../guide/06-the-scenes.md#video"
+
+[[tile]]
+title = "Live webcam"
+blurb = "Point a camera at the room and the C64 draws it back in PETSCII or bitmap."
+image = "landing/webcam.png"
+link = "../guide/06-the-scenes.md#webcam"
+
+[[tile]]
+title = "SID music, scoped"
+blurb = "Tunes play on the real SID while a three-voice oscilloscope draws each voice."
+image = "landing/sid.png"
+link = "../guide/06-the-scenes.md#waveform"
+
+[[tile]]
+title = "Generative visuals"
+blurb = "Plasma, fire, fractals and more, reacting to sound or a MIDI knob."
+image = "landing/generative.png"
+link = "../guide/06-the-scenes.md#generative"
+
+[[tile]]
+title = "Overlays"
+blurb = "Stack scrolling text, spectrum bars, clocks, weather and logos on any scene."
+image = "landing/overlays.png"
+link = "../guide/07-overlays-color.md#overlays"
+
+[[tile]]
+title = "Play it live"
+blurb = "Drive the show from a MIDI controller, a phone or the browser console."
+image = "landing/bigtext.png"
+link = "../guide/08-going-further.md#playing-c64cast-live"
+
+[compat]
+setup = "../guide/04-setting-up.md#what-you-need"
+
+[[compat.machine]]
+name = "Commodore 64 Ultimate"
+note = "Best results, with the Elite II."
+
+[[compat.machine]]
+name = "Ultimate 64 Elite / Elite II"
+note = "Either model works."
+
+[[compat.machine]]
+name = "Ultimate II+ cartridge"
+note = "In an original C64."
+
+[[compat.machine]]
+name = "TeensyROM+ cartridge"
+note = "In an original C64, or any machine above."
