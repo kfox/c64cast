@@ -43,7 +43,7 @@ Holds an ordered `list[(name, Playlist)]` with one **WLED segment per system**, 
 
 * **`state_dict`** — per segment: `on` = not-paused, `fx` = `Playlist.index`, plus echoed `bri`/`pal`/`col`/`sx`/`ix`, and a `c64` vendor key of per-control applicability booleans (see `_seg_caps` below).
 * **`info_dict`** — identifies as a WLED build (`ver`, `brand`, `product`, `leds.count` = segment count) so clients parse us.
-* **`effects`** — the **shared** WLED effect list, taken from system[0]'s scene `wled_label`s. Normally that is the scene name, but a randomized-asset scene reports a stable pool label so the dropdown does not churn as the asset rotates. WLED has one global effect array, and a segment's `fx` indexes into it, clamped to that system's own scene count.
+* **`effects`** — the **shared** WLED effect list, taken from system[0]'s scene `wled_label`s. Normally that is the scene name, but an unnamed random SID pool reports a stable pool label so the dropdown does not churn as the asset rotates. WLED has one global effect array, and a segment's `fx` indexes into it, clamped to that system's own scene count.
 * **`palettes`** — the c64cast **palette modes** (`modes.PALETTE_MODES`, title-cased, as `_WLED_PALETTES`). Index-stable, so a `pal` index maps back to a mode.
 
 **Why `vid` is content-derived.** `_content_vid` returns `_WLED_VID_BASE + hash(effect+palette names)`. The WLED app and UI cache the effect and palette lists keyed on `(vid, palcount)`, re-fetching only when one changes — so a *fixed* `vid` leaves a **stale scene dropdown** after the playlist changes. Hashing the names bumps `vid` whenever the scene or palette set does. It is kept ≥ base and date-int-shaped so version gates pass, and `ver` is never touched so the upgrade nag stays quiet.
@@ -169,7 +169,7 @@ That WS sequencing is why the `/` page's live feed rides the `/ws` socket rather
 
 **Randomization-aware naming.** The default preset name (when the client sends no `n`) and the WLED effect list both use `Scene.wled_label`, which defaults to `self.name`. `WaveformScene` overrides it to a stable `"SID: random pool"` for a multi-entry pool (`len(_candidates) > 1`) the config gives no `name`.
 
-The reason: an unnamed pool's `self.name` is the currently-loaded tune and rotates each `setup()`. Naming a preset — or the effect dropdown — after it would falsely promise one tune and churn `vid`. A single fixed tune keeps its real title, and a configured `name` never moves, so it is the label. `self.name` itself, used for the interstitial "up next" and the on-screen title row, is untouched.
+The reason: an unnamed pool's `self.name` is the currently-loaded tune and rotates each `setup()`. Naming a preset — or the effect dropdown — after it would falsely promise one tune and churn `vid`. A single fixed tune keeps its real title, and a configured `name` never moves, so it is the label. `self.name` itself, used for the interstitial "up next", is untouched.
 
 > **Follow-ups:** the queued-jump latency (an `fx` change lands at the next scene boundary, not instantly — ≈16–40 ms to the next rendered frame, with residual felt lag being scene teardown plus `safe_setup`), and ensemble-as-one-tiled-matrix (per-system segments already lay the groundwork).
 
