@@ -30,6 +30,149 @@ practice not read at all. Releases that ask nothing of anyone leave it out.
 Entries for the next release are one file each under `changelog.d/` (its
 README.md has the format), and are collected here when the release is cut.
 
+## [0.7.0] - 2026-12-08
+
+### Highlights
+
+- **Video and slideshows get colors fitted to what they show, without a
+  setting.** On an Ultimate 64, a C64 Ultimate or a VIC-II Kawari that can
+  change its colors, c64cast now picks the sixteen that suit each shot or slide.
+
+- **`display = "dmcm"` plays smoother 160×200 video on any C64.** On a
+  TeensyROM+ with sound it runs at 20 frames a second where `mhires` runs at
+  10, and it never tears. Its colors are coarser than `mhires`.
+
+- **A VIC-II Kawari can put any of sixteen colors at every pixel.**
+  `display = "kawari160"` is for video and `"kawari320"` for slideshows at full
+  320×200 resolution. Both need a TeensyROM+ connection.
+
+- **A Kawari's S-Video and composite outputs now show the right colors.** They
+  get the colors c64cast picks, as HDMI already did.
+
+- **A video can stop after a set time.** Give its scene a `duration_s`, or use
+  `-t` in quick playback. A video with no audio track also plays through now,
+  instead of staying on its first frame.
+
+- **The web console's Settings editor is easier to trust.** It shows every
+  number your config sets, the log bar no longer covers Save, and switching to
+  a config that fails its check tells you why.
+
+### Upgrade notes
+
+- **Video and slideshow scenes now change the machine's colors by default.** To
+  keep your machine's own colors, set `hardware_palette = "off"` under `[color]`
+  in your config. Nothing changes if your config already sets
+  `hardware_palette`, or on a machine whose colors c64cast cannot change.
+
+### Added
+
+- **`display = "dmcm"`: 160×200 video from multicolor characters, on any C64.**
+  The 256 characters are redrawn for every frame, so a frame is 4 KB instead
+  of the 10 KB `mhires` sends. On a TeensyROM+ with sound, video plays at 20
+  frames a second where `mhires` plays at 10, and it never tears. Colors are
+  coarser than `mhires`: three for the whole screen, plus one of the first
+  eight in each cell. It works for video, webcam, generative, WLED and
+  slideshow scenes, and `display = "random"` can pick it. Text overlays do not
+  work on it.
+
+- **`display = "kawari160"`: a 160×200 picture in which every pixel may be any
+  of sixteen colors, on a C64 whose VIC-II is a Kawari.** The Kawari draws it
+  from its own video memory, so there are no 8×8 cells limiting which colors
+  sit together, and the sixteen are fitted to each shot of a video unless
+  `hardware_palette = "off"`. Video runs at 14 to 20 frames a second with audio
+  and never tears. It needs a TeensyROM+ connection and is only used when
+  named: `display = "random"` and quick playback never pick it, and on any
+  other machine the scene is skipped with the reason.
+
+- **`display = "kawari320"`: a 320×200 picture in which every pixel may be any
+  of sixteen colors, on a C64 whose VIC-II is a Kawari.** It is made for
+  slideshows, where each slide gets sixteen colors of its own unless
+  `hardware_palette = "off"`. Video works too, at 8 to 10 frames a second with
+  audio, about half what `kawari160` manages. Like `kawari160` it needs a
+  TeensyROM+ connection and is only used when named.
+
+- **A video scene takes `duration_s`.** It plays until the video ends or for
+  `duration_s` seconds, whichever is shorter; unset or 0 plays to the end, as
+  before. The time counts from the first picture, and not while the video is
+  frozen. `-t/--duration` in quick playback now applies to video files and
+  URLs too.
+
+### Changed
+
+- **`[color].hardware_palette` now defaults to `"auto"` in config files, as it
+  already did in quick playback.** Video and slideshow scenes on an Ultimate 64,
+  a C64 Ultimate or a VIC-II Kawari that can change its colors now get sixteen
+  colors fitted to what they show. A video is scanned before it starts, and one
+  from a slow server gets a shorter scan. Scenes
+  with overlays, `force_palette` or `flicker_tolerance` keep the machine's
+  colors, and `hardware_palette = "off"` brings them back everywhere.
+
+### Fixed
+
+- **A scene keeps the `name` you gave it.** Video, slideshow and launcher scenes,
+  and waveform scenes with several tunes, replaced it with the name of the file
+  they picked, on the "UP NEXT" card, in the web console and in the log. A video
+  from a URL with no `name` now keeps the page's title too, instead of a piece
+  of the stream's address such as "Video: videoplayback". The WLED effect list
+  shows a named pool of tunes by its name rather than "SID: random pool".
+
+- **The console's Settings editor shows every number a config sets.** A decimal
+  setting holding a whole number, such as `duration_s = 120.0` or a
+  `pitch_mult_*` of 1.0, came up as an empty box, and one you typed emptied
+  when you left it.
+
+- **A refused switch in the console says why.** With a show already running,
+  switching to a config that fails its check jumped to Live and showed nothing.
+  You now stay where you are, with the reason in front of you, while the old
+  show plays on. The Start button in the tab bar works the same way instead of
+  moving you to Session, and a start that fails later shows its error on every
+  screen rather than only on Session.
+
+- **A value the Settings editor cannot read stays in its box.** Leaving a box
+  you had emptied put the old number back while "needs a number" went on
+  blocking the save, with Discard grayed out, and the block followed you to the
+  next file you opened. The text now stays until you fix it or press Discard.
+
+- **The console's log bar no longer covers the editor's Save button.** Most of
+  the button sat under the bar at the bottom of the window, so a click on its
+  middle opened the log. The page footer's links were covered too. Both now sit
+  above the log, open or closed.
+
+- **An upload in the console's Settings editor lands in the config it was started
+  from.** Opening another config while the file was still uploading wrote the new
+  `file` into that one instead, and dropped its unsaved edits.
+
+- **A video with `hardware_palette` no longer waits out a 4 s limit before it
+  starts.** The wait for the first shot's colors needed 2 s of decoded video,
+  more than the DAC path reads ahead while the sound is held, more than either
+  path does when the audio frames are very short (TrueHD), and more than a
+  shorter video has. The colors are now fitted to the frames already read.
+
+- **A video with DAC sound no longer drops a fraction of a second of it at the
+  start.** Sound read while the first picture was being prepared could be
+  thrown away, which left the rest ahead of the picture.
+
+- A VIC-II Kawari's S-Video and composite output now shows the colors c64cast picks for each scene and shot, as its HDMI output already did. Before, those outputs kept the Kawari's own colors while the picture was drawn for different ones.
+
+- **On a VIC-II Kawari, a slideshow's colors now change together with the
+  picture.** With `hardware_palette` on, the old slide was shown in the next
+  slide's colors for a moment before each change. This covers `kawari160` and
+  the double-buffered bitmap modes.
+
+- **A video's last shot now gets its own colors when it is shorter than two
+  seconds.** With `hardware_palette` on and sampler audio, it played in the
+  colors of the shot before it.
+
+- **A video whose picture starts slightly after its sound no longer begins 1 s
+  late.** The sound waited for the first picture, and the picture for the sound.
+
+- **An upload to the web console could be dropped just as c64cast went back to
+  reading it.** After a pause of ten seconds or more, the sender had only what
+  was left of the idle timeout to send more.
+
+- **A video with no audio track plays through with audio on.** It stayed on its
+  first frame and never ended, so the playlist never moved on.
+
 ## [0.6.2] - 2026-12-05
 
 ### Highlights
@@ -6691,7 +6834,8 @@ host-side code, real hardware for the pipeline. The one platform difference wort
 knowing is that `SIGHUP` config reload is POSIX-only; `POST /reload` on the
 control plane does the same thing everywhere.
 
-[Unreleased]: https://github.com/kfox/c64cast/compare/v0.6.2...HEAD
+[Unreleased]: https://github.com/kfox/c64cast/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/kfox/c64cast/compare/v0.6.2...v0.7.0
 [0.6.2]: https://github.com/kfox/c64cast/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/kfox/c64cast/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/kfox/c64cast/compare/v0.5.2...v0.6.0
