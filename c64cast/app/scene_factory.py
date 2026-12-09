@@ -2232,6 +2232,24 @@ def _live_audio_suppressed(s: SceneCfg, *, is_ensemble: bool) -> bool:
     return s.audio is False or is_ensemble
 
 
+def _scene_runs_reu_pump(
+    s: SceneCfg, cfg: Config, *, audio_enabled: bool, is_ensemble: bool
+) -> bool:
+    """Whether scene `s` will start the REU audio pump and its $0314 IRQ."""
+    if not (cfg.audio.use_reu_pump and audio_enabled):
+        return False
+    # A backend with no REU has the pump coerced off once it connects, which is
+    # after this check runs. An unknown token keeps the refusal.
+    profile = BASE_PROFILES.get(cfg.hardware.backend)
+    if profile is not None and not profile.supports_reu:
+        return False
+    if s.type not in _AUDIO_SCENE_TYPES or s.audio is False:
+        return False
+    return not (
+        s.type in _LIVE_AUDIO_SCENE_TYPES and _live_audio_suppressed(s, is_ensemble=is_ensemble)
+    )
+
+
 def reject_irq_hook_conflict(
     overlay: Overlay,
     display_mode: DisplayMode,
@@ -2250,22 +2268,38 @@ def reject_irq_hook_conflict(
     mode_name = getattr(display_mode, "name", "?")
     if mode_name not in overlay.HOOKS_IRQ_ON_MODES:
         return
-    if not (cfg.audio.use_reu_pump and audio_enabled):
-        return
-    # A backend with no REU has the pump coerced off once it connects, which is
-    # after this check runs. An unknown token keeps the refusal.
-    profile = BASE_PROFILES.get(cfg.hardware.backend)
-    if profile is not None and not profile.supports_reu:
-        return
-    if s.type not in _AUDIO_SCENE_TYPES or s.audio is False:
-        return
-    if s.type in _LIVE_AUDIO_SCENE_TYPES and _live_audio_suppressed(s, is_ensemble=is_ensemble):
+    if not _scene_runs_reu_pump(s, cfg, audio_enabled=audio_enabled, is_ensemble=is_ensemble):
         return
     raise ValueError(
         f"overlay {overlay.name!r} on a {mode_name!r} display installs its own "
         "$0314 IRQ handler and masks CIA #1, the REU audio pump's interrupt, so "
         "it cannot run while [audio].use_reu_pump is on. Set "
         "[audio].use_reu_pump = false, or give this scene `audio = false`."
+    )
+
+
+def reject_kawari_reu_pump_conflict(
+    display_mode: DisplayMode,
+    s: SceneCfg,
+    cfg: Config,
+    *,
+    audio_enabled: bool,
+    is_ensemble: bool = False,
+) -> None:
+    """Raise ValueError when a Kawari display would share its scene with the
+    REU audio pump.
+
+    Both Kawari IRQs, the TeensyROM+ flip and the Ultimate sequencer, take the
+    $0314 vector without handing off to the pump, so whichever installs second
+    stops the other: frames stop flipping, or the ring replays stale audio."""
+    if not isinstance(display_mode, (Kawari160DisplayMode, Kawari320DisplayMode)):
+        return
+    if not _scene_runs_reu_pump(s, cfg, audio_enabled=audio_enabled, is_ensemble=is_ensemble):
+        return
+    raise ValueError(
+        f"display {display_mode.name!r} cannot run while [audio].use_reu_pump is "
+        "on: the Kawari's IRQ and the REU audio pump both need the $0314 vector. "
+        "Set [audio].use_reu_pump = false, or give this scene `audio = false`."
     )
 
 
@@ -2336,6 +2370,9 @@ def validate_scene_cfg(
         # Launcher: the launched program owns the VIC, so there is no display mode and no
         # overlays for the shared compat loop below to check.
         return
+    reject_kawari_reu_pump_conflict(
+        mode, s, cfg, audio_enabled=audio_enabled, is_ensemble=is_ensemble
+    )
 
     audio_proxy = _AUDIO_SENTINEL if audio_enabled else None
     check_modes = _overlay_check_modes(s, cfg, mode)

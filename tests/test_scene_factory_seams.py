@@ -304,6 +304,44 @@ class BigTextReuPumpRefusalTest(unittest.TestCase):
             self._build_blank(is_ensemble=False)
 
 
+class KawariReuPumpRefusalTest(unittest.TestCase):
+    """Both Kawari IRQs take $0314 and neither hands off to the REU audio pump,
+    so whichever installs second takes the vector from the other."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.clip = os.path.join(self.tmp.name, "clip.mp4")
+        open(self.clip, "wb").close()
+
+    def _validate(self, display, *, pump=True, backend="ultimate", **scene):
+        cfg = Config()
+        cfg.audio.use_reu_pump = pump
+        cfg.hardware.backend = backend
+        scene_factory.validate_scene_cfg(
+            SceneCfg(type="video", display=display, file=self.clip, **scene),
+            cfg,
+            audio_enabled=True,
+        )
+
+    def test_each_kawari_display_is_refused_with_the_pump_on(self):
+        for display in ("kawari160", "kawari320"):
+            with (
+                self.subTest(display=display),
+                self.assertRaisesRegex(ValueError, rf"{display}.*\$0314.*use_reu_pump"),
+            ):
+                self._validate(display)
+
+    def test_pump_off_is_allowed(self):
+        self._validate("kawari160", pump=False)
+
+    def test_scene_muted_is_allowed(self):
+        self._validate("kawari320", audio=False)
+
+    def test_a_backend_with_no_reu_is_allowed(self):
+        self._validate("kawari160", backend="teensyrom")
+
+
 class VideoDurationWiringTest(unittest.TestCase):
     def test_only_a_positive_duration_limits_a_video(self):
         with tempfile.TemporaryDirectory() as tmp:
