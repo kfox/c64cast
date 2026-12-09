@@ -24,7 +24,7 @@ scene's `display` setting.
 | `mcm` | 80×50 | Multicolor characters, using an uploaded character set |
 | `dmcm` | 160×200 | `mcm` with the characters redrawn every frame. Smooth video |
 | `blank` | none | A solid canvas, for overlays to paint on |
-| `kawari160` | 160×200 | Any color at any pixel. Needs a VIC-II Kawari and a TeensyROM+ |
+| `kawari160` | 160×200 | Any color at any pixel. Needs a VIC-II Kawari and a TeensyROM+ or Ultimate II+ |
 | `kawari320` | 320×200 | The same at full resolution. Best for slideshows |
 
 The important thing to understand about the C64 is that its color limits

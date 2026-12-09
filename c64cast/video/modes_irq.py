@@ -48,8 +48,14 @@ from c64cast.hw.irq_unhook import confirm, unhook_raster_irq
 from c64cast.hw.kawari import (
     COPY_HIRES_PALETTE_ASM,
     COPY_STAGED_PALETTE_ASM,
+    DMA_COPY_DRAM,
     DMA_COUNT,
+    FLAGS_BOTH_PORTS_DMA,
     HIRES_BLOCK,
+    VIDEO_MEM_1_ADDR,
+    VIDEO_MEM_1_VAL,
+    VIDEO_MEM_2_ADDR,
+    VIDEO_MEM_FLAGS,
 )
 from c64cast.hw.spans import Span
 from c64cast.hw.uci import (
@@ -1152,7 +1158,7 @@ HOSTDMA_SWAP_IRQ_HANDLER = _hostdma_swap(_PAGE_FLIP_CUE)
 # The flip of a Kawari's hires picture between two blocks of its own video
 # memory. The count test holds an armed frame back until the Kawari has finished
 # copying it in, so the host need not wait for the last copy before it arms.
-# Only a TeensyROM+ drives this mode, so there is no Ultimate cue to take and
+# Only a TeensyROM+ drives this handler, so there is no Ultimate cue to take and
 # no answer to accept.
 KAWARI_HIRES_TRACKER_OFF_BLOCK = 0
 KAWARI_HIRES_TRACKER_OFF_READY = 1
@@ -1191,6 +1197,174 @@ KAWARI_HIRES_FLIP_IRQ_HANDLER = assemble(
     """,
     BANK_SWAP_IRQ_HANDLER_ADDR,
 )
+
+# A Kawari's hires picture driven through an Ultimate, whose reads of the C64
+# are REST requests that wedge it during playback, so the host cannot wait on a
+# copy. The host writes a whole frame into a REU slot and arms its number; the
+# C64 then runs every step itself, one per field: each part is fetched from the
+# REU into the staging area and copied into the hidden block once the last
+# copy's count reads zero, and the flip follows the last.
+KAWARI_REU_SLOTS = 8
+KAWARI_REU_SLOT_STRIDE = 0x8000
+KAWARI_REU_BASE = REU_VIDEO_BITMAP_BASE
+# The handler builds a slot's address from its high two bytes.
+assert KAWARI_REU_BASE & 0xFFFF == 0
+assert KAWARI_REU_SLOT_STRIDE == 0x8000
+KAWARI_PART_BYTES = 8000
+KAWARI_STAGING_ADDR = 0x6000
+_VIC_BANK_OF_STAGING = CIA2.PORT_A_BANK_1
+assert KAWARI_STAGING_ADDR >> 14 == 1
+# The host's bytes: the number of the last frame armed, whose slot is its low
+# three bits, and the hold that keeps the C64 off the Kawari's registers. The
+# C64 never writes them: a store clearing the number could land on a newer one
+# the host had just armed, and a still would never be shown.
+KAWARI_SEQ_OFF_ARMED = 0
+KAWARI_SEQ_OFF_HOLD = 1
+# The C64's: the number it took last, the next step (0 idle, n the part to
+# fetch next, past the last part the flip), the block on screen, the block
+# being filled, and the REU and video memory addresses of the next part.
+_KAWARI_SEQ_OFF_TAKEN = 2
+_KAWARI_SEQ_OFF_STEP = 3
+KAWARI_SEQ_OFF_SHOWN = 4
+_KAWARI_SEQ_OFF_TARGET = 5
+_KAWARI_SEQ_OFF_REU = 6
+_KAWARI_SEQ_OFF_VRAM = 9
+KAWARI_SEQ_TRACKER_LEN = 11
+assert 0x100 % KAWARI_REU_SLOTS == 0
+
+
+def kawari_reu_slot(number: int) -> int:
+    """Where frame `number` is written in the REU."""
+    return KAWARI_REU_BASE + (number % KAWARI_REU_SLOTS) * KAWARI_REU_SLOT_STRIDE
+
+
+@cache
+def kawari_sequencer_irq_handler(parts: int, blocks: tuple[int, int], block_bytes: int) -> bytes:
+    """The raster IRQ that shows `parts`-part frames from the REU, flipping
+    between video memory `blocks` of `block_bytes` each."""
+    shift = (block_bytes >> 8).bit_length() - 1
+    assert block_bytes == 0x100 << shift
+    shifts = "\n".join(["ASL A"] * shift)
+    t = FRAME_TRACKER_ADDR
+    step, target = t + _KAWARI_SEQ_OFF_STEP, t + _KAWARI_SEQ_OFF_TARGET
+    reu, vram = t + _KAWARI_SEQ_OFF_REU, t + _KAWARI_SEQ_OFF_VRAM
+    chunks = KAWARI_PART_BYTES // BANK_SWAP_CHUNK_SIZE
+    assert chunks * BANK_SWAP_CHUNK_SIZE == KAWARI_PART_BYTES
+    source = f"""
+            LDA ${VIC.D019_IRQ_FLAGS:04X}
+            AND #$01
+            BEQ to_kernal
+            STA ${VIC.D019_IRQ_FLAGS:04X}
+            LDA ${t + KAWARI_SEQ_OFF_HOLD:04X}
+            BNE to_kernal
+            LDA ${DMA_COUNT:04X}
+            ORA ${DMA_COUNT + 1:04X}
+            BNE to_kernal
+            LDA ${step:04X}
+            BEQ take
+            CMP #${parts + 1:02X}
+            BNE fetch
+            LDA ${VIC.D012_RASTER:04X}
+            CLC
+            ADC #${_RASTER_GATE_BIAS:02X}
+            CMP #${_RASTER_GATE_BIAS + KAWARI_HIRES_COMMIT_LAST_SAFE_LINE + 1:02X}
+            BCS to_kernal
+            LDA ${target:04X}
+            STA ${HIRES_BLOCK:04X}
+            STA ${t + KAWARI_SEQ_OFF_SHOWN:04X}
+            LDA #$00
+            STA ${step:04X}
+        take:
+            LDA ${t + KAWARI_SEQ_OFF_ARMED:04X}
+            CMP ${t + _KAWARI_SEQ_OFF_TAKEN:04X}
+            BNE armed
+        to_kernal:
+            JMP ${KERNAL.IRQ_HANDLER:04X}
+        armed:
+            STA ${t + _KAWARI_SEQ_OFF_TAKEN:04X}
+            TAX
+            AND #${KAWARI_REU_SLOTS - 2:02X}
+            LSR A
+            CLC
+            ADC #${KAWARI_REU_BASE >> 16:02X}
+            STA ${reu + 2:04X}
+            LDA #$00
+            STA ${reu:04X}
+            STA ${vram:04X}
+            TXA
+            AND #$01
+            BEQ even_slot
+            LDA #$80
+        even_slot:
+            STA ${reu + 1:04X}
+            LDA ${t + KAWARI_SEQ_OFF_SHOWN:04X}
+            EOR #${blocks[0] ^ blocks[1]:02X}
+            STA ${target:04X}
+            {shifts}
+            STA ${vram + 1:04X}
+            LDA #$01
+            STA ${step:04X}
+        fetch:
+            LDA #${KAWARI_STAGING_ADDR & 0xFF:02X}
+            STA ${REU.C64_ADDR_LO:04X}
+            LDA #${KAWARI_STAGING_ADDR >> 8:02X}
+            STA ${REU.C64_ADDR_HI:04X}
+            LDA ${reu:04X}
+            STA ${REU.REU_ADDR_LO:04X}
+            LDA ${reu + 1:04X}
+            STA ${REU.REU_ADDR_MI:04X}
+            LDA ${reu + 2:04X}
+            STA ${REU.REU_ADDR_HI:04X}
+            {_chunk_loops("part", chunks, BANK_SWAP_CHUNK_SIZE, verify=False)}
+            LDA #${_VIC_BANK_OF_STAGING:02X}
+            STA ${CIA2.PORT_A:04X}
+            LDA #${FLAGS_BOTH_PORTS_DMA:02X}
+            STA ${VIDEO_MEM_FLAGS:04X}
+            LDA #${KAWARI_PART_BYTES & 0xFF:02X}
+            STA ${DMA_COUNT:04X}
+            LDA #${KAWARI_PART_BYTES >> 8:02X}
+            STA ${DMA_COUNT + 1:04X}
+            LDA #${KAWARI_STAGING_ADDR & 0xFF:02X}
+            STA ${VIDEO_MEM_2_ADDR:04X}
+            LDA #${(KAWARI_STAGING_ADDR & 0x3FFF) >> 8:02X}
+            STA ${VIDEO_MEM_2_ADDR + 1:04X}
+            LDA ${vram:04X}
+            STA ${VIDEO_MEM_1_ADDR:04X}
+            LDA ${vram + 1:04X}
+            STA ${VIDEO_MEM_1_ADDR + 1:04X}
+            LDA #${DMA_COPY_DRAM:02X}
+            STA ${VIDEO_MEM_1_VAL:04X}
+            CLC
+            LDA ${reu:04X}
+            ADC #${KAWARI_PART_BYTES & 0xFF:02X}
+            STA ${reu:04X}
+            LDA ${reu + 1:04X}
+            ADC #${KAWARI_PART_BYTES >> 8:02X}
+            STA ${reu + 1:04X}
+            LDA ${reu + 2:04X}
+            ADC #$00
+            STA ${reu + 2:04X}
+            CLC
+            LDA ${vram:04X}
+            ADC #${KAWARI_PART_BYTES & 0xFF:02X}
+            STA ${vram:04X}
+            LDA ${vram + 1:04X}
+            ADC #${KAWARI_PART_BYTES >> 8:02X}
+            STA ${vram + 1:04X}
+            INC ${step:04X}
+            JMP ${KERNAL.IRQ_HANDLER:04X}
+    """
+    return assemble(source, BANK_SWAP_IRQ_HANDLER_ADDR)
+
+
+def kawari_sequencer_tracker(shown: int) -> bytes:
+    """The tracker a sequencer starts from: nothing armed or held, idle, and
+    block `shown` on screen."""
+    tracker = bytearray(KAWARI_SEQ_TRACKER_LEN)
+    tracker[KAWARI_SEQ_OFF_SHOWN] = shown
+    return bytes(tracker)
+
+
 FLICKER_SWAP_IRQ_HANDLER = _flicker_swap(_PAGE_FLIP_CUE)
 # The report is the bank value the flip just committed, still in A, so it
 # goes ahead of the cue, which clobbers A.

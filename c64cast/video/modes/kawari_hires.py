@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from itertools import pairwise
 from typing import Any, ClassVar, NamedTuple
 
@@ -25,8 +27,15 @@ from c64cast.video.modes_irq import (
     KAWARI_HIRES_FLIP_IRQ_HANDLER,
     KAWARI_HIRES_TRACKER_LEN,
     KAWARI_HIRES_TRACKER_OFF_READY,
+    KAWARI_PART_BYTES,
+    KAWARI_SEQ_OFF_ARMED,
+    KAWARI_SEQ_OFF_HOLD,
+    KAWARI_SEQ_TRACKER_LEN,
     arming_span,
     install_bank_swap_irq,
+    kawari_reu_slot,
+    kawari_sequencer_irq_handler,
+    kawari_sequencer_tracker,
     mask_irq_sources,
     uninstall_bank_swap_irq,
 )
@@ -46,6 +55,13 @@ PART_COPY_S = 0.0125
 _READY_ADDR = FRAME_TRACKER_ADDR + KAWARI_HIRES_TRACKER_OFF_READY
 # Display on, 25 rows, the kernal's text-mode default.
 _D011_TEXT = 0x1B
+_ARMED_ADDR = FRAME_TRACKER_ADDR + KAWARI_SEQ_OFF_ARMED
+_HOLD_ADDR = FRAME_TRACKER_ADDR + KAWARI_SEQ_OFF_HOLD
+# How long a field's step that started before the hold landed can still use
+# the Kawari's registers: a part's REU fetch and its copy take most of two
+# fields at 50 Hz, and the flush ahead of this wait has seen the hold land.
+HOLD_SETTLE_S = 0.06
+assert PART_BYTES == KAWARI_PART_BYTES
 
 
 class FramePart(NamedTuple):
@@ -63,7 +79,11 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
 
     A frame crosses C64 RAM in parts of up to `PART_BYTES`, and the Kawari copies each
     into whichever of two video memory blocks is off screen; a raster IRQ then
-    flips to it. A frame the same as the last one is not sent again."""
+    flips to it. A frame the same as the last one is not sent again.
+
+    Over a TeensyROM+ the host stages each part and waits on its copy. Over an
+    Ultimate, which cannot read the C64 while a picture plays, the host only
+    writes whole frames into the REU, and the C64 copies and flips them itself."""
 
     hires_mode: ClassVar[int]
     # The two values of $D038 the picture flips between, and how much video
@@ -82,6 +102,9 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
         self._hidden_frame: np.ndarray | None = None
         self._armed = False
         self._failure_logged = False
+        self._api: C64Backend | None = None
+        self._c64_copies = False
+        self._frame_number = 0
 
     @property
     def frame_bytes(self) -> int:
@@ -90,7 +113,7 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
 
     @property
     def cues_palette_changes(self) -> bool:
-        return self._hooked
+        return self._hooked and not self._c64_copies
 
     def setup(self, api: C64Backend) -> None:
         super().setup(api)
@@ -100,16 +123,19 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
                 f"display = '{self.name}' needs a VIC-II Kawari with its hires modes, "
                 "and none was found on this machine"
             )
-        if api.profile.family != "tr":
-            # Every copy and flip is waited on by reading the C64, and an
-            # Ultimate II+ answers each read with a REST round trip.
+        c64_copies = api.profile.family == "ultimate"
+        if c64_copies:
+            _require_an_enabled_reu(api, self.name)
+        elif api.profile.family != "tr":
             raise RuntimeError(
-                f"display = '{self.name}' needs a TeensyROM+ connection: it reads "
-                "the C64 to wait on every copy, and only the TeensyROM+ reads fast enough"
+                f"display = '{self.name}' needs a TeensyROM+ or an Ultimate II+ connection"
             )
         self._kawari = found
+        self._api = api
+        self._c64_copies = c64_copies
         self._hooked = True
         self._shown = 0
+        self._frame_number = 0
         self._forget_frames()
         self._armed = False
         self._palette_cue = 0
@@ -123,15 +149,32 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
                 raise RuntimeError("the Kawari did not clear its video memory")
         if not found.enter_hires(self.hires_mode, self.blocks[self._shown]):
             raise RuntimeError(f"the Kawari would not enter its {self.name} mode")
+        if not c64_copies:
+            install_bank_swap_irq(
+                api,
+                KAWARI_HIRES_FLIP_IRQ_HANDLER,
+                KAWARI_HIRES_TRACKER_LEN,
+                audio_pump_active=False,
+            )
+            return
         install_bank_swap_irq(
-            api, KAWARI_HIRES_FLIP_IRQ_HANDLER, KAWARI_HIRES_TRACKER_LEN, audio_pump_active=False
+            api,
+            kawari_sequencer_irq_handler(
+                self.frame_bytes // PART_BYTES, self.blocks, self.block_bytes
+            ),
+            KAWARI_SEQ_TRACKER_LEN,
+            audio_pump_active=False,
+            tracker_init=kawari_sequencer_tracker(self.blocks[self._shown]),
         )
+        found.copies_driven_by_the_c64(self._copies_held)
 
     def teardown(self, api: C64Backend) -> None:
         if not self._hooked:
             return
         self._hooked = False
-        uninstall_bank_swap_irq(api, drain_reu_copy=False)
+        if self._kawari is not None and self._c64_copies:
+            self._kawari.copies_driven_by_the_c64(None)
+        uninstall_bank_swap_irq(api, drain_reu_copy=self._c64_copies)
         if self._kawari is not None:
             self._kawari.leave_hires()
         api.invalidate_cache()
@@ -139,6 +182,9 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
     def push(self, api: C64Backend, buffers: PackedComposeBuffers) -> None:
         assert self._kawari is not None
         pixels = buffers["pixels"]
+        if self._c64_copies:
+            self._push_through_the_reu(api, pixels)
+            return
         if self._already_sent(pixels):
             if not self._await_flip(api):
                 self._forget_frames()
@@ -170,6 +216,37 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
         self._sent, self._hidden_frame = pixels.copy(), last_frame
         self._armed = True
         self._shown = hidden
+
+    def _push_through_the_reu(self, api: C64Backend, pixels: np.ndarray) -> None:
+        """Write the frame into the next REU slot and arm its number. The
+        C64 takes the newest number whenever it has shown the last frame it
+        took, so a frame the host outran is dropped there, never torn."""
+        assert self._kawari is not None
+        if self._sent is not None and np.array_equal(self._sent, pixels):
+            return
+        self._sent = None
+        number = (self._frame_number + 1) & 0xFF
+        mark = api.write_loss_mark()
+        with self._kawari.frame_copies():
+            api.reu_write(kawari_reu_slot(number), pixels.tobytes())
+            api.write_memory(f"{_ARMED_ADDR:04X}", f"{number:02X}")
+        self._frame_number = number
+        if not api.writes_lost_since(mark):
+            self._sent = pixels.copy()
+
+    @contextmanager
+    def _copies_held(self) -> Iterator[None]:
+        """Keep the C64 off the Kawari's registers: no part is fetched or
+        copied, and no frame flips, until this exits."""
+        api = self._api
+        assert api is not None
+        api.write_memory(f"{_HOLD_ADDR:04X}", "01")
+        api.flush()
+        time.sleep(HOLD_SETTLE_S)
+        try:
+            yield
+        finally:
+            api.write_memory(f"{_HOLD_ADDR:04X}", "00")
 
     def _already_sent(self, pixels: np.ndarray) -> bool:
         if self._palette_cue or self._sent is None:
@@ -221,6 +298,17 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
             return
         self._failure_logged = True
         log.warning("%s: a copy into the Kawari's video memory did not finish", self.name)
+
+
+def _require_an_enabled_reu(api: C64Backend, name: str) -> None:
+    from c64cast.hw.hw_provision import reu_is_enabled
+
+    if not api.profile.supports_reu or reu_is_enabled(api) is not True:
+        raise RuntimeError(
+            f"display = '{name}' over an Ultimate II+ stages its frames in the REU, "
+            "and the REU is not enabled (F2 -> C64 and Cartridge Settings -> "
+            "RAM Expansion Unit)"
+        )
 
 
 class Kawari160DisplayMode(KawariHiresDisplayMode):

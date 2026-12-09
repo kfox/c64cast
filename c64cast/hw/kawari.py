@@ -19,7 +19,7 @@ import logging
 import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass
 
 from .c64 import CIA2
@@ -223,6 +223,7 @@ class Kawari:
         self.info = info
         self._lock = threading.Lock()
         self._hires = False
+        self._frames_held: Callable[[], AbstractContextManager[object]] = nullcontext
 
     def with_info(self, info: KawariInfo) -> Kawari:
         """This Kawari, taken to be in the state `info` describes."""
@@ -236,7 +237,7 @@ class Kawari:
         or a read went unanswered."""
         writes = _palette_writes(channels, composite)
         bus = self._bus
-        with self._lock:
+        with self._lock, self._frames_held():
             if not _activate(bus):
                 return None
             # The overlay flag would redirect a frame copy still running.
@@ -273,7 +274,7 @@ class Kawari:
             table += bytes(self.info.between)
             table += bytes(v & mask for v, mask in zip(composite, _COMPOSITE_MASKS, strict=True))
         bus = self._bus
-        with self._lock:
+        with self._lock, self._frames_held():
             if self._hires:
                 return not stop() and self._stage_hires_palette(bytes(table))
             if not _activate(bus):
@@ -359,6 +360,15 @@ class Kawari:
             if not _turn_hires_off(bus):
                 log.warning("Kawari: its hires mode may still be on, hiding what follows")
             _deactivate(bus)
+
+    def copies_driven_by_the_c64(
+        self, hold: Callable[[], AbstractContextManager[object]] | None
+    ) -> None:
+        """While the C64 starts a hires picture's copies itself, `hold` keeps
+        it off the registers for each palette write; None once it no longer
+        does."""
+        with self._lock:
+            self._frames_held = nullcontext if hold is None else hold
 
     @contextmanager
     def frame_copies(self) -> Iterator[None]:

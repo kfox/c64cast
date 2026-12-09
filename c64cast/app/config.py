@@ -1225,7 +1225,8 @@ class SceneCfg:
             "renders a frame so any quantizing mode works (not 'blank'/'random'). "
             "'dmcm' is 'mcm' at 160x200, with the character set redrawn every frame. "
             "'kawari160' is 160x200 with any of the 16 colors at every pixel, and "
-            "needs a VIC-II Kawari driven through a TeensyROM+. 'kawari320' is the same "
+            "needs a VIC-II Kawari driven through a TeensyROM+, or an Ultimate II+ with "
+            "its REU. 'kawari320' is the same "
             "at 320x200, made for stills: video plays at about half the frame rate.",
             "choices": _DISPLAY_CHOICES,
             "applies_to": ("webcam", "blank", "video", "slideshow", "generative", "wled"),
