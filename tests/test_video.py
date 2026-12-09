@@ -5809,8 +5809,12 @@ class VideoWithoutAudioTrackTest(unittest.TestCase):
                 scene.setup()
             with _freeze_time(102.5):
                 self.assertAlmostEqual(scene.transport.clock_s(), 2.5)
-            scene.teardown()
+                scene._av_lag_count = 1
+                with self.assertLogs("c64cast.scenes.scenes", level="INFO") as caught:
+                    scene.teardown()
+        self.assertIn("clock/wall=1.0000", "".join(caught.output))
         self.assertIs(scene.audio, sink)
+        sink.stop.assert_called_once_with()
 
     def test_the_dac_tempo_compensation_leaves_its_pictures_at_real_time(self):
         source = AVFileSource(self._clip(), target_sample_rate=8000, tempo_scale=0.88)

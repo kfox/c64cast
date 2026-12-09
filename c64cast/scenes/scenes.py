@@ -2348,8 +2348,6 @@ class VideoScene(MediaFileMixin, Scene):
 
     def teardown(self) -> None:
         src, self.source = self.source, None
-        if self._audio_set_aside is not None:
-            self.audio, self._audio_set_aside = self._audio_set_aside, None
         steps: list[tuple[str, Callable[[], object]]] = [
             ("base teardown", super().teardown),
             # Idempotent, so a scene interrupted mid-record never leaves a red
@@ -2357,11 +2355,11 @@ class VideoScene(MediaFileMixin, Scene):
             ("record border restore", partial(self.transport.set_record_border, False)),
         ]
         # Ahead of the audio stop: that zeroes `position_seconds()`, which is
-        # what this summary's clock/wall gauge divides.
+        # what this summary's clock/wall gauge divides, and takes back a sink
+        # set aside, whose clock never ran.
         steps.append(("A/V lag summary", self._log_av_lag_summary))
         steps.append(("audio hold close", self._close_audio_hold))
-        if self.audio:
-            steps.append(("audio stop", self.audio.stop))
+        steps.append(("audio stop", self._stop_audio))
         # Behind the audio stop: the close bounded-joins the demux thread, which
         # parks in the sampler's push_samples until the sampler itself stops.
         if src is not None:
@@ -2374,6 +2372,12 @@ class VideoScene(MediaFileMixin, Scene):
         if control is not None:
             steps.append(("hardware palette release", control.release))
         run_teardown_steps(log, type(self).__name__, steps)
+
+    def _stop_audio(self) -> None:
+        if self._audio_set_aside is not None:
+            self.audio, self._audio_set_aside = self._audio_set_aside, None
+        if self.audio:
+            self.audio.stop()
 
     def _reset_identity_skip_cache(self) -> None:
         # Nothing resets these in setup(), so a stale value would reach lap 2
