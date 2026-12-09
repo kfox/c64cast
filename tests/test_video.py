@@ -5783,6 +5783,45 @@ def _shot_of(frame: np.ndarray) -> ShotFit:
     return shot
 
 
+@unittest.skipUnless(ensure_pyav(), "PyAV not installed")
+class VideoWithoutAudioTrackTest(unittest.TestCase):
+    """A file with no audio track plays in real time on the wall clock while
+    audio is on: its sink never starts, so the sink's clock stands at 0."""
+
+    def _clip(self) -> str:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = os.path.join(tmp.name, "silent.mp4")
+        _write_synthetic_video(path, seconds=1)
+        return path
+
+    def test_the_clock_follows_the_wall_and_teardown_gives_the_sink_back(self):
+        with (
+            mock.patch("c64cast.scenes.scenes.ensure_pyav", return_value=True),
+            mock.patch("c64cast.scenes.scenes.AVFileSource") as source_cls,
+        ):
+            source_cls.return_value.a_stream = None
+            scene = _link_tempo_scene(1.0)
+            sink = cast(Any, scene.audio)
+            sink.position_seconds.return_value = 0.0
+            sink.reanchor_lag_seconds.return_value = 0.0
+            with _freeze_time(100.0):
+                scene.setup()
+            with _freeze_time(102.5):
+                self.assertAlmostEqual(scene.transport.clock_s(), 2.5)
+                scene._av_lag_count = 1
+                with self.assertLogs("c64cast.scenes.scenes", level="INFO") as caught:
+                    scene.teardown()
+        self.assertIn("clock/wall=1.0000", "".join(caught.output))
+        self.assertIs(scene.audio, sink)
+        sink.stop.assert_called_once_with()
+
+    def test_the_dac_tempo_compensation_leaves_its_pictures_at_real_time(self):
+        source = AVFileSource(self._clip(), target_sample_rate=8000, tempo_scale=0.88)
+        self.addCleanup(source.close)
+        self.assertEqual(source.content_to_clock(1.0), 1.0)
+
+
 class SourceShotMarkTest(unittest.TestCase):
     """AVFileSource keeps a cut's mark beside the buffer and hands it over once
     the cut frame is shown or passed."""
