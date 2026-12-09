@@ -711,8 +711,8 @@
     </p>
   {:else}
     <div
-      class="sticky bottom-0 -mx-5 mt-2 flex flex-wrap items-center gap-2 border-t
-             border-[var(--edge)] bg-[var(--panel)] px-5 py-3"
+      class="sticky bottom-[var(--drawer-height)] -mx-5 mt-2 flex flex-wrap items-center gap-2
+             border-t border-[var(--edge)] bg-[var(--panel)] px-5 py-3"
     >
       <Button variant="primary" disabled={busy || blocked || edits.length === 0} onclick={save}>
         {edits.length === 1 ? "Save 1 change" : `Save ${edits.length} changes`}

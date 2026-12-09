@@ -34,6 +34,7 @@
   // The one config every tab shares.
   let selectedConfig = $state("");
   let starting = $state(false);
+  let drawerHeight = $state(0);
 
   $effect(() => {
     if (!selectedConfig && host.session?.config_ref) selectedConfig = host.session.config_ref;
@@ -71,7 +72,10 @@
   }
 </script>
 
-<div class="mx-auto flex min-h-full max-w-5xl flex-col gap-4 p-4 sm:p-6">
+<div
+  class="mx-auto flex min-h-full max-w-5xl flex-col gap-4 p-4 sm:p-6"
+  style:--drawer-height="{drawerHeight}px"
+>
   <header class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
     <h1 class="font-mono text-xl font-semibold tracking-tight">
       c64cast
@@ -130,9 +134,7 @@
     {/if}
   </nav>
 
-  <!-- `pb-14` clears LogDrawer's collapsed bar, which is fixed to the bottom
-       of the viewport. -->
-  <main class="flex-1 pb-14">
+  <main class="flex-1">
     {#if router.screen === "config"}
       <ConfigScreen {host} {router} onselect={(ref) => (selectedConfig = ref)} />
     {:else if router.screen === "live"}
@@ -142,7 +144,7 @@
     {/if}
   </main>
 
-  <footer class="text-xs text-[var(--ink-dim)]">
+  <footer class="mb-[var(--drawer-height)] text-xs text-[var(--ink-dim)]">
     <a class="underline underline-offset-2" href="/perf">Performance console</a>
     <span aria-hidden="true"> · </span>
     <a
@@ -153,4 +155,4 @@
   </footer>
 </div>
 
-<LogDrawer lines={host.log} />
+<LogDrawer lines={host.log} bind:height={drawerHeight} />
