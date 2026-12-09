@@ -17,6 +17,8 @@ scripts/ is not a package, so the modules are loaded by path.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
+import html
 import importlib.util
 import io
 import json
@@ -500,6 +502,76 @@ class SiteSourcesTest(unittest.TestCase):
             with self.subTest(book=book.slug):
                 self.assertTrue(book.name)
                 self.assertTrue(book.tagline, f"{book.slug}/book.toml has no tagline")
+
+
+class LandingTest(unittest.TestCase):
+    """The front page's own content, and what a shared link to the site shows."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.root = _BuiltSite.get()
+        cls.index = (cls.root / "index.html").read_text(encoding="utf-8")
+        cls.home = bs.home_url()
+
+    def test_the_pitch_drops_its_pointer_to_the_site(self) -> None:
+        """The README's "the documentation lives at <site>" paragraph is for PyPI."""
+        self.assertIn("turns a real Commodore 64", self.index)
+        self.assertNotIn("The full documentation lives at", self.index)
+
+    def test_pitch_for_site_keeps_every_paragraph_but_the_self_link(self) -> None:
+        pitch = f"First.\n\nSee <{self.home}> for docs.\n\nThird."
+        self.assertEqual("First.\n\nThird.", bs.pitch_for_site(pitch, self.home))
+
+    def test_every_tile_and_the_share_card_reach_the_site(self) -> None:
+        landing = bs.load_landing()
+        self.assertTrue(landing.tiles)
+        for tile in landing.tiles:
+            with self.subTest(tile=tile.title):
+                self.assertIn(html.escape(tile.title, quote=False), self.index)
+                self.assertTrue((self.root / bs.LANDING_ASSETS / tile.image.name).is_file())
+        self.assertTrue((self.root / bs.LANDING_ASSETS / bs.SOCIAL_CARD.name).is_file())
+
+    def test_share_tags_are_absolute_and_name_the_page(self) -> None:
+        """A crawler resolves nothing; a relative og:image unfurls as no picture."""
+        card = f"{self.home}{bs.LANDING_ASSETS}/{bs.SOCIAL_CARD.name}"
+        self.assertIn(f'<meta property="og:image" content="{card}">', self.index)
+        self.assertIn(f'<meta property="og:url" content="{self.home}">', self.index)
+        self.assertIn('<meta property="og:description"', self.index)
+        guide = (self.root / "guide" / "index.html").read_text(encoding="utf-8")
+        self.assertIn(f'<meta property="og:url" content="{self.home}guide/">', guide)
+        chapter = (self.root / "guide" / "01-quick-start.html").read_text(encoding="utf-8")
+        self.assertIn(
+            f'<meta property="og:url" content="{self.home}guide/01-quick-start.html">', chapter
+        )
+
+    def test_the_watch_button_follows_the_videos_url(self) -> None:
+        site = bs.load_site()
+        with_videos = dataclasses.replace(site, videos="https://example.invalid/videos")
+        self.assertIn('href="https://example.invalid/videos"', bs.render_landing(with_videos))
+        self.assertNotIn("Watch it run", bs.render_landing(dataclasses.replace(site, videos="")))
+
+    def _landing_file(self, body: str) -> Path:
+        tmp = Path(tempfile.mkdtemp())
+        path = tmp / "landing.toml"
+        path.write_text(body, encoding="utf-8")
+        return path
+
+    def test_a_tile_whose_image_is_missing_is_an_error(self) -> None:
+        path = self._landing_file(
+            '[[tile]]\ntitle = "t"\nblurb = "b"\nimage = "nope.png"\nlink = "x.md"\n'
+        )
+        with self.assertRaisesRegex(bd.BookError, "nope.png"):
+            bs.load_landing(path)
+
+    def test_a_missing_headline_is_an_error(self) -> None:
+        image = bs.SOCIAL_CARD.as_posix()
+        path = self._landing_file(
+            f'[hero]\nsummary = "s"\ninstall = "i"\nstart = "s.md"\n'
+            f'[[tile]]\ntitle = "t"\nblurb = "b"\nimage = "{image}"\nlink = "x.md"\n'
+            '[compat]\nsetup = "s.md"\n[[compat.machine]]\nname = "n"\nnote = "o"\n'
+        )
+        with self.assertRaisesRegex(bd.BookError, "headline"):
+            bs.load_landing(path)
 
 
 class ArchitectureStaysOffTest(unittest.TestCase):

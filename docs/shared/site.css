@@ -684,36 +684,191 @@ ol.contents ul a:hover {
 }
 
 .hero {
-  border-bottom: 1px solid var(--rule);
+  align-items: center;
+  display: grid;
+  gap: 3rem;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
   margin: 0 auto;
   max-width: 78rem;
-  padding: 3rem 1.5rem 2.5rem;
-  text-align: center;
-}
-
-.hero h1 {
-  margin: 0;
+  padding: 3.5rem 1.5rem 3rem;
 }
 
 .herologo {
+  display: block;
   height: auto;
-  max-width: min(100%, 34rem);
+  max-width: min(100%, 22rem);
 }
 
-.hero .pitch {
+.hero h1 {
+  font-size: clamp(2rem, 3.6vw, 2.9rem);
+  letter-spacing: -0.01em;
+  line-height: 1.12;
+  margin: 1.4rem 0 1rem;
+}
+
+.hero .summary {
+  color: var(--muted);
+  font-size: 1.12rem;
+  margin: 0 0 1.6rem;
+  max-width: 34rem;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+
+a.button {
+  border: 1px solid var(--rule);
+  border-radius: 999px;
+  color: var(--ink);
+  font-weight: 600;
+  padding: 0.55rem 1.3rem;
+  text-decoration: none;
+  transition:
+    border-color 0.12s,
+    transform 0.12s;
+}
+
+a.button:hover {
+  border-color: var(--accent);
+  transform: translateY(-1px);
+}
+
+a.button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--paper);
+}
+
+.hero pre.install {
+  margin: 1.6rem 0 0;
+  max-width: 34rem;
+}
+
+/* The C64's own frame: a light-blue border around the dark-blue screen it
+ * boots to. */
+.screen {
+  background: #6c5eb5;
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+  padding: 7%;
+}
+
+.frames {
+  aspect-ratio: 4 / 3;
+  background: #352879;
+  display: grid;
+  overflow: hidden;
+}
+
+.frames img {
+  grid-area: 1 / 1;
+  height: 100%;
+  image-rendering: pixelated;
+  opacity: 0;
+  width: 100%;
+}
+
+.band {
+  border-top: 1px solid var(--rule);
+  margin: 0 auto;
+  max-width: 78rem;
+  padding: 3rem 1.5rem;
+}
+
+.band h2 {
+  font-size: 1.6rem;
+  margin: 0 0 1.4rem;
+}
+
+.band .pitch {
   color: var(--muted);
   font-size: 1.05rem;
-  margin: 1.5rem auto 0;
-  max-width: 46rem;
-  text-align: left;
+  margin: 0 auto 2.5rem;
+  max-width: 50rem;
+}
+
+.tiles {
+  display: grid;
+  gap: 1.25rem;
+  grid-template-columns: repeat(auto-fill, minmax(20rem, 1fr));
+}
+
+a.tile {
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  color: inherit;
+  overflow: hidden;
+  text-decoration: none;
+  transition:
+    border-color 0.12s,
+    transform 0.12s;
+}
+
+a.tile:hover {
+  border-color: var(--accent-pale);
+  transform: translateY(-2px);
+}
+
+a.tile img {
+  aspect-ratio: 4 / 3;
+  display: block;
+  height: auto;
+  image-rendering: pixelated;
+  width: 100%;
+}
+
+a.tile h3 {
+  color: var(--accent);
+  font-size: 1.1rem;
+  margin: 0.9rem 1.1rem 0.3rem;
+}
+
+a.tile p {
+  color: var(--muted);
+  font-size: 0.92rem;
+  margin: 0 1.1rem 1.1rem;
+}
+
+.machines {
+  display: grid;
+  gap: 1rem;
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.machines li {
+  background: var(--accent-wash);
+  border-radius: var(--radius);
+  padding: 1rem 1.2rem;
+}
+
+.machines strong {
+  display: block;
+}
+
+.machines span {
+  color: var(--muted);
+  font-size: 0.92rem;
+}
+
+a.more {
+  font-weight: 600;
+}
+
+a.more::after {
+  content: " →";
 }
 
 .bookcards {
   display: grid;
   gap: 1rem;
   grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
-  margin-top: 2.5rem;
-  text-align: left;
 }
 
 a.bookcard {
@@ -789,6 +944,11 @@ a.bookcard .cta::after {
     grid-row: auto;
   }
 
+  .hero {
+    grid-template-columns: minmax(0, 1fr);
+    padding-top: 2.5rem;
+  }
+
   .pager {
     flex-direction: column;
   }
@@ -817,5 +977,13 @@ a.bookcard .cta::after {
 
   * {
     transition: none !important;
+  }
+
+  .frames img {
+    animation: none !important;
+  }
+
+  .frames img:first-child {
+    opacity: 1;
   }
 }
