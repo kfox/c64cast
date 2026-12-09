@@ -205,6 +205,12 @@ _REMOTE_READ_TIMEOUT_S = 30.0
 # reports no length it stops this long after the open and keeps the peak read
 # so far. One that reports a length is read to its end however slowly.
 _REMOTE_PEAK_SCAN_S = 10.0
+# A scene's color pre-scan on a network input stops this long after its open,
+# once it has _PRESCAN_MIN_SAMPLES. Each jump costs a request: 120 of them took
+# 40 s on archive.org. With fewer samples than the minimum, the auto-fit's
+# white point came out up to 70 levels from the full scan's.
+_REMOTE_PRESCAN_S = 3.0
+_PRESCAN_MIN_SAMPLES = 9
 
 
 def _protocol_options(path: str) -> dict[str, str]:
@@ -811,6 +817,33 @@ def _source_duration_s(container: Any, v_stream: Any) -> float | None:
     return None
 
 
+def _coarse_to_fine(count: int) -> Iterator[int]:
+    """``range(count)`` in bit-reversed order, so the part taken before an
+    early stop is spread over the whole range. 0 comes last: a video's opening
+    is often black."""
+    bits = (count - 1).bit_length()
+    for i in range(1, 1 << bits):
+        n = int(f"{i:0{bits}b}"[::-1], 2)
+        if n < count:
+            yield n
+    yield 0
+
+
+def _budgeted_order(count: int) -> list[int]:
+    """`_coarse_to_fine`, with the samples no budget cuts short in timeline
+    order but for the first two, which are swapped. A server without Range
+    support fails the first jump back, and everything read up to there is read
+    again by the sequential fallback."""
+    order = list(_coarse_to_fine(count))
+    always = sorted(order[:_PRESCAN_MIN_SAMPLES])
+    always[:2] = always[1::-1]
+    return always + order[_PRESCAN_MIN_SAMPLES:]
+
+
+def _budget_spent(deadline: float | None, taken: int) -> bool:
+    return deadline is not None and taken >= _PRESCAN_MIN_SAMPLES and time.monotonic() >= deadline
+
+
 def _seek_sample_frames(
     container: Any,
     path: str,
@@ -819,6 +852,7 @@ def _seek_sample_frames(
     max_samples: int,
     duration_s: float,
     decode_target: DecodeTarget | None,
+    deadline: float | None = None,
 ) -> int:
     """Seek to ``max_samples`` evenly spaced timestamps across ``duration_s``,
     decode one frame at each, feed the accumulators. Returns the number of
@@ -829,14 +863,22 @@ def _seek_sample_frames(
     keyframe near each timestamp represents that region as well as an exact
     frame would, and keyframe-only seeking is the point: it makes the scan
     roughly constant-time regardless of file length or codec (a full-decode
-    scan of a long/4K source is decode-bound and scales with the whole file)."""
+    scan of a long/4K source is decode-bound and scales with the whole file).
+
+    Past ``deadline`` (``time.monotonic``) it stops once it has
+    `_PRESCAN_MIN_SAMPLES`. A jump back that lands later drops the deadline
+    and takes the rest in timeline order: FFmpeg reads an MKV from a server
+    without Range support straight on through every seek, so stopping early
+    can sample only its opening, and each further jump back only its end."""
     time_base = v_stream.time_base
     if not time_base:
         return 0
     start_time = v_stream.start_time or 0
     plan = _DecodePlan(decode_target)
     taken = 0
-    for n in range(max_samples):
+    last: tuple[int, int] | None = None
+    order = iter(range(max_samples) if deadline is None else _budgeted_order(max_samples))
+    while (n := next(order, None)) is not None:
         # Interval midpoints, so the last target is not at/after EOF, where it
         # can decode to nothing.
         target_s = (n + 0.5) / max_samples * duration_s
@@ -845,10 +887,16 @@ def _seek_sample_frames(
         frame = next(_video_frames(container, path, v_stream), None)
         if frame is None:
             continue
+        if last is not None and n < last[0] and frame.pts > last[1]:
+            deadline = None
+            order = iter(range(last[0] + 1, max_samples))
+        last = (n, frame.pts)
         img = _frame_to_picture(frame, plan)
         for acc in accumulators:
             acc.add(img)
         taken += 1
+        if _budget_spent(deadline, taken):
+            break
     return taken
 
 
@@ -859,11 +907,15 @@ def _decode_sample_frames(
     accumulators: list[Any],
     max_samples: int,
     decode_target: DecodeTarget | None,
+    deadline: float | None = None,
 ) -> None:
     """Sequential-decode fallback: stride through decoded frames and feed up to
     ``max_samples`` into the accumulators. Used when the source can't seek or
     has no known duration (live streams). Decode-bound, but the only option for
-    a non-seekable source. Stride comes from the frame count when known."""
+    a non-seekable source. Stride comes from the frame count when known.
+
+    Past ``deadline`` (``time.monotonic``) it stops once it has
+    `_PRESCAN_MIN_SAMPLES`."""
     total = v_stream.frames or 0
     stride = -(-total // max_samples) if total else 5
     taken = 0
@@ -875,7 +927,7 @@ def _decode_sample_frames(
         for acc in accumulators:
             acc.add(img)
         taken += 1
-        if taken >= max_samples:
+        if taken >= max_samples or _budget_spent(deadline, taken):
             break
 
 
@@ -900,6 +952,7 @@ def scan_video_samples(
     max_samples: int = 120,
     decode_target: DecodeTarget | None = None,
     on_progress: Callable[[float], None] | None = None,
+    budget_s: float | None = None,
 ) -> bool:
     """Sample up to ``max_samples`` frames spread across ``path`` and feed each
     into every accumulator's ``.add(img_bgr)``.
@@ -921,8 +974,12 @@ def scan_video_samples(
     fraction of the cost.
 
     ``on_progress`` (fraction 0..1) is called per sampled frame. The sequential
-    fallback may sample fewer than ``max_samples`` frames, so the fraction can
-    end short of 1.0 — callers mark their own completion.
+    fallback and a spent budget may sample fewer than ``max_samples`` frames, so
+    the fraction can end short of 1.0 — callers mark their own completion.
+
+    ``budget_s`` stops the sampling that long after the open, once it has
+    `_PRESCAN_MIN_SAMPLES`. It does not apply to a source with a length that
+    cannot seek: its opening alone would set the colors of the whole video.
     """
     if not accumulators or not ensure_pyav():
         return False
@@ -930,6 +987,7 @@ def scan_video_samples(
         accumulators = [*accumulators, _SampleProgressTap(max_samples, on_progress)]
     try:
         container = av_open(path)
+        deadline = None if budget_s is None else time.monotonic() + budget_s
         try:
             v_stream = container.streams.video[0]
             v_stream.thread_type = "AUTO"
@@ -946,6 +1004,7 @@ def scan_video_samples(
                             max_samples,
                             duration_s,
                             decode_target,
+                            deadline,
                         )
                         > 0
                     )
@@ -969,7 +1028,13 @@ def scan_video_samples(
                 v_stream = container.streams.video[0]
                 v_stream.thread_type = "AUTO"
                 _decode_sample_frames(
-                    container, path, v_stream, accumulators, max_samples, decode_target
+                    container,
+                    path,
+                    v_stream,
+                    accumulators,
+                    max_samples,
+                    decode_target,
+                    None if duration_s else deadline,
                 )
         finally:
             if container is not None:
@@ -998,7 +1063,8 @@ def prescan_source_color(
     and so does ``frames``, which keeps the sampled frames for a derivation that
     needs the fit first ([color].hardware_palette).
     ``decode_target`` downscales sampled frames during decode (see
-    scan_video_samples). Returns (ColorFit|None, ColorMap|None); a disabled or
+    scan_video_samples), and a network input is sampled on a budget of
+    `_REMOTE_PRESCAN_S`. Returns (ColorFit|None, ColorMap|None); a disabled or
     failed stage is None, so callers can unconditionally pass the results to
     set_color_fit / set_color_map. A failed scan also empties ``frames``, so
     nothing is fitted to, or kept from, a partial pass. See
@@ -1011,7 +1077,13 @@ def prescan_source_color(
         else None
     )
     accs = [a for a in (fit_acc, map_acc, frames) if a is not None]
-    if not scan_video_samples(path, accs, decode_target=decode_target, on_progress=on_progress):
+    if not scan_video_samples(
+        path,
+        accs,
+        decode_target=decode_target,
+        on_progress=on_progress,
+        budget_s=None if _is_local_file(path) else _REMOTE_PRESCAN_S,
+    ):
         if frames is not None:
             frames.frames.clear()
         return None, None

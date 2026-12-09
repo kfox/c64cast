@@ -415,7 +415,8 @@ without an in-between `[color]` change.
 The map is derived one of two ways, by what the source is. A video or a
 slideshow is **pre-scanned**: c64cast seeks to evenly spaced points through the
 file, decodes one keyframe at each, and fixes the map before the first frame
-appears. Sources with no future to scan — a camera, a generator, the WLED sink
+appears. A video played from the network is sampled at as many points as three
+seconds allow, and at least nine. Sources with no future to scan — a camera, a generator, the WLED sink
 — get a **rolling** map instead, re-derived about once a second from a sliding
 window of recent frames.
 

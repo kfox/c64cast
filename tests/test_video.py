@@ -3648,6 +3648,98 @@ class ScanVideoSamplesTest(unittest.TestCase):
         sequential.assert_not_called()
         self.assertTrue(any("no picture" in m for m in logs.output), logs.output)
 
+    def _tick_per_sample(self, seconds: float) -> _RecordingAcc:
+        """An accumulator whose every sample takes ``seconds`` of the module's clock."""
+        now = [0.0]
+        self.enterContext(
+            mock.patch.object(video_mod, "time", SimpleNamespace(monotonic=lambda: now[0]))
+        )
+        acc = _RecordingAcc()
+        add = acc.add
+
+        def slow_add(img_bgr: np.ndarray) -> None:
+            now[0] += seconds
+            add(img_bgr)
+
+        acc.add = slow_add
+        return acc
+
+    def test_a_spent_budget_leaves_samples_from_the_whole_timeline(self):
+        acc = self._tick_per_sample(1.0)
+        self.assertTrue(scan_video_samples(self._make(), [acc], budget_s=12.0))
+        self.assertEqual(len(acc.means), 12)
+        self.assertEqual({self._dominant(m) for m in acc.means}, {"r", "g", "b"})
+
+    def test_a_budget_spent_early_still_takes_the_minimum(self):
+        acc = self._tick_per_sample(1.0)
+        self.assertTrue(scan_video_samples(self._make(), [acc], budget_s=4.0))
+        self.assertEqual(len(acc.means), video_mod._PRESCAN_MIN_SAMPLES)
+        self.assertEqual({self._dominant(m) for m in acc.means}, {"r", "g", "b"})
+
+    def test_coarse_to_fine_visits_every_sample_once(self):
+        for count in (1, 2, 3, 120, 128):
+            with self.subTest(count=count):
+                order = list(video_mod._coarse_to_fine(count))
+                self.assertEqual(sorted(order), list(range(count)))
+                self.assertEqual(order[-1], 0)
+
+    def test_a_stream_with_no_length_stops_at_the_budget(self):
+        acc = self._tick_per_sample(1.0)
+        with mock.patch.object(video_mod, "_source_duration_s", return_value=None):
+            self.assertTrue(scan_video_samples(self._make(), [acc], 18, budget_s=4.0))
+        self.assertEqual(len(acc.means), video_mod._PRESCAN_MIN_SAMPLES)
+
+    def test_a_video_that_cannot_seek_is_sampled_to_its_end_past_the_budget(self):
+        acc = self._tick_per_sample(1.0)
+        with mock.patch.object(video_mod, "_seek_sample_frames", side_effect=OSError("no seek")):
+            self.assertTrue(scan_video_samples(self._make(), [acc], 18, budget_s=4.0))
+        self.assertEqual({self._dominant(m) for m in acc.means}, {"r", "g", "b"})
+
+    def test_a_video_read_straight_on_through_its_seeks_has_no_budget(self):
+        acc = self._tick_per_sample(1.0)
+        with mock.patch.object(video_mod, "_seek"):
+            self.assertTrue(scan_video_samples(self._make(), [acc], budget_s=4.0))
+        self.assertEqual({self._dominant(m) for m in acc.means}, {"r", "g", "b"})
+
+    def test_a_video_read_straight_on_is_sampled_evenly_to_its_end(self):
+        pos = [0]
+
+        def read_on_to(_container, _path, ts, **_kwargs):
+            pos[0] = max(pos[0] + 1, ts)
+
+        sampled: list[int] = []
+        stream = SimpleNamespace(time_base=Fraction(1, 10), start_time=0)
+        acc = SimpleNamespace(add=sampled.append)
+        with (
+            mock.patch.object(video_mod, "_seek", read_on_to),
+            mock.patch.object(
+                video_mod,
+                "_video_frames",
+                lambda *_: iter([_FakeFrame(pos[0])] if pos[0] < 6000 else []),
+            ),
+            mock.patch.object(video_mod, "_frame_to_picture", lambda frame, _plan: frame.pts),
+        ):
+            video_mod._seek_sample_frames(
+                mock.Mock(), "clip.mkv", stream, [acc], 120, 600.0, None, deadline=0.0
+            )
+        per_fifth = np.histogram(sampled, 5, (0, 6000))[0].tolist()
+        self.assertEqual(per_fifth[1:], [24] * 4)
+
+    def test_a_budgeted_scan_jumps_back_before_it_reads_far(self):
+        order = video_mod._budgeted_order(120)
+        self.assertEqual(order[:2], [16, 8])
+        self.assertEqual(sorted(order), list(range(120)))
+
+    def test_only_a_network_input_gets_a_prescan_budget(self):
+        with mock.patch.object(video_mod, "scan_video_samples", return_value=False) as scan:
+            for path, budget in (
+                ("clip.mp4", None),
+                ("https://stub.invalid/clip.mp4", video_mod._REMOTE_PRESCAN_S),
+            ):
+                with self.subTest(path=path):
+                    video_mod.prescan_source_color(path, fit_strength=1.0)
+                    self.assertEqual(scan.call_args.kwargs["budget_s"], budget)
+
     def test_falls_back_to_sequential_when_seek_fails(self):
         # A non-seekable source (seek raises) must still get sampled via the
         # sequential-decode fallback — and still span the whole timeline.
