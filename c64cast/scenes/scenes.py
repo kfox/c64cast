@@ -1876,6 +1876,9 @@ class VideoScene(MediaFileMixin, Scene):
                 audio_epoch=self.audio.current_flush_epoch,
             )
         else:
+            # A sink nothing starts reads 0 for good, and the transport would
+            # clock off it.
+            self._audio_set_aside, self.audio = self.audio, None
             self.source.start(audio_push=None)
         progress.finish()
         if self._shot_pusher is not None:

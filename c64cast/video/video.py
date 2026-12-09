@@ -1331,7 +1331,9 @@ class AVFileSource:
         # validate_dac_bitmap_tempo_cfg holds tempo_scale ≥ 0.5.
         #
         # See docs/architecture/video-color.md#bitmap--d418-dac-tempo-compensation-tempo_scale.
-        self._tempo_scale = tempo_scale
+        # A file with no sound plays on the wall clock, which has no drain to
+        # compensate for.
+        self._tempo_scale = tempo_scale if self.a_stream is not None else 1.0
         # av.filter.Graph when tempo compensation is active, else None. Typed Any
         # because `av` is a lazily-imported module-global (`av: Any`), so
         # `av.filter.Graph` is not usable as a static type here.
