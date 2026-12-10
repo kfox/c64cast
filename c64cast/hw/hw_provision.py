@@ -166,8 +166,6 @@ def reu_bytes(api: object) -> int | None:
     reported = getattr(profile, "reu_size_bytes", None)
     if reported is not None:
         return int(reported)
-    if not getattr(profile, "supports_config", False):
-        return None
     enabled, size = read_reu_config(api)
     if not enabled:
         return None
