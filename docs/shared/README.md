@@ -12,6 +12,7 @@ Guide](../reference/README.md) and the [Performance Card](../card/README.md).
 | `fonts/` | The two OFL faces, vendored, plus their [licenses](fonts/README.md) |
 | `search.js` | The site's client-side search box — fetches `search-index.json` (generated, see below) and answers queries against it, no server involved |
 | `search.test.mjs` | `node --test`s `search.js`'s ranking/highlighting core; see the file for how |
+| `chart.js` | Tooltips and filters for a chart drawn as an SVG figure, which the site inlines where the PDF sets it as a picture |
 
 Nothing here is book-specific. A change to `template.typ` restyles every book
 at once, which is the point: they are a series, and a table in one should look

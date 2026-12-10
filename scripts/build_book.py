@@ -224,7 +224,8 @@ class TypstEmitter(Emitter):
         return f"{prefix}#heading(level: {level})[{body}]\n"
 
     def figure(self, src: str, target: Path, caption: str) -> str:
-        return f"#screenshot({typst_string(root_relative(target))}, [{caption}])\n"
+        layout = "chart" if target.suffix == ".svg" else "screenshot"
+        return f"#{layout}({typst_string(root_relative(target))}, [{caption}])\n"
 
     def code_block(self, body: str, lang: str) -> str:
         lang_arg = f", lang: {typst_string(lang)}" if lang else ""

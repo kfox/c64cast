@@ -1,0 +1,112 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 542" width="760" height="542" font-family="Jost, sans-serif" font-size="16" data-chart="frame-rates" role="img" aria-label="Measured video frame rates by platform, display mode and audio">
+<rect class="c-paper" width="760" height="542" fill="#ffffff"/>
+<rect class="c-none" x="0" y="12" width="12" height="12" rx="2" fill="#257de0"/>
+<text class="c-ink" x="18" y="22" fill="#111111">No audio</text>
+<rect class="c-dac" x="115" y="12" width="12" height="12" rx="2" fill="#f47230"/>
+<text class="c-ink" x="133" y="22" fill="#111111">4-bit DAC</text>
+<rect class="c-sampler" x="238" y="12" width="12" height="12" rx="2" fill="#00b894"/>
+<text class="c-ink" x="256" y="22" fill="#111111">Ultimate Audio sampler</text>
+<line class="c-rule" x1="360.0" y1="56" x2="360.0" y2="494" stroke="#e2e8ef" stroke-width="1"/>
+<text class="c-muted" x="360.0" y="510" text-anchor="middle" fill="#56606a">0</text>
+<line class="c-rule" x1="415.0" y1="56" x2="415.0" y2="494" stroke="#e2e8ef" stroke-width="1"/>
+<text class="c-muted" x="415.0" y="510" text-anchor="middle" fill="#56606a">10</text>
+<line class="c-rule" x1="470.0" y1="56" x2="470.0" y2="494" stroke="#e2e8ef" stroke-width="1"/>
+<text class="c-muted" x="470.0" y="510" text-anchor="middle" fill="#56606a">20</text>
+<line class="c-rule" x1="525.0" y1="56" x2="525.0" y2="494" stroke="#e2e8ef" stroke-width="1"/>
+<text class="c-muted" x="525.0" y="510" text-anchor="middle" fill="#56606a">30</text>
+<line class="c-rule" x1="580.0" y1="56" x2="580.0" y2="494" stroke="#e2e8ef" stroke-width="1"/>
+<text class="c-muted" x="580.0" y="510" text-anchor="middle" fill="#56606a">40</text>
+<line class="c-rule" x1="635.0" y1="56" x2="635.0" y2="494" stroke="#e2e8ef" stroke-width="1"/>
+<text class="c-muted" x="635.0" y="510" text-anchor="middle" fill="#56606a">50</text>
+<line class="c-rule" x1="690.0" y1="56" x2="690.0" y2="494" stroke="#e2e8ef" stroke-width="1"/>
+<text class="c-muted" x="690.0" y="510" text-anchor="middle" fill="#56606a">60</text>
+<text class="c-muted" x="525.0" y="536" text-anchor="middle" fill="#56606a">frames a second</text>
+<text class="c-ink" x="0" y="80" font-weight="600" fill="#111111">Ultimate 64</text>
+<g class="run" data-platform="Ultimate 64" data-audio="sampler" data-audio-label="Ultimate Audio sampler" data-tip="Ultimate 64 over Ethernet; mhires, sampler, NTSC; 60 fps; Plays at the clip&#x27;s own frame rate; a 60 fps clip held 60 with clean audio; firmware 3.14d; recorded 2026-06-27">
+<title>Ultimate 64 over Ethernet; mhires, sampler, NTSC; 60 fps; Plays at the clip&#x27;s own frame rate; a 60 fps clip held 60 with clean audio; firmware 3.14d; recorded 2026-06-27</title>
+<rect class="hit" x="0" y="76.0" width="760" height="28" fill="transparent"/>
+<text class="c-ink" x="350" y="94.0" text-anchor="end" fill="#111111">mhires · sampler · NTSC</text>
+<rect class="c-sampler" x="360" y="84.0" width="330.0" height="12" rx="2" fill="#00b894"/>
+<text class="c-ink" x="696.0" y="94.0" fill="#111111">60</text>
+</g>
+<g class="run" data-platform="Ultimate 64" data-audio="dac" data-audio-label="4-bit DAC" data-tip="Ultimate 64 over Ethernet; mhires, DAC, NTSC; 20 fps; The default cap for bitmap video beside the DAC; held with no dropped frames; firmware 3.14d; recorded 2026-06-19">
+<title>Ultimate 64 over Ethernet; mhires, DAC, NTSC; 20 fps; The default cap for bitmap video beside the DAC; held with no dropped frames; firmware 3.14d; recorded 2026-06-19</title>
+<rect class="hit" x="0" y="104.0" width="760" height="28" fill="transparent"/>
+<text class="c-ink" x="350" y="122.0" text-anchor="end" fill="#111111">mhires · DAC · NTSC</text>
+<rect class="c-dac" x="360" y="112.0" width="110.0" height="12" rx="2" fill="#f47230"/>
+<text class="c-ink" x="476.0" y="122.0" fill="#111111">20</text>
+</g>
+<text class="c-ink" x="0" y="170" font-weight="600" fill="#111111">Ultimate II+</text>
+<g class="run" data-platform="Ultimate II+" data-audio="none" data-audio-label="No audio" data-tip="Ultimate II+ in a C64 (Kawari) over Ethernet; kawari160, no audio, NTSC; 7.3 fps; The link, not the C64, sets the rate; firmware 3.15a; recorded 2026-12-10">
+<title>Ultimate II+ in a C64 (Kawari) over Ethernet; kawari160, no audio, NTSC; 7.3 fps; The link, not the C64, sets the rate; firmware 3.15a; recorded 2026-12-10</title>
+<rect class="hit" x="0" y="166.0" width="760" height="28" fill="transparent"/>
+<text class="c-ink" x="350" y="184.0" text-anchor="end" fill="#111111">kawari160 · no audio · NTSC</text>
+<rect class="c-none" x="360" y="174.0" width="40.1" height="12" rx="2" fill="#257de0"/>
+<text class="c-ink" x="406.1" y="184.0" fill="#111111">7.3</text>
+</g>
+<g class="run" data-platform="Ultimate II+" data-audio="sampler" data-audio-label="Ultimate Audio sampler" data-tip="Ultimate II+ in a C64 (Kawari) over Ethernet; kawari160, sampler 16-bit 16 kHz, NTSC; 6.9 fps; The format chosen automatically beside a kawari picture; no audio misses; firmware 3.15a; recorded 2026-12-10">
+<title>Ultimate II+ in a C64 (Kawari) over Ethernet; kawari160, sampler 16-bit 16 kHz, NTSC; 6.9 fps; The format chosen automatically beside a kawari picture; no audio misses; firmware 3.15a; recorded 2026-12-10</title>
+<rect class="hit" x="0" y="194.0" width="760" height="28" fill="transparent"/>
+<text class="c-ink" x="350" y="212.0" text-anchor="end" fill="#111111">kawari160 · sampler 16-bit 16 kHz · NTSC</text>
+<rect class="c-sampler" x="360" y="202.0" width="37.9" height="12" rx="2" fill="#00b894"/>
+<text class="c-ink" x="403.9" y="212.0" fill="#111111">6.9</text>
+</g>
+<g class="run" data-platform="Ultimate II+" data-audio="sampler" data-audio-label="Ultimate Audio sampler" data-tip="Ultimate II+ in a C64 (Kawari) over Ethernet; kawari160, sampler 16-bit 22.05 kHz, NTSC; 4.7 fps; The audio missed its deadline 13 times in 20 s; firmware 3.15a; recorded 2026-12-10">
+<title>Ultimate II+ in a C64 (Kawari) over Ethernet; kawari160, sampler 16-bit 22.05 kHz, NTSC; 4.7 fps; The audio missed its deadline 13 times in 20 s; firmware 3.15a; recorded 2026-12-10</title>
+<rect class="hit" x="0" y="222.0" width="760" height="28" fill="transparent"/>
+<text class="c-ink" x="350" y="240.0" text-anchor="end" fill="#111111">kawari160 · sampler 16-bit 22.05 kHz · NTSC</text>
+<rect class="c-sampler" x="360" y="230.0" width="25.9" height="12" rx="2" fill="#00b894"/>
+<text class="c-ink" x="391.9" y="240.0" fill="#111111">4.7</text>
+</g>
+<g class="run" data-platform="Ultimate II+" data-audio="dac" data-audio-label="4-bit DAC" data-tip="Ultimate II+ in a C64 (Kawari) over Ethernet; kawari160, DAC 10 kHz, NTSC; does not work; Does not work: the Ultimate&#x27;s DMA service stops 10-13 s into the scene (issue #1000); firmware 3.15a; recorded 2026-12-10">
+<title>Ultimate II+ in a C64 (Kawari) over Ethernet; kawari160, DAC 10 kHz, NTSC; does not work; Does not work: the Ultimate&#x27;s DMA service stops 10-13 s into the scene (issue #1000); firmware 3.15a; recorded 2026-12-10</title>
+<rect class="hit" x="0" y="250.0" width="760" height="28" fill="transparent"/>
+<text class="c-ink" x="350" y="268.0" text-anchor="end" fill="#111111">kawari160 · DAC 10 kHz · NTSC</text>
+<text class="c-muted" x="360" y="268.0" font-style="italic" fill="#56606a">does not work</text>
+</g>
+<text class="c-ink" x="0" y="316" font-weight="600" fill="#111111">TeensyROM+</text>
+<g class="run" data-platform="TeensyROM+" data-audio="dac" data-audio-label="4-bit DAC" data-tip="TeensyROM+ in a C64 (Kawari) over USB; kawari160, DAC 10 kHz, PAL; 14–20 fps; 14 when nearly every byte of the picture changes; recorded 2026-12-06">
+<title>TeensyROM+ in a C64 (Kawari) over USB; kawari160, DAC 10 kHz, PAL; 14–20 fps; 14 when nearly every byte of the picture changes; recorded 2026-12-06</title>
+<rect class="hit" x="0" y="312.0" width="760" height="28" fill="transparent"/>
+<text class="c-ink" x="350" y="330.0" text-anchor="end" fill="#111111">kawari160 · DAC 10 kHz · PAL</text>
+<rect class="c-dac" x="360" y="320.0" width="77.0" height="12" rx="2" fill="#f47230"/>
+<rect class="c-dac" x="439.0" y="320.0" width="31.0" height="12" rx="2" fill="#f47230" fill-opacity="0.4"/>
+<text class="c-ink" x="476.0" y="330.0" fill="#111111">14–20</text>
+</g>
+<g class="run" data-platform="TeensyROM+" data-audio="dac" data-audio-label="4-bit DAC" data-tip="TeensyROM+ in a C64 (Kawari) over USB; kawari320, DAC 10 kHz, NTSC; 8 fps; Full-screen; a letterboxed clip ran at 9.9; recorded 2026-12-07">
+<title>TeensyROM+ in a C64 (Kawari) over USB; kawari320, DAC 10 kHz, NTSC; 8 fps; Full-screen; a letterboxed clip ran at 9.9; recorded 2026-12-07</title>
+<rect class="hit" x="0" y="340.0" width="760" height="28" fill="transparent"/>
+<text class="c-ink" x="350" y="358.0" text-anchor="end" fill="#111111">kawari320 · DAC 10 kHz · NTSC</text>
+<rect class="c-dac" x="360" y="348.0" width="44.0" height="12" rx="2" fill="#f47230"/>
+<text class="c-ink" x="410.0" y="358.0" fill="#111111">8</text>
+</g>
+<g class="run" data-platform="TeensyROM+" data-audio="dac" data-audio-label="4-bit DAC" data-tip="TeensyROM+ in a C64 (Kawari) over USB; kawari320, DAC 8 kHz, NTSC; 9.2–9.6 fps; Full-screen; a letterboxed clip ran at 11.8; recorded 2026-12-07">
+<title>TeensyROM+ in a C64 (Kawari) over USB; kawari320, DAC 8 kHz, NTSC; 9.2–9.6 fps; Full-screen; a letterboxed clip ran at 11.8; recorded 2026-12-07</title>
+<rect class="hit" x="0" y="368.0" width="760" height="28" fill="transparent"/>
+<text class="c-ink" x="350" y="386.0" text-anchor="end" fill="#111111">kawari320 · DAC 8 kHz · NTSC</text>
+<rect class="c-dac" x="360" y="376.0" width="50.6" height="12" rx="2" fill="#f47230"/>
+<rect class="c-dac" x="412.6" y="376.0" width="0.2" height="12" rx="2" fill="#f47230" fill-opacity="0.4"/>
+<text class="c-ink" x="418.8" y="386.0" fill="#111111">9.2–9.6</text>
+</g>
+<g class="run" data-platform="TeensyROM+" data-audio="dac" data-audio-label="4-bit DAC" data-tip="TeensyROM+ in a C64 (Kawari) over USB; dmcm, DAC 10 kHz, NTSC; 20 fps; mhires showed 10 on the same clips and machine; recorded 2026-12-07">
+<title>TeensyROM+ in a C64 (Kawari) over USB; dmcm, DAC 10 kHz, NTSC; 20 fps; mhires showed 10 on the same clips and machine; recorded 2026-12-07</title>
+<rect class="hit" x="0" y="396.0" width="760" height="28" fill="transparent"/>
+<text class="c-ink" x="350" y="414.0" text-anchor="end" fill="#111111">dmcm · DAC 10 kHz · NTSC</text>
+<rect class="c-dac" x="360" y="404.0" width="110.0" height="12" rx="2" fill="#f47230"/>
+<text class="c-ink" x="476.0" y="414.0" fill="#111111">20</text>
+</g>
+<g class="run" data-platform="TeensyROM+" data-audio="dac" data-audio-label="4-bit DAC" data-tip="TeensyROM+ in a C64 over USB; mhires, DAC 10 kHz, NTSC; 20 fps; The clip&#x27;s full 20 fps, with slices locked to the sample player; recorded 2026-10-24">
+<title>TeensyROM+ in a C64 over USB; mhires, DAC 10 kHz, NTSC; 20 fps; The clip&#x27;s full 20 fps, with slices locked to the sample player; recorded 2026-10-24</title>
+<rect class="hit" x="0" y="424.0" width="760" height="28" fill="transparent"/>
+<text class="c-ink" x="350" y="442.0" text-anchor="end" fill="#111111">mhires · DAC 10 kHz · NTSC</text>
+<rect class="c-dac" x="360" y="432.0" width="110.0" height="12" rx="2" fill="#f47230"/>
+<text class="c-ink" x="476.0" y="442.0" fill="#111111">20</text>
+</g>
+<g class="run" data-platform="TeensyROM+" data-audio="dac" data-audio-label="4-bit DAC" data-tip="TeensyROM+ in a C64 over USB; mhires, DAC 12 kHz, NTSC; 14 fps; The shorter sample period limits how much each slice can carry; recorded 2026-10-24">
+<title>TeensyROM+ in a C64 over USB; mhires, DAC 12 kHz, NTSC; 14 fps; The shorter sample period limits how much each slice can carry; recorded 2026-10-24</title>
+<rect class="hit" x="0" y="452.0" width="760" height="28" fill="transparent"/>
+<text class="c-ink" x="350" y="470.0" text-anchor="end" fill="#111111">mhires · DAC 12 kHz · NTSC</text>
+<rect class="c-dac" x="360" y="460.0" width="77.0" height="12" rx="2" fill="#f47230"/>
+<text class="c-ink" x="443.0" y="470.0" fill="#111111">14</text>
+</g>
+</svg>

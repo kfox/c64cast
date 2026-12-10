@@ -1,0 +1,179 @@
+# Measured video frame rates, by hardware, display mode and audio.
+#
+# `scripts/frame_rates.py` renders this file into the reference guide's
+# chart (img/fig-5-2-frame-rates.svg) and its table (06-under-the-hood.md),
+# and `make frame-rates` rewrites both; tests/test_frame_rates.py fails
+# when either has drifted from it.
+#
+# One [[run]] per measured combination. Only numbers taken on real hardware
+# belong here, each with the date it was taken.
+#
+#   platform  "Ultimate 64" | "Ultimate II+" | "TeensyROM+"
+#   machine   what the platform runs in: "Ultimate 64", "C64", "C64 (Kawari)", "C128"
+#   link      "Ethernet" | "USB"
+#   standard  "NTSC" | "PAL"
+#   mode      a [video].display mode
+#   audio     "none" | "dac" | "sampler"
+#   format    the audio format, when known: "10 kHz" for the DAC, "16-bit 16 kHz" for the sampler
+#   fps       frames shown a second: one number, or [low, high]; leave it out
+#             when the combination does not work, and say why in `note`
+#   recorded  when the number was written down, YYYY-MM-DD
+#   firmware  the platform's firmware at the time, when known
+#   note      what the number needs to be read correctly
+#   source    the repository document the number is written up in, if any
+
+[[run]]
+platform = "Ultimate 64"
+machine = "Ultimate 64"
+link = "Ethernet"
+standard = "NTSC"
+mode = "mhires"
+audio = "sampler"
+fps = 60
+recorded = "2026-06-27"
+firmware = "3.14d"
+note = "Plays at the clip's own frame rate; a 60 fps clip held 60 with clean audio"
+source = "docs/architecture/audio.md#samplerpy--ultimateaudiosampler-u64-ultimate-audio-fpga-pcm"
+
+[[run]]
+platform = "Ultimate 64"
+machine = "Ultimate 64"
+link = "Ethernet"
+standard = "NTSC"
+mode = "mhires"
+audio = "dac"
+fps = 20
+recorded = "2026-06-19"
+firmware = "3.14d"
+note = "The default cap for bitmap video beside the DAC; held with no dropped frames"
+source = "docs/architecture/scenes.md"
+
+[[run]]
+platform = "Ultimate II+"
+machine = "C64 (Kawari)"
+link = "Ethernet"
+standard = "NTSC"
+mode = "kawari160"
+audio = "none"
+fps = 7.3
+recorded = "2026-12-10"
+firmware = "3.15a"
+note = "The link, not the C64, sets the rate"
+source = "docs/architecture/audio.md"
+
+[[run]]
+platform = "Ultimate II+"
+machine = "C64 (Kawari)"
+link = "Ethernet"
+standard = "NTSC"
+mode = "kawari160"
+audio = "sampler"
+format = "16-bit 16 kHz"
+fps = 6.9
+recorded = "2026-12-10"
+firmware = "3.15a"
+note = "The format chosen automatically beside a kawari picture; no audio misses"
+source = "docs/architecture/audio.md"
+
+[[run]]
+platform = "Ultimate II+"
+machine = "C64 (Kawari)"
+link = "Ethernet"
+standard = "NTSC"
+mode = "kawari160"
+audio = "sampler"
+format = "16-bit 22.05 kHz"
+fps = 4.7
+recorded = "2026-12-10"
+firmware = "3.15a"
+note = "The audio missed its deadline 13 times in 20 s"
+source = "docs/architecture/audio.md"
+
+[[run]]
+platform = "Ultimate II+"
+machine = "C64 (Kawari)"
+link = "Ethernet"
+standard = "NTSC"
+mode = "kawari160"
+audio = "dac"
+format = "10 kHz"
+recorded = "2026-12-10"
+firmware = "3.15a"
+note = "Does not work: the Ultimate's DMA service stops 10-13 s into the scene (issue #1000)"
+
+[[run]]
+platform = "TeensyROM+"
+machine = "C64 (Kawari)"
+link = "USB"
+standard = "PAL"
+mode = "kawari160"
+audio = "dac"
+format = "10 kHz"
+fps = [14, 20]
+recorded = "2026-12-06"
+note = "14 when nearly every byte of the picture changes"
+source = "docs/architecture/video-color.md"
+
+[[run]]
+platform = "TeensyROM+"
+machine = "C64 (Kawari)"
+link = "USB"
+standard = "NTSC"
+mode = "kawari320"
+audio = "dac"
+format = "10 kHz"
+fps = 8
+recorded = "2026-12-07"
+note = "Full-screen; a letterboxed clip ran at 9.9"
+source = "docs/architecture/video-color.md"
+
+[[run]]
+platform = "TeensyROM+"
+machine = "C64 (Kawari)"
+link = "USB"
+standard = "NTSC"
+mode = "kawari320"
+audio = "dac"
+format = "8 kHz"
+fps = [9.2, 9.6]
+recorded = "2026-12-07"
+note = "Full-screen; a letterboxed clip ran at 11.8"
+source = "docs/architecture/video-color.md"
+
+[[run]]
+platform = "TeensyROM+"
+machine = "C64 (Kawari)"
+link = "USB"
+standard = "NTSC"
+mode = "dmcm"
+audio = "dac"
+format = "10 kHz"
+fps = 20
+recorded = "2026-12-07"
+note = "mhires showed 10 on the same clips and machine"
+
+[[run]]
+platform = "TeensyROM+"
+machine = "C64"
+link = "USB"
+standard = "NTSC"
+mode = "mhires"
+audio = "dac"
+format = "10 kHz"
+fps = 20
+recorded = "2026-10-24"
+note = "The clip's full 20 fps, with slices locked to the sample player"
+source = "docs/architecture/hardware-io.md"
+
+[[run]]
+platform = "TeensyROM+"
+machine = "C64"
+link = "USB"
+standard = "NTSC"
+mode = "mhires"
+audio = "dac"
+format = "12 kHz"
+fps = 14
+recorded = "2026-10-24"
+note = "The shorter sample period limits how much each slice can carry"
+source = "docs/architecture/hardware-io.md"

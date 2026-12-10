@@ -585,6 +585,101 @@ figcaption {
   margin-top: 0.5rem;
 }
 
+/* An inlined SVG chart (scripts/frame_rates.py) and the filters and tooltip
+ * chart.js adds. The SVG's own fills are the light steps, for the PDF; the
+ * series colors here are the dark steps of the same palette. */
+figure.chart {
+  --series-none: #257de0;
+  --series-dac: #f47230;
+  --series-sampler: #00b894;
+  position: relative;
+}
+
+@media (prefers-color-scheme: dark) {
+  figure.chart {
+    --series-none: #338ced;
+    --series-dac: #e76624;
+    --series-sampler: #00a888;
+  }
+}
+
+:root[data-theme="light"] figure.chart {
+  --series-none: #257de0;
+  --series-dac: #f47230;
+  --series-sampler: #00b894;
+}
+
+:root[data-theme="dark"] figure.chart {
+  --series-none: #338ced;
+  --series-dac: #e76624;
+  --series-sampler: #00a888;
+}
+
+figure.chart svg {
+  display: block;
+  font-family: "Jost", sans-serif;
+  height: auto;
+  max-width: 100%;
+}
+
+figure.chart .c-paper { fill: var(--paper); }
+figure.chart .c-ink { fill: var(--ink); }
+figure.chart .c-muted { fill: var(--muted); }
+figure.chart .c-rule { stroke: var(--rule); }
+figure.chart .c-none { fill: var(--series-none); }
+figure.chart .c-dac { fill: var(--series-dac); }
+figure.chart .c-sampler { fill: var(--series-sampler); }
+
+figure.chart g.run { outline: none; }
+figure.chart g.run.dimmed { opacity: 0.15; }
+
+figure.chart g.run:hover .hit,
+figure.chart g.run:focus-visible .hit {
+  fill: var(--accent-wash);
+}
+
+.chart-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  margin-bottom: 0.8rem;
+}
+
+.chart-filter {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+
+.chart-filter button {
+  background: var(--paper);
+  border: 1px solid var(--rule);
+  border-radius: 999px;
+  color: var(--ink);
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.8rem;
+  padding: 0.15rem 0.7rem;
+}
+
+.chart-filter button[aria-pressed="true"] {
+  background: var(--accent-wash);
+  border-color: var(--accent);
+}
+
+.chart-tip {
+  background: var(--paper);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  font-size: 0.8rem;
+  max-width: 22rem;
+  padding: 0.4rem 0.6rem;
+  pointer-events: none;
+  position: absolute;
+  z-index: 2;
+}
+
 .pager {
   border-top: 1px solid var(--rule);
   display: flex;

@@ -950,6 +950,14 @@ def write_shot_list() -> None:
     for name, (_, where, shows) in FIGURES.items():
         lines.append(f"| `{name}.png` | {where} | {shows} |")
     lines += [
+        "| `fig-5-2-frame-rates.svg` | 5 · Measured Frame Rates "
+        "| Measured frame rates by platform, display mode and audio |",
+        "",
+        "`fig-5-2-frame-rates.svg` is the exception to the first paragraph: it is",
+        "drawn from `docs/reference/data/frame-rates.toml` by",
+        "[`scripts/frame_rates.py`](../../../scripts/frame_rates.py), which",
+        "`make frame-rates` runs, and it is an SVG so that the site can draw it",
+        "inline with tooltips and filters.",
         "",
         "The memory map is schematic in one respect: a region the size of an",
         "interrupt handler is a fraction of a pixel wide at 16 KB to the plate,",

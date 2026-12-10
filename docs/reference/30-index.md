@@ -217,7 +217,7 @@ Every name c64cast answers to — 478 of them — and the pages that discuss eac
 | `fps` | [Recording (6)](07-inputs-and-outputs.md#recording), [`preview` (A)](20-appendix-a-configuration.md#preview), [`recording` (A)](20-appendix-a-configuration.md#recording) |
 | `fps` (preview) | [`preview` (A)](20-appendix-a-configuration.md#preview) |
 | `fps` (recording) | [Recording (6)](07-inputs-and-outputs.md#recording), [`recording` (A)](20-appendix-a-configuration.md#recording) |
-| frame rate | [NTSC or PAL (1)](02-config-rules.md#ntsc-or-pal), [Frame Rate (2)](03-vocabulary.md#frame-rate), [What Each Costs in Frame Rate (4)](05-sound-and-music.md#what-each-costs-in-frame-rate) |
+| frame rate | [Frame Rate (2)](03-vocabulary.md#frame-rate), [What Each Costs in Frame Rate (4)](05-sound-and-music.md#what-each-costs-in-frame-rate), [Measured Frame Rates (5)](06-under-the-hood.md#measured-frame-rates) |
 | `--frame-numbers` | [From Frame to Screen (3)](04-display-pipeline.md#from-frame-to-screen), [`midi_control` (A)](20-appendix-a-configuration.md#midi_control), [Debug (G)](26-appendix-g-cli-flags.md#debug) |
 | `frame_numbers` | [`debug` (A)](20-appendix-a-configuration.md#debug) |
 
@@ -300,8 +300,8 @@ Every name c64cast answers to — 478 of them — and the pages that discuss eac
 <!-- table: index -->
 | Term | See |
 |---|---|
-| `kawari160` | [The Nine Display Modes (3)](04-display-pipeline.md#the-nine-display-modes), [`blank` (B)](21-appendix-b-scene-types.md#blank), [`generative` (B)](21-appendix-b-scene-types.md#generative) |
-| `kawari320` | [The Nine Display Modes (3)](04-display-pipeline.md#the-nine-display-modes), [`blank` (B)](21-appendix-b-scene-types.md#blank), [`generative` (B)](21-appendix-b-scene-types.md#generative) |
+| `kawari160` | [The Nine Display Modes (3)](04-display-pipeline.md#the-nine-display-modes), [Measured Frame Rates (5)](06-under-the-hood.md#measured-frame-rates), [`blank` (B)](21-appendix-b-scene-types.md#blank) |
+| `kawari320` | [The Nine Display Modes (3)](04-display-pipeline.md#the-nine-display-modes), [Measured Frame Rates (5)](06-under-the-hood.md#measured-frame-rates), [`blank` (B)](21-appendix-b-scene-types.md#blank) |
 
 ## L
 

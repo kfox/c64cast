@@ -21,7 +21,7 @@ HAS_PARALLEL := $(shell command -v parallel 2>/dev/null)
 	mutation-ready \
 	mutation-check \
         guide reference card books guide-figures reference-figures \
-        reference-appendices site site-check
+        reference-appendices frame-rates site site-check
 
 # `--font-path` is unconditional so a PDF does not change appearance with the
 # fonts a machine happens to have installed; `--root .` makes the leading slash
@@ -99,6 +99,7 @@ help:
 	@echo "  guide-figures  redraw the guide's placeholder figures"
 	@echo "  reference-figures  redraw the reference guide's diagrams"
 	@echo "  reference-appendices  regenerate the reference guide's appendices A-I + index"
+	@echo "  frame-rates  redraw the reference guide's frame-rate chart and table from docs/reference/data/frame-rates.toml"
 	@echo "  check      lint + typecheck + test"
 	@echo "  preflight  lint + hygiene hooks + test + Linux/Darwin/Windows type-checks + docs/web drift + docs search (all of CI but coverage and the OS/Python matrix)"
 	@echo "  clean      remove build artifacts"
@@ -225,6 +226,11 @@ site-check: $(GUARD)
 # renaming a section, which moves an anchor the index links at.
 reference-appendices: $(SYNC)
 	$(PY) scripts/gen_reference_appendices.py
+
+# tests/test_frame_rates.py fails if the committed chart or table drifts from
+# docs/reference/data/frame-rates.toml, so run it after editing that file.
+frame-rates: $(GUARD)
+	$(PY) scripts/frame_rates.py
 
 check: lint typecheck test
 
