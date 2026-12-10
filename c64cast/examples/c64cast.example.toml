@@ -439,10 +439,15 @@ backend = "auto"                    # video-audio backend: "auto" = U64 "Ultimat
                                     # backends); "sampler" forces the sampler
                                     # (warns + falls back to DAC if unavailable).
                                     # mic/webcam audio always uses the DAC.
-sampler_sample_rate = 44100         # Hz for the sampler backend (1000..48000).
-                                    # 44100 = CD quality (the FPGA plays at the
-                                    # nearest divider of sampler_clock_hz below).
-sampler_bits = 16                   # sampler PCM depth: 8 (signed) or 16 (signed LE)
+sampler_sample_rate = "auto"        # Hz for the sampler backend (1000..48000),
+                                    # or "auto": with sampler_bits, the best format
+                                    # the link carries beside video (16-bit 44100 on
+                                    # a U64, 16-bit 22050 on a U2+, 16-bit 16000 there
+                                    # beside a kawari picture). The run logs it.
+                                    # The FPGA plays at the nearest divider of
+                                    # sampler_clock_hz below.
+sampler_bits = "auto"               # sampler PCM depth: 8 (signed), 16 (signed LE),
+                                    # or "auto" (see sampler_sample_rate)
 sampler_clock_hz = 6160000          # sampler reference clock (Hz). Default is the
                                     # MEASURED effective clock of the shipping U64 firmware
                                     # (the FPGA runs ~1.44% slow vs the 6250000 Hz design

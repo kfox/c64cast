@@ -295,6 +295,21 @@ class _FakeQ:
         return _Resp(self._answer(label, choices))
 
 
+class PromptAudioBackendTest(unittest.TestCase):
+    def _ask(self, bits: str, rate: str) -> dict | None:
+        routes = {"Video-audio backend": "sampler", "bit depth": bits, "sample rate": rate}
+        return wizard._prompt_audio_backend(_FakeQ(routes, ""), True)
+
+    def test_auto_leaves_the_format_to_the_run(self):
+        self.assertEqual(self._ask("auto", "auto"), {"backend": "sampler"})
+
+    def test_a_set_half_is_written_and_the_auto_half_is_not(self):
+        self.assertEqual(self._ask("8", "auto"), {"backend": "sampler", "sampler_bits": 8})
+        self.assertEqual(
+            self._ask("auto", "32000"), {"backend": "sampler", "sampler_sample_rate": 32000}
+        )
+
+
 class FixedDisplayOverlayTest(unittest.TestCase):
     """A scene type with no `display` choice still paints a mode, and the
     overlays offered are the ones the loader accepts on that mode (#751)."""

@@ -30,6 +30,7 @@ from c64cast.hw.backend import (
     PRG_LOAD_LIMIT,
     SID_CONFIG_CATEGORIES,
     TEENSYROM_PROFILE,
+    ULTIMATE_II_PLUS_LINK_COST,
     ULTIMATE_PROFILE,
     BackendCapabilityError,
     BufferedWriteBackend,
@@ -46,6 +47,8 @@ from c64cast.video.modes import (
     MultiHiresDisplayMode,
     PETSCIIDisplayMode,
 )
+
+_U2PLUS = ULTIMATE_PROFILE.with_link_cost(ULTIMATE_II_PLUS_LINK_COST)
 
 
 class _RecordingBackend(BufferedWriteBackend):
@@ -122,10 +125,31 @@ class ProfileAndRegistryTest(unittest.TestCase):
         self.assertIsNone(p.max_fps)
 
     def test_free_payload_is_the_knee_of_the_write_cost(self):
-        for p in (ULTIMATE_PROFILE, TEENSYROM_PROFILE):
+        for p in (ULTIMATE_PROFILE, TEENSYROM_PROFILE, _U2PLUS):
             knee = p.free_payload_bytes()
             self.assertEqual(p.write_cost_s(knee), p.write_cost_floor_s, p.family)
             self.assertGreater(p.write_cost_s(knee + 1), p.write_cost_floor_s, p.family)
+
+    def test_the_ultimate_ii_plus_cost_matches_its_measurements(self):
+        measured_s = {1: 6.8e-3, 1024: 6.2e-3, 8000: 42.9e-3, 16000: 85.9e-3, 32000: 170.9e-3}
+        for nbytes, cost_s in measured_s.items():
+            self.assertAlmostEqual(_U2PLUS.write_cost_s(nbytes), cost_s, delta=cost_s * 0.06)
+
+    def test_link_share_prices_each_write_by_the_write_cost(self):
+        for p in (ULTIMATE_PROFILE, TEENSYROM_PROFILE, _U2PLUS):
+            for nbytes in (1, 256, p.free_payload_bytes(), 8000, 32000):
+                for writes_per_s in (1.0, 10.0, 60.0):
+                    self.assertAlmostEqual(
+                        p.link_share(nbytes * writes_per_s, writes_per_s),
+                        writes_per_s * p.write_cost_s(nbytes),
+                    )
+
+    def test_link_share_of_cd_audio_in_knee_sized_writes(self):
+        # On the II+, what starved kawari video of the link.
+        cd_bytes_per_s = 44100 * 2
+        for p, share in ((ULTIMATE_PROFILE, 0.22), (_U2PLUS, 0.47)):
+            writes_per_s = cd_bytes_per_s / p.free_payload_bytes()
+            self.assertAlmostEqual(p.link_share(cd_bytes_per_s, writes_per_s), share, delta=0.01)
 
     def test_a_link_with_no_per_byte_cost_has_unbounded_free_payload(self):
         # Every payload costs the same, so a streaming writer should coalesce

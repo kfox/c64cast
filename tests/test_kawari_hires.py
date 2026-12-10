@@ -5,25 +5,49 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
 from unittest import mock
 
 import numpy as np
+from _fakes import quiet_logging
 from test_kawari import FakeKawari
+from test_run_walker import ultimate_bank_readback
 
 from c64cast.app import scene_factory
 from c64cast.app.config import Config, SceneCfg
-from c64cast.hw import kawari
-from c64cast.hw.backend import C64Backend
+from c64cast.audio.audio import AudioStreamer
+from c64cast.audio.sampler import UltimateAudioSampler
+from c64cast.hw import hardware_palette as hp
+from c64cast.hw import hw_provision, kawari
+from c64cast.hw.backend import (
+    TEENSYROM_PROFILE,
+    ULTIMATE_II_PLUS_LINK_COST,
+    ULTIMATE_PROFILE,
+    C64Backend,
+)
+from c64cast.hw.c64 import KERNAL, REU
+from c64cast.scenes import scenes
+from c64cast.video import frame_delta, modes_irq
 from c64cast.video.modes import kawari_hires as hires
 from c64cast.video.modes import packed
-from c64cast.video.modes.packed import pack_pixels
+from c64cast.video.modes.packed import PackedComposeBuffers, pack_pixels
 from c64cast.video.modes_irq import (
+    BANK_SWAP_IRQ_HANDLER_ADDR,
     FRAME_TRACKER_ADDR,
+    KAWARI_DELTA_APPLIED,
+    KAWARI_DELTA_OFF_ARMED,
+    KAWARI_DELTA_OFF_HOLD,
+    KAWARI_DELTA_OFF_STATE,
     KAWARI_HIRES_TRACKER_OFF_READY,
     KAWARI_PALETTE_CUE,
+    KAWARI_REU_SLOT_STRIDE,
+    KAWARI_REU_SLOTS,
     PALETTE_CUE_ADDR,
+    kawari_reu_base,
+    kawari_reu_slot,
 )
 
 _READY = FRAME_TRACKER_ADDR + KAWARI_HIRES_TRACKER_OFF_READY
@@ -58,12 +82,6 @@ class _Machine(FakeKawari):
                 self.staged_bytes += len(data)
             self.write_memory(f"{address:04X}", data.hex())
 
-    def write_loss_mark(self) -> int:
-        return self.losses
-
-    def writes_lost_since(self, mark: int) -> bool:
-        return self.losses != mark
-
     def write_regs(self, address: str, *values: int) -> None:
         self.write_memory(address, bytes(values).hex())
 
@@ -84,11 +102,14 @@ def _api(machine: _Machine) -> C64Backend:
 def _set_up(
     machine: _Machine,
     mode_class: type[hires.KawariHiresDisplayMode] = hires.Kawari160DisplayMode,
+    *,
+    nmi_audio: bool = True,
 ) -> hires.KawariHiresDisplayMode:
     found = kawari.probe(machine)
     assert found is not None
     machine.kawari = found
     mode = mode_class()
+    mode.nmi_audio = nmi_audio
     mode.setup(_api(machine))
     return mode
 
@@ -165,9 +186,9 @@ class SetupTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "hires"):
             _set_up(_Machine(cap_lo=0b01001110))
 
-    def test_needs_a_teensyrom(self):
+    def test_needs_a_teensyrom_or_an_ultimate(self):
         with self.assertRaisesRegex(RuntimeError, "TeensyROM"):
-            _set_up(_Machine(family="ultimate"))
+            _set_up(_Machine(family="fake"))
 
     def test_the_flip_irq_line_is_inside_the_frame(self):
         machine = _Machine()
@@ -484,3 +505,737 @@ class WiringTest(unittest.TestCase):
                 s = SceneCfg(type="generative", audio_source="sid", file=tune.name, display=display)
                 with self.subTest(display=display), self.assertRaisesRegex(ValueError, "IRQ"):
                     scene_factory._validate_generative(s, cfg)
+
+
+_HOLD = FRAME_TRACKER_ADDR + KAWARI_DELTA_OFF_HOLD
+_ARMED = FRAME_TRACKER_ADDR + KAWARI_DELTA_OFF_ARMED
+_STATE = FRAME_TRACKER_ADDR + KAWARI_DELTA_OFF_STATE
+_VBLANK = 251
+
+
+_REU_SIZES = {"128 KB": 128 << 10, "512 KB": 512 << 10, "16 MB": 16 << 20}
+
+
+class _Ultimate(_Machine):
+    """A C64 with a Kawari behind an Ultimate II+, whose REU the host writes
+    and whose raster IRQ `field` runs on a 6502. `holds` lists each value
+    stored to the hold byte with the count of flushes made before it.
+
+    The REU is `reu_size` as the firmware labels it, and refuses any address
+    past its end. A TeensyROM+ `profile` puts a TeensyROM+ in the Ultimate's
+    place, whose REU reads its bank back as written."""
+
+    def __init__(self, *, reu_size: str = "16 MB", profile=ULTIMATE_PROFILE, **kwargs):
+        super().__init__(family=profile.family, **kwargs)
+        self.profile = profile
+        self.reu_size = reu_size
+        self.reu = bytearray(_REU_SIZES[reu_size])
+        self.reu_writes = 0
+        self.flushes = 0
+        self.holds: list[tuple[int, int]] = []
+        self.dram_copies = 0
+        self.payloads: list[bytes] = []
+
+    def reu_write(self, reu_offset: int, data: bytes) -> None:
+        assert reu_offset + len(data) <= len(self.reu), f"a write to ${reu_offset:06X}"
+        self.reu[reu_offset : reu_offset + len(data)] = data
+        self.reu_writes += 1
+        self.payloads.append(bytes(data))
+
+    def flush(self) -> None:
+        self.flushes += 1
+
+    def write_memory(self, address: str, data_hex: str) -> None:
+        if int(address, 16) == self.lose_address:
+            self.losses += 1
+            return
+        super().write_memory(address, data_hex)
+
+    def _write(self, addr: int, value: int) -> None:
+        if addr == _HOLD:
+            self.holds.append((value, self.flushes))
+        super()._write(addr, value)
+
+    def field(self, *, line: int = _VBLANK) -> None:
+        """One raster IRQ through whatever handler the mode installed."""
+        from py65.devices.mpu6502 import MPU
+        from py65.memory import ObservableMemory
+
+        mem = ObservableMemory(subject=self.ram)
+        mem.subscribe_to_read(
+            [kawari.DMA_COUNT, kawari.DMA_COUNT + 1],
+            lambda a: self.dma_count.to_bytes(2, "little")[a - kawari.DMA_COUNT],
+        )
+        mem.subscribe_to_read([0xD012], lambda _a: line)
+        mem.subscribe_to_read([0xD019], lambda _a: 0x01)
+        mem.subscribe_to_write(range(0xD02F, 0xD040), self._register)
+        mem.subscribe_to_write([REU.COMMAND], self._reu_command)
+        if self.profile.family == "ultimate":
+            mem.subscribe_to_read([REU.REU_ADDR_HI], lambda a: ultimate_bank_readback(self.ram[a]))
+        mpu = MPU(memory=mem)
+        mpu.pc = BANK_SWAP_IRQ_HANDLER_ADDR
+        for _ in range(100_000):
+            if mpu.pc == KERNAL.IRQ_HANDLER:
+                return
+            mpu.step()
+        raise AssertionError("the IRQ never chained to the kernal")
+
+    def _register(self, addr: int, value: int) -> int:
+        if addr == kawari.VIDEO_MEM_1_VAL and value == kawari.DMA_COPY_DRAM:
+            self.dram_copies += 1
+        self._write(addr, value)
+        return value
+
+    def _reu_command(self, _addr: int, value: int) -> None:
+        assert value == REU.CMD_FETCH_EXEC
+        ram = self.ram
+        c64 = ram[REU.C64_ADDR_LO] | ram[REU.C64_ADDR_HI] << 8
+        reu = ram[REU.REU_ADDR_LO] | ram[REU.REU_ADDR_MI] << 8 | ram[REU.REU_ADDR_HI] << 16
+        length = ram[REU.LENGTH_LO] | ram[REU.LENGTH_HI] << 8
+        assert reu + length <= len(self.reu), f"a fetch from ${reu:06X}"
+        ram[c64 : c64 + length] = self.reu[reu : reu + length]
+        c64, reu = c64 + length, reu + length
+        ram[REU.C64_ADDR_LO], ram[REU.C64_ADDR_HI] = c64 & 0xFF, c64 >> 8
+        ram[REU.REU_ADDR_LO : REU.REU_ADDR_HI + 1] = reu.to_bytes(3, "little")
+
+
+def _set_up_ultimate(
+    machine: _Ultimate,
+    mode_class: type[hires.KawariHiresDisplayMode] = hires.Kawari160DisplayMode,
+    *,
+    nmi_audio: bool = True,
+) -> hires.KawariHiresDisplayMode:
+    with (
+        mock.patch.object(hw_provision, "read_reu_config", return_value=(True, machine.reu_size)),
+        mock.patch.object(modes_irq, "wait_out_reu_copy"),
+    ):
+        return _set_up(machine, mode_class, nmi_audio=nmi_audio)
+
+
+class _Clock:
+    """`time.monotonic` for the mode, moved on by hand; each read is a
+    minute after the last unless `step` says otherwise."""
+
+    def __init__(self, step: float = 60.0):
+        self.now = 1000.0
+        self.step = step
+
+    def __call__(self) -> float:
+        self.now += self.step
+        return self.now
+
+
+def _with_clock(test: unittest.TestCase, clock: _Clock) -> None:
+    patcher = mock.patch.object(hires.time, "monotonic", clock)
+    patcher.start()
+    test.addCleanup(patcher.stop)
+
+
+def _picture(mode: hires.KawariHiresDisplayMode, seed: int) -> PackedComposeBuffers:
+    rng = np.random.default_rng(seed)
+    return {"pixels": rng.integers(0, 256, mode.frame_bytes, dtype=np.uint8)}
+
+
+def _video(mode: hires.KawariHiresDisplayMode, frames: int) -> list[PackedComposeBuffers]:
+    """Frames that each change a few bytes of the one before."""
+    pixels = _picture(mode, 99)["pixels"]
+    out = []
+    for n in range(frames):
+        pixels = pixels.copy()
+        pixels[n * 7 % mode.frame_bytes] ^= 0xFF
+        out.append({"pixels": pixels})
+    return out
+
+
+# Wider than a run costs the C64 on any link, so no cost merges across it.
+_WIDE_GAP = 200
+_SLOTS_16M = modes_irq.KAWARI_REU_BASE
+
+_MODES: tuple[tuple[type[hires.KawariHiresDisplayMode], int], ...] = (
+    (hires.Kawari160DisplayMode, 2),
+    (hires.Kawari320DisplayMode, 4),
+)
+
+
+class UltimateSetupTest(unittest.TestCase):
+    def test_needs_the_reu_enabled_at_a_size_it_can_tell(self):
+        for answer in ((False, "16 MB"), (None, None), (True, None), (True, "64 GB")):
+            with (
+                self.subTest(answer=answer),
+                mock.patch.object(hw_provision, "read_reu_config", return_value=answer),
+                self.assertRaisesRegex(RuntimeError, "REU"),
+            ):
+                _set_up(_Ultimate())
+
+    def test_refuses_a_reu_too_small_for_the_slots(self):
+        machine = _Ultimate(reu_size="128 KB")
+        with self.assertRaisesRegex(RuntimeError, "128 KiB REU"):
+            _set_up_ultimate(machine)
+        self.assertEqual(machine.reu_writes, 0)
+
+    def test_takes_no_palette_cues(self):
+        self.assertFalse(_set_up_ultimate(_Ultimate()).cues_palette_changes)
+
+    def test_a_field_with_nothing_armed_changes_nothing(self):
+        machine = _Ultimate()
+        _set_up_ultimate(machine)
+        machine.field()
+        self.assertEqual((machine.hires_block, machine.dram_copies), (BLOCKS[0], 0))
+
+
+class UltimatePushTest(unittest.TestCase):
+    """Each frame crosses the link once, as the runs it changed, into the
+    REU, and the C64 does the rest a field at a time."""
+
+    def _set_up(
+        self,
+        mode_class: type[hires.KawariHiresDisplayMode] = hires.Kawari160DisplayMode,
+        *,
+        nmi_audio: bool = True,
+    ) -> None:
+        self.machine = _Ultimate()
+        self.mode = _set_up_ultimate(self.machine, mode_class, nmi_audio=nmi_audio)
+        self.api = _api(self.machine)
+        self.blocks = mode_class.blocks
+        self.clock = _Clock()
+        _with_clock(self, self.clock)
+
+    def _shown(self) -> bytes:
+        start = self.machine.hires_block * self.mode.block_bytes
+        return bytes(self.machine.vram[start : start + self.mode.frame_bytes])
+
+    def _fields(self, count: int) -> None:
+        for _ in range(count):
+            self.machine.field()
+
+    def _until_shown(self, picture: PackedComposeBuffers, limit: int = 12) -> int:
+        """Fields until `picture` is on screen."""
+        for n in range(1, limit + 1):
+            self.machine.field()
+            if self._shown() == picture["pixels"].tobytes():
+                return n
+        raise AssertionError("the frame never showed")
+
+    def _until_applied(self, limit: int = 12) -> None:
+        for _ in range(limit):
+            self.machine.field()
+            if self.machine.ram[_STATE] == KAWARI_DELTA_APPLIED:
+                return
+        raise AssertionError("the frame was never applied")
+
+    def _header(self, number: int) -> frame_delta.Header:
+        start = kawari_reu_slot(_SLOTS_16M, number)
+        return frame_delta.header(bytes(self.machine.reu[start : start + 0x8000]))
+
+    def test_a_frame_flips_once_its_runs_are_copied(self):
+        for mode_class, _parts in _MODES:
+            with self.subTest(mode=mode_class.name):
+                self._set_up(mode_class)
+                picture = _picture(self.mode, 1)
+                self.mode.push(self.api, picture)
+                self._until_applied()
+                self.assertEqual(self.machine.hires_block, self.blocks[0])
+                self._fields(1)
+                self.assertEqual(self.machine.hires_block, self.blocks[1])
+                self.assertEqual(self._shown(), picture["pixels"].tobytes())
+
+    def test_frames_alternate_blocks_through_every_slot(self):
+        for mode_class, _parts in _MODES:
+            with self.subTest(mode=mode_class.name):
+                self._set_up(mode_class)
+                for n in range(KAWARI_REU_SLOTS + 2):
+                    picture = _picture(self.mode, 10 + n)
+                    self.mode.push(self.api, picture)
+                    self._until_shown(picture)
+                    self.assertEqual(self.machine.hires_block, self.blocks[(n + 1) % 2])
+
+    def test_only_the_runs_a_frame_changed_cross_the_link(self):
+        for mode_class, _parts in _MODES:
+            with self.subTest(mode=mode_class.name):
+                self._set_up(mode_class)
+                first, second = _picture(self.mode, 30), _picture(self.mode, 31)
+                for picture in (first, second):
+                    self.mode.push(self.api, picture)
+                    self._until_shown(picture)
+                third: PackedComposeBuffers = {"pixels": first["pixels"].copy()}
+                third["pixels"][100:110] ^= 0xFF
+                third["pixels"][5000] ^= 0x0F
+                self.mode.push(self.api, third)
+                self._until_shown(third)
+                self.assertEqual(self.machine.reu_writes, 3)
+                self.assertLess(len(self.machine.payloads[-1]), 40)
+
+    def test_the_first_frame_for_each_block_is_a_keyframe(self):
+        self._set_up()
+        for picture in _video(self.mode, 3):
+            self.mode.push(self.api, picture)
+            self._until_shown(picture)
+        keyframes = [frame_delta.header(p).keyframe for p in self.machine.payloads]
+        self.assertEqual(keyframes, [True, True, False])
+
+    def test_each_block_gets_a_keyframe_every_interval(self):
+        self._set_up()
+        for picture in _video(self.mode, hires.KEYFRAME_INTERVAL + 3):
+            self.mode.push(self.api, picture)
+            self._until_shown(picture)
+        keyframes = [
+            n for n, p in enumerate(self.machine.payloads) if frame_delta.header(p).keyframe
+        ]
+        interval = hires.KEYFRAME_INTERVAL
+        self.assertEqual(keyframes, [0, 1, interval, interval + 1])
+
+    def test_frames_armed_together_are_shown_in_turn(self):
+        self._set_up()
+        pictures = [_picture(self.mode, 20 + n) for n in range(3)]
+        for picture in pictures:
+            self.mode.push(self.api, picture)
+        for picture in pictures:
+            self._until_shown(picture)
+
+    def test_a_frame_before_the_link_is_free_is_dropped(self):
+        self._set_up()
+        self.clock.step = 0.001
+        first, second = _picture(self.mode, 60), _picture(self.mode, 61)
+        self.mode.push(self.api, first)
+        self.mode.push(self.api, second)
+        self.assertEqual(self.machine.reu_writes, 1)
+        self.clock.now += 1.0
+        self.mode.push(self.api, second)
+        self.assertEqual(self.machine.reu_writes, 2)
+
+    def test_the_link_paces_the_frames_where_it_is_the_slower(self):
+        self._set_up()
+        self.machine.profile = replace(ULTIMATE_PROFILE).with_link_cost(ULTIMATE_II_PLUS_LINK_COST)
+        self.clock.step = 0.0
+        self.mode.push(self.api, _picture(self.mode, 62))
+        free_at = self.mode._link_free_at - self.clock.now
+        payload = self.machine.payloads[-1]
+        link_s = (
+            ULTIMATE_II_PLUS_LINK_COST.per_byte_s * len(payload)
+            + ULTIMATE_II_PLUS_LINK_COST.floor_s
+        ) / hires.VIDEO_LINK_SHARE
+        self.assertAlmostEqual(free_at, link_s, places=4)
+
+    def test_the_c64_paces_the_frames_where_it_is_the_slower(self):
+        """A keyframe's runs take the C64 more fields than the link takes
+        to carry them on an Ultimate 64."""
+        for nmi_audio in (True, False):
+            with self.subTest(nmi_audio=nmi_audio):
+                self._set_up(nmi_audio=nmi_audio)
+                self.clock.step = 0.0
+                self.mode.push(self.api, _picture(self.mode, 63))
+                free_at = self.mode._link_free_at - self.clock.now
+                fields = 0
+                while self.machine.ram[_STATE] != KAWARI_DELTA_APPLIED:
+                    self.machine.field()
+                    fields += 1
+                field_s = 1 / 59.826
+                self.assertAlmostEqual(free_at, (fields + 1) * field_s, places=3)
+
+    def test_the_c64_pays_for_each_run_it_walks(self):
+        """A delta of many one-byte runs is small, but its runs alone take
+        the C64 several fields."""
+        for nmi_audio in (True, False):
+            with self.subTest(nmi_audio=nmi_audio):
+                self._pays_for_each_run(nmi_audio=nmi_audio)
+
+    def _pays_for_each_run(self, *, nmi_audio: bool) -> None:
+        self._set_up(nmi_audio=nmi_audio)
+        base = _picture(self.mode, 64)
+        for picture in (base, _picture(self.mode, 65)):
+            self.mode.push(self.api, picture)
+            self._until_shown(picture)
+        scattered = base["pixels"].copy()
+        scattered[::_WIDE_GAP] ^= 0xFF
+        self.clock.now += 60.0
+        self.clock.step = 0.0
+        self.mode.push(self.api, {"pixels": scattered})
+        runs = frame_delta.header(self.machine.payloads[-1]).runs
+        self.assertEqual(runs, -(-self.mode.frame_bytes // _WIDE_GAP))
+        free_at = self.mode._link_free_at - self.clock.now
+        fields = 0
+        while self.machine.ram[_STATE] != KAWARI_DELTA_APPLIED:
+            self.machine.field()
+            fields += 1
+        self.assertGreater(fields, 1)
+        # A walk takes one more run once its budget is spent, so it can
+        # finish a field before the host's count of whole budgets.
+        field_s = 1 / 59.826
+        self.assertGreaterEqual(free_at, (fields + 1) * field_s - 1e-3)
+        self.assertLess(free_at, (fields + 2) * field_s)
+
+    def test_a_frame_the_c64_paces_sends_its_narrow_gaps(self):
+        """Merging a gap costs the link its bytes and saves the C64 a run,
+        which on an Ultimate 64 shortens the frame's interval."""
+        self._set_up(nmi_audio=False)
+        base = _picture(self.mode, 66)
+        for picture in (base, _picture(self.mode, 67)):
+            self.mode.push(self.api, picture)
+            self._until_shown(picture)
+        scattered = base["pixels"].copy()
+        scattered[::40] ^= 0xFF
+        self.clock.now += 60.0
+        self.clock.step = 0.0
+        self.mode.push(self.api, {"pixels": scattered})
+        payload = self.machine.payloads[-1]
+        uncosted = frame_delta.encode(
+            base["pixels"],
+            scattered,
+            number=1,
+            max_runs=hires.KAWARI_MAX_RUNS,
+            max_run_bytes=modes_irq.KAWARI_MAX_RUN_BYTES,
+        )
+        self.assertLess(frame_delta.header(payload).runs, frame_delta.header(uncosted).runs)
+        self.assertEqual(frame_delta.apply(base["pixels"].tobytes(), payload), scattered.tobytes())
+        free_at = self.mode._link_free_at - self.clock.now
+        self.assertLess(free_at, self._interval_s(uncosted))
+        self._until_shown({"pixels": scattered})
+
+    def _interval_s(self, payload: bytes) -> float:
+        runs = frame_delta.header(payload).runs
+        return self.mode._pace(self.machine.profile, len(payload), runs).interval_s
+
+    def test_each_pushed_frame_is_logged_with_its_size_and_pace(self):
+        self._set_up()
+        self.clock.step = 0.0
+        with self.assertLogs("c64cast.video.modes.kawari_hires", "DEBUG") as logs:
+            self.mode.push(self.api, _picture(self.mode, 68))
+        payload = self.machine.payloads[-1]
+        pace = self.mode._pace(self.machine.profile, len(payload), frame_delta.header(payload).runs)
+        (line,) = logs.output
+        self.assertIn(f"{len(payload)} bytes", line)
+        self.assertIn(f"{frame_delta.header(payload).runs} runs", line)
+        self.assertIn(f"{pace.fields} fields", line)
+        self.assertIn(f"{pace.interval_s * 1e3:.1f} ms", line)
+        self.assertIn("(keyframe)", line)
+        self.assertEqual(logs.records[0].levelname, "DEBUG")
+
+    def test_a_delta_frame_is_logged_without_the_keyframe_mark(self):
+        self._set_up()
+        base = _picture(self.mode, 68)
+        for picture in (base, _picture(self.mode, 69)):
+            self.mode.push(self.api, picture)
+            self._until_shown(picture)
+        self.clock.now += 60.0
+        self.clock.step = 0.0
+        changed = base["pixels"].copy()
+        changed[:40] ^= 0xFF
+        with self.assertLogs("c64cast.video.modes.kawari_hires", "DEBUG") as logs:
+            self.mode.push(self.api, {"pixels": changed})
+        self.assertFalse(frame_delta.header(self.machine.payloads[-1]).keyframe)
+        (line,) = logs.output
+        self.assertNotIn("keyframe", line)
+
+    def test_the_c64_never_writes_the_armed_number(self):
+        self._set_up()
+        self.mode.push(self.api, _picture(self.mode, 5))
+        armed = self.machine.ram[_ARMED]
+        self._fields(6)
+        self.assertEqual(self.machine.ram[_ARMED], armed)
+
+    def test_a_still_is_written_once(self):
+        self._set_up()
+        picture = _picture(self.mode, 6)
+        self.mode.push(self.api, picture)
+        self.mode.push(self.api, picture)
+        self.assertEqual(self.machine.reu_writes, 1)
+
+    def test_a_frame_whose_arming_was_lost_is_sent_again(self):
+        self._set_up()
+        picture = _picture(self.mode, 7)
+        self.machine.lose_address = _ARMED
+        self.mode.push(self.api, picture)
+        self.machine.lose_address = None
+        self.mode.push(self.api, picture)
+        self.assertEqual(self.machine.reu_writes, 2)
+        self._until_shown(picture)
+
+    def test_after_a_lost_write_each_block_gets_a_keyframe(self):
+        self._set_up()
+        pictures = _video(self.mode, 6)
+        for picture in pictures[:3]:
+            self.mode.push(self.api, picture)
+            self._until_shown(picture)
+        with mock.patch.object(self.machine, "writes_lost_since", return_value=True):
+            self.mode.push(self.api, pictures[3])
+        self._until_shown(pictures[3])
+        for picture in pictures[4:]:
+            self.mode.push(self.api, picture)
+            self._until_shown(picture)
+        keyframes = [frame_delta.header(p).keyframe for p in self.machine.payloads]
+        self.assertEqual(keyframes, [True, True, False, False, True, True])
+
+    def test_teardown_waits_out_a_copy_the_irq_may_be_making(self):
+        self._set_up()
+        with mock.patch.object(modes_irq, "wait_out_reu_copy") as drain:
+            self.mode.teardown(self.api)
+        drain.assert_called_once_with()
+
+    def test_nothing_moves_while_a_copy_runs(self):
+        self._set_up()
+        picture = _picture(self.mode, 8)
+        self.mode.push(self.api, picture)
+        self._fields(1)
+        copies = self.machine.dram_copies
+        self.machine.dma_count = 100
+        self._fields(4)
+        self.assertEqual(
+            (self.machine.hires_block, self.machine.dram_copies), (self.blocks[0], copies)
+        )
+        self.machine.dma_count = 0
+        self._until_shown(picture)
+
+    def test_the_flip_waits_for_the_commit_window(self):
+        self._set_up()
+        self.mode.push(self.api, _picture(self.mode, 9))
+        self._until_applied()
+        self.machine.field(line=100)
+        self.assertEqual(self.machine.hires_block, self.blocks[0])
+        self._fields(1)
+        self.assertEqual(self.machine.hires_block, self.blocks[1])
+
+
+class TransportTest(unittest.TestCase):
+    """Which way frames cross: as runs through the REU, which the C64
+    applies, or as parts the host stages and copies."""
+
+    def _set_up_on(self, profile) -> _Machine:
+        machine = _Machine()
+        machine.profile = profile
+        with mock.patch.object(modes_irq, "wait_out_reu_copy"):
+            _set_up(machine)
+        return machine
+
+    def _installed_handler(self, profile) -> bytes:
+        machine = self._set_up_on(profile)
+        start = modes_irq.BANK_SWAP_IRQ_HANDLER_ADDR
+        return bytes(machine.ram[start : start + len(modes_irq.KAWARI_HIRES_FLIP_IRQ_HANDLER)])
+
+    def test_a_teensyrom_keeps_the_host_path_with_its_reu_on_or_off(self):
+        for supports_reu in (False, True):
+            profile = replace(
+                TEENSYROM_PROFILE, supports_reu=supports_reu, reu_size_bytes=512 << 10
+            )
+            with self.subTest(supports_reu=supports_reu):
+                self.assertFalse(hires.reu_transport(profile))
+                self.assertEqual(
+                    self._installed_handler(profile), modes_irq.KAWARI_HIRES_FLIP_IRQ_HANDLER
+                )
+
+    def test_a_teensyrom_can_be_sent_through_its_reu(self):
+        self.addCleanup(setattr, hires, "REU_TRANSPORT_ON_TEENSYROM", False)
+        hires.REU_TRANSPORT_ON_TEENSYROM = True
+        on = replace(TEENSYROM_PROFILE, supports_reu=True, reu_size_bytes=512 << 10)
+        self.assertTrue(hires.reu_transport(on))
+        self.assertNotEqual(self._installed_handler(on), modes_irq.KAWARI_HIRES_FLIP_IRQ_HANDLER)
+        for off in (
+            replace(on, supports_reu=False),
+            replace(on, reu_size_bytes=128 << 10),
+            replace(on, reu_size_bytes=None),
+        ):
+            with self.subTest(profile=off):
+                self.assertFalse(hires.reu_transport(off))
+
+    def test_an_ultimate_is_sent_through_its_reu(self):
+        self.assertTrue(hires.reu_transport(ULTIMATE_PROFILE))
+
+    def test_with_no_nmi_audio_the_reu_is_read_in_its_longest_chunks(self):
+        mode = hires.Kawari160DisplayMode
+        for nmi_audio, chunk_bytes in ((True, 40), (False, modes_irq.REU_CHUNK_BYTES_MAX)):
+            with self.subTest(nmi_audio=nmi_audio):
+                machine = _Ultimate()
+                _set_up_ultimate(machine, nmi_audio=nmi_audio)
+                code = modes_irq.kawari_delta_code(
+                    mode.blocks,
+                    mode.block_bytes,
+                    reu_base=_SLOTS_16M,
+                    chunk_bytes=chunk_bytes,
+                    verify=False,
+                )
+                walker = modes_irq.KAWARI_DELTA_WALKER_ADDR
+                self.assertEqual(
+                    bytes(machine.ram[walker : walker + len(code.walker)]), code.walker
+                )
+
+    def test_a_teensyrom_reu_path_reads_back_its_short_chunks(self):
+        self.addCleanup(setattr, hires, "REU_TRANSPORT_ON_TEENSYROM", False)
+        hires.REU_TRANSPORT_ON_TEENSYROM = True
+        machine = self._set_up_on(
+            replace(TEENSYROM_PROFILE, supports_reu=True, reu_size_bytes=512 << 10)
+        )
+        mode = hires.Kawari160DisplayMode
+        code = modes_irq.kawari_delta_code(
+            mode.blocks, mode.block_bytes, reu_base=0x010000, chunk_bytes=20, verify=True
+        )
+        walker = modes_irq.KAWARI_DELTA_WALKER_ADDR
+        self.assertEqual(bytes(machine.ram[walker : walker + len(code.walker)]), code.walker)
+        handler = bytes(machine.ram[BANK_SWAP_IRQ_HANDLER_ADDR:][: len(code.handler)])
+        self.assertEqual(handler, code.handler)
+
+    def test_the_slots_sit_inside_the_reu_the_c64_has(self):
+        for size in (512 << 10, 1 << 20, 16 << 20):
+            with self.subTest(size=size):
+                base = kawari_reu_base(size)
+                assert base is not None
+                slots = {kawari_reu_slot(base, n) for n in range(KAWARI_REU_SLOTS)}
+                self.assertEqual(len(slots), KAWARI_REU_SLOTS)
+                self.assertLessEqual(max(slots) + KAWARI_REU_SLOT_STRIDE, size)
+        self.assertIsNone(kawari_reu_base(128 << 10))
+
+
+class PlacementTest(unittest.TestCase):
+    """Every frame lands in, and is walked from, the REU the C64 has, on
+    either family and at either end of the sizes that hold the slots."""
+
+    def test_frames_show_through_every_slot(self):
+        self.addCleanup(setattr, hires, "REU_TRANSPORT_ON_TEENSYROM", False)
+        hires.REU_TRANSPORT_ON_TEENSYROM = True
+        for size, bytes_ in (("512 KB", 512 << 10), ("16 MB", 16 << 20)):
+            teensyrom = replace(TEENSYROM_PROFILE, supports_reu=True, reu_size_bytes=bytes_)
+            for profile in (ULTIMATE_PROFILE, teensyrom):
+                with self.subTest(size=size, family=profile.family):
+                    machine = _Ultimate(reu_size=size, profile=profile)
+                    mode = _set_up_ultimate(machine)
+                    api = _api(machine)
+                    _with_clock(self, _Clock())
+                    for n in range(KAWARI_REU_SLOTS + 2):
+                        picture = _picture(mode, 50 + n)
+                        mode.push(api, picture)
+                        for _ in range(12):
+                            machine.field()
+                            start = machine.hires_block * mode.block_bytes
+                            shown = bytes(machine.vram[start : start + mode.frame_bytes])
+                            if shown == picture["pixels"].tobytes():
+                                break
+                        else:
+                            self.fail(f"frame {n} never showed")
+
+
+class UltimateHoldTest(unittest.TestCase):
+    """A palette write keeps the C64's copies off the Kawari's registers."""
+
+    def setUp(self):
+        self.machine = _Ultimate()
+        self.mode = _set_up_ultimate(self.machine)
+        found = self.machine.kawari
+        assert found is not None
+        self.found = found
+        sleep = mock.patch.object(hires.time, "sleep")
+        sleep.start()
+        self.addCleanup(sleep.stop)
+
+    def _write_palette(self) -> None:
+        self.found.write_palette([0] * kawari.PALETTE_CHANNELS)
+
+    def test_the_hold_lands_before_any_register_is_touched(self):
+        order = []
+        write = self.machine._write
+
+        def spy(addr, value):
+            if addr == _HOLD:
+                order.append(("hold", value, self.machine.flushes))
+            elif 0xD02F <= addr <= 0xD03F:
+                order.append(("register", addr, self.machine.flushes))
+            write(addr, value)
+
+        self.machine._write = spy
+        self._write_palette()
+        (kind, value, held_at), released = order[0], order[-1]
+        self.assertEqual((kind, value), ("hold", 1))
+        self.assertEqual(released[:2], ("hold", 0))
+        registers = order[1:-1]
+        self.assertIn((kawari.VIDEO_MEM_1_VAL,), {(entry[1],) for entry in registers})
+        self.assertGreater(registers[0][2], held_at)
+
+    def test_the_settling_wait_starts_once_the_hold_has_landed(self):
+        events = []
+        write, flush = self.machine._write, self.machine.flush
+
+        def spy_write(addr, value):
+            if addr == _HOLD:
+                events.append(f"hold {value}")
+            write(addr, value)
+
+        def spy_flush():
+            events.append("flush")
+            flush()
+
+        self.machine._write = spy_write
+        self.machine.flush = spy_flush
+        with mock.patch.object(hires.time, "sleep", lambda _s: events.append("settle")):
+            self._write_palette()
+        self.assertEqual(events[:3], ["hold 1", "flush", "settle"])
+
+    def test_nothing_moves_while_held(self):
+        self.mode.push(_api(self.machine), _picture(self.mode, 11))
+        self.machine.ram[_HOLD] = 1
+        for _ in range(3):
+            self.machine.field()
+        self.assertEqual((self.machine.hires_block, self.machine.dram_copies), (BLOCKS[0], 0))
+        self.machine.ram[_HOLD] = 0
+        for _ in range(6):
+            self.machine.field()
+        self.assertEqual(self.machine.hires_block, BLOCKS[1])
+
+    def test_a_frame_held_mid_walk_is_finished_after(self):
+        picture = _picture(self.mode, 14)
+        self.mode.push(_api(self.machine), picture)
+        self.machine.field()
+        self._write_palette()
+        for _ in range(6):
+            self.machine.field()
+        start = BLOCKS[1] * self.mode.block_bytes
+        self.assertEqual(
+            bytes(self.machine.vram[start : start + FRAME_BYTES]), picture["pixels"].tobytes()
+        )
+
+    def test_a_pushed_palette_lands_without_a_read(self):
+        writer = hp.KawariPaletteWriter(
+            self.found, Path(tempfile.mkdtemp()) / "kawari-palette.json", playback_reads=None
+        )
+        table = np.arange(48, dtype=np.uint8).reshape(16, 3) * 5
+        with mock.patch.object(self.machine, "read_memory", wraps=self.machine.read_memory) as read:
+            self.assertTrue(writer.push(table))
+        self.assertEqual(read.call_args_list, [])
+        self.assertEqual(self.machine.palette_6bit(), hp._kawari_channels(table))
+
+    def test_teardown_drops_the_hold(self):
+        with mock.patch.object(modes_irq, "wait_out_reu_copy"):
+            self.mode.teardown(_api(self.machine))
+        self.machine.holds.clear()
+        self._write_palette()
+        self.assertEqual(self.machine.holds, [])
+
+
+class NmiAudioTest(unittest.TestCase):
+    """A scene tells its mode whether an NMI plays its audio before the
+    mode sets up."""
+
+    def _nmi_audio_at_setup(self, audio: object) -> bool:
+        mode = hires.Kawari160DisplayMode()
+        seen = []
+        mode.setup = lambda _api: seen.append(mode.nmi_audio)  # type: ignore[method-assign]
+        api = mock.Mock()
+        scene = scenes.Scene(api, cast(scenes.SceneAudio, audio), mode, "scene")
+        scene.setup()
+        return seen[0]
+
+    def test_only_the_dac_streamer_plays_by_nmi(self):
+        for audio, expected in (
+            (mock.Mock(spec=AudioStreamer), True),
+            (mock.Mock(spec=UltimateAudioSampler), False),
+            (None, False),
+        ):
+            with self.subTest(audio=type(audio).__name__), quiet_logging():
+                self.assertEqual(self._nmi_audio_at_setup(audio), expected)
+
+
+class WantsReuTest(unittest.TestCase):
+    def test_a_kawari_scene_wants_the_reu_except_where_asked_not_to(self):
+        for display in ("kawari160", "kawari320"):
+            cfg = Config(scenes=[SceneCfg(type="slideshow", display=display)])
+            with self.subTest(display=display):
+                _, reasons = hw_provision.wants_reu(cfg)
+                self.assertTrue(any("kawari" in r for r in reasons))
+                _, reasons = hw_provision.wants_reu(cfg, kawari_staging=False)
+                self.assertFalse(any("kawari" in r for r in reasons))

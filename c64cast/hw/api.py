@@ -49,6 +49,8 @@ from .backend import (
     SID_CONFIG_CATEGORIES,
     SYSTEM_MODE_CATEGORY,
     ULTIMATE_64_HALT_CYCLES_PER_BYTE,
+    ULTIMATE_64_LINK_COST,
+    ULTIMATE_II_PLUS_LINK_COST,
     ULTIMATE_PROFILE,
     BackendCapabilityError,
     BackendSetupError,
@@ -2083,7 +2085,9 @@ class Ultimate64API(_SidPlayerMixin, _StubRunnerBackend):
         actually carries: revoke the U64 multi-SID surface the family profile
         claims optimistically when its categories are absent (Ultimate II+),
         and grant the U2+ emulated-stereo-SID surface and the U64 System Mode
-        surface when their categories are present. Category presence, not the
+        surface when their categories are present, and price the link with
+        the Ultimate II+'s write costs where System Mode is absent. Category
+        presence, not the
         ``product`` string, is the test:
         the category list is the actual contract and tracks firmware
         differences within one product, the product string is presentation.
@@ -2108,10 +2112,10 @@ class Ultimate64API(_SidPlayerMixin, _StubRunnerBackend):
         if has_emusid != self.profile.supports_emusid_mixer:
             self.profile = replace(self.profile, supports_emusid_mixer=has_emusid)
 
-        # One category, three capabilities: the System Mode enum, the VIC
-        # stream and the debug register read are all compiled under the
-        # firmware's `#ifdef U64`, so a device registering this category is
-        # an Ultimate 64 and one that doesn't is an Ultimate II+ with none.
+        # The System Mode enum, the VIC stream and the debug register read
+        # are all compiled under the firmware's `#ifdef U64`, so a device
+        # registering this category is an Ultimate 64 and one that doesn't is
+        # an Ultimate II+ with none of them, and the II+'s own link.
         has_system_mode = SYSTEM_MODE_CATEGORY in categories
         if has_system_mode != self.profile.supports_system_mode:
             self.profile = replace(self.profile, supports_system_mode=has_system_mode)
@@ -2122,6 +2126,9 @@ class Ultimate64API(_SidPlayerMixin, _StubRunnerBackend):
         halt = ULTIMATE_64_HALT_CYCLES_PER_BYTE if has_system_mode else 0.0
         if halt != self.profile.halt_cycles_per_byte:
             self.profile = replace(self.profile, halt_cycles_per_byte=halt)
+        self.profile = self.profile.with_link_cost(
+            ULTIMATE_64_LINK_COST if has_system_mode else ULTIMATE_II_PLUS_LINK_COST
+        )
 
         missing = [c for c in SID_CONFIG_CATEGORIES if c not in categories]
         if not missing or not self.profile.supports_sid_config:

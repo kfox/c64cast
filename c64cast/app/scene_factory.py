@@ -43,7 +43,13 @@ from c64cast.audio.audio_source import (
     SidFileAudioSource,
 )
 from c64cast.audio.dac_curves import DAC_CURVE_CHOICES
-from c64cast.audio.sampler import UltimateAudioSampler
+from c64cast.audio.sampler import (
+    KAWARI_SAMPLER_LINK_BUDGET,
+    SAMPLER_FORMAT_AUTO,
+    SAMPLER_LINK_BUDGET,
+    UltimateAudioSampler,
+    resolve_sampler_format,
+)
 from c64cast.hw.backend import BASE_PROFILES
 from c64cast.hw.c64 import SCREEN, VIC_BANK_0, nmi_rate_safety
 from c64cast.hw.machine_input import JOYSTICK_INPUTS, MOUSE_BUTTONS, is_joystick_port
@@ -1432,12 +1438,13 @@ def validate_sampler_cfg(cfg: Config) -> None:
     there is no per-clip overflow check — see sampler.py."""
     if not cfg.audio.enabled:
         return
-    if cfg.audio.sampler_bits not in (8, 16):
-        raise ConfigError(f"[audio].sampler_bits must be 8 or 16, got {cfg.audio.sampler_bits}")
-    if not 1000 <= cfg.audio.sampler_sample_rate <= 48000:
+    bits = cfg.audio.sampler_bits
+    if bits != SAMPLER_FORMAT_AUTO and bits not in (8, 16):
+        raise ConfigError(f'[audio].sampler_bits must be 8, 16 or "auto", got {bits!r}')
+    rate = cfg.audio.sampler_sample_rate
+    if rate != SAMPLER_FORMAT_AUTO and not (isinstance(rate, int) and 1000 <= rate <= 48000):
         raise ConfigError(
-            "[audio].sampler_sample_rate must be 1000..48000 Hz, got "
-            f"{cfg.audio.sampler_sample_rate}"
+            f'[audio].sampler_sample_rate must be 1000..48000 Hz or "auto", got {rate!r}'
         )
     lo, hi = SAMPLER_CLOCK_HZ_RANGE
     if not lo <= cfg.audio.sampler_clock_hz <= hi:
@@ -2232,6 +2239,27 @@ def _live_audio_suppressed(s: SceneCfg, *, is_ensemble: bool) -> bool:
     return s.audio is False or is_ensemble
 
 
+def _scene_runs_reu_pump(
+    s: SceneCfg, cfg: Config, *, audio_enabled: bool, is_ensemble: bool
+) -> bool:
+    """Whether scene `s` will start the REU audio pump and its $0314 IRQ."""
+    if not (cfg.audio.use_reu_pump and audio_enabled):
+        return False
+    # A backend with no REU has the pump coerced off once it connects, which is
+    # after this check runs. An unknown token keeps the refusal.
+    profile = BASE_PROFILES.get(cfg.hardware.backend)
+    if profile is not None and not profile.supports_reu:
+        return False
+    if s.type not in _AUDIO_SCENE_TYPES or s.audio is False:
+        return False
+    if s.type == "generative":
+        if s.audio_source != "mic":
+            return False
+    elif s.type not in _LIVE_AUDIO_SCENE_TYPES:
+        return True
+    return not _live_audio_suppressed(s, is_ensemble=is_ensemble)
+
+
 def reject_irq_hook_conflict(
     overlay: Overlay,
     display_mode: DisplayMode,
@@ -2250,22 +2278,38 @@ def reject_irq_hook_conflict(
     mode_name = getattr(display_mode, "name", "?")
     if mode_name not in overlay.HOOKS_IRQ_ON_MODES:
         return
-    if not (cfg.audio.use_reu_pump and audio_enabled):
-        return
-    # A backend with no REU has the pump coerced off once it connects, which is
-    # after this check runs. An unknown token keeps the refusal.
-    profile = BASE_PROFILES.get(cfg.hardware.backend)
-    if profile is not None and not profile.supports_reu:
-        return
-    if s.type not in _AUDIO_SCENE_TYPES or s.audio is False:
-        return
-    if s.type in _LIVE_AUDIO_SCENE_TYPES and _live_audio_suppressed(s, is_ensemble=is_ensemble):
+    if not _scene_runs_reu_pump(s, cfg, audio_enabled=audio_enabled, is_ensemble=is_ensemble):
         return
     raise ValueError(
         f"overlay {overlay.name!r} on a {mode_name!r} display installs its own "
         "$0314 IRQ handler and masks CIA #1, the REU audio pump's interrupt, so "
         "it cannot run while [audio].use_reu_pump is on. Set "
         "[audio].use_reu_pump = false, or give this scene `audio = false`."
+    )
+
+
+def reject_kawari_reu_pump_conflict(
+    display_mode: DisplayMode,
+    s: SceneCfg,
+    cfg: Config,
+    *,
+    audio_enabled: bool,
+    is_ensemble: bool = False,
+) -> None:
+    """Raise ValueError when a Kawari display would share its scene with the
+    REU audio pump.
+
+    Both Kawari IRQs, the TeensyROM+ flip and the Ultimate sequencer, take the
+    $0314 vector without handing off to the pump, so whichever installs second
+    stops the other: frames stop flipping, or the ring replays stale audio."""
+    if not isinstance(display_mode, (Kawari160DisplayMode, Kawari320DisplayMode)):
+        return
+    if not _scene_runs_reu_pump(s, cfg, audio_enabled=audio_enabled, is_ensemble=is_ensemble):
+        return
+    raise ValueError(
+        f"display {display_mode.name!r} cannot run while [audio].use_reu_pump is "
+        "on: the Kawari's IRQ and the REU audio pump both need the $0314 vector. "
+        "Set [audio].use_reu_pump = false, or give this scene `audio = false`."
     )
 
 
@@ -2336,6 +2380,9 @@ def validate_scene_cfg(
         # Launcher: the launched program owns the VIC, so there is no display mode and no
         # overlays for the shared compat loop below to check.
         return
+    reject_kawari_reu_pump_conflict(
+        mode, s, cfg, audio_enabled=audio_enabled, is_ensemble=is_ensemble
+    )
 
     audio_proxy = _AUDIO_SENTINEL if audio_enabled else None
     check_modes = _overlay_check_modes(s, cfg, mode)
@@ -2509,10 +2556,22 @@ def _resolve_sampler_audio(ctx: _SceneBuildContext) -> UltimateAudioSampler | No
     )
     if backend != "sampler":
         return None
+    fmt = resolve_sampler_format(
+        ctx.api.profile,
+        bits=ctx.cfg.audio.sampler_bits,
+        sample_rate=ctx.cfg.audio.sampler_sample_rate,
+        ref_clock_hz=ctx.cfg.audio.sampler_clock_hz,
+        budget=(
+            KAWARI_SAMPLER_LINK_BUDGET
+            if resolve_scene_display(ctx.s.display, ctx.s.type) in KAWARI_PICTURE_MODES
+            else SAMPLER_LINK_BUDGET
+        ),
+    )
+    log.info("Ultimate Audio sampler: %s", fmt.describe())
     return UltimateAudioSampler(
         ctx.api,
-        sample_rate=ctx.cfg.audio.sampler_sample_rate,
-        bits=ctx.cfg.audio.sampler_bits,
+        sample_rate=fmt.sample_rate,
+        bits=fmt.bits,
         ref_clock_hz=ctx.cfg.audio.sampler_clock_hz,
     )
 

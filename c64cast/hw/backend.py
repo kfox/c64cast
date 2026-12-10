@@ -156,6 +156,29 @@ class BackendSetupError(ValueError):
 
 
 @dataclass(frozen=True)
+class LinkCost:
+    """One link's measured write cost, the three terms of
+    `HardwareProfile.write_cost_s`."""
+
+    floor_s: float
+    intercept_s: float
+    per_byte_s: float
+
+
+# HW-measured with scripts/diags/link_cost_model.py: flat at 5.22 ms from
+# 8 B to ~2.1 KB, then 1.85 us/byte — write-count-bound. Floor and slope
+# from 2026-08-12, re-confirmed on firmware 3.15a / FPGA 125; the intercept
+# is the 3.15a median of five runs (2026-10-03). See hardware-io.md.
+ULTIMATE_64_LINK_COST = LinkCost(floor_s=5.222e-3, intercept_s=1.328e-3, per_byte_s=1.8454e-6)
+
+# Measured on an Ultimate II+ (firmware 3.15a), 2026-12-09: the mean of ten
+# socket-DMA REUWRITEs per size, each burst ended by a flush. 1 B and 1 KB cost
+# 6.8 and 6.2 ms, and 8, 16 and 32 KB cost 42.9, 85.9 and 170.9 ms, which a
+# line through the origin fits. See hardware-io.md.
+ULTIMATE_II_PLUS_LINK_COST = LinkCost(floor_s=6.5e-3, intercept_s=0.0, per_byte_s=5.37e-6)
+
+
+@dataclass(frozen=True)
 class HardwareProfile:
     """What a hardware backend can do and the limits it operates under.
 
@@ -247,7 +270,7 @@ class HardwareProfile:
     # predict. 0 = unmeasured: no prediction.
     halt_cycles_per_byte: float = 0.0
 
-    def write_cost_s(self, nbytes: int) -> float:
+    def write_cost_s(self, nbytes: float) -> float:
         """Wall-clock seconds one write of ``nbytes`` costs the frame budget.
 
         Two regimes, because that is what the links measure as: a fixed
@@ -280,6 +303,20 @@ class HardwareProfile:
         # clamps come before `int()`, and `knee` leads each comparison so a NaN
         # survives them and raises there instead of reading as a size.
         return int(min(max(knee, 0.0), sys.maxsize))
+
+    def link_share(self, bytes_per_s: float, writes_per_s: float) -> float:
+        """The fraction of each second of link time a stream costs that moves
+        ``bytes_per_s`` in ``writes_per_s`` equal writes, priced by
+        `write_cost_s`. Above 1.0 the link cannot carry it."""
+        return writes_per_s * self.write_cost_s(bytes_per_s / writes_per_s)
+
+    def with_link_cost(self, cost: LinkCost) -> HardwareProfile:
+        return replace(
+            self,
+            write_cost_floor_s=cost.floor_s,
+            write_cost_intercept_s=cost.intercept_s,
+            write_cost_per_byte_s=cost.per_byte_s,
+        )
 
     def staged_bitmap_drain(self, mode: str) -> float | None:
         """The fraction of real time the `$D418` DAC's clock advances at while
@@ -359,13 +396,11 @@ ULTIMATE_PROFILE = HardwareProfile(
     write_transport="socket_dma",
     max_fps=None,  # no extra cap beyond the system rate
     max_write_rate_hz=200.0,  # ~200 writes/sec DMA ceiling (see caveats)
-    # HW-measured with scripts/diags/link_cost_model.py: flat at 5.22 ms from
-    # 8 B to ~2.1 KB, then 1.85 us/byte — write-count-bound. Floor and slope
-    # from 2026-08-12, re-confirmed on firmware 3.15a / FPGA 125; the intercept
-    # is the 3.15a median of five runs (2026-10-03). See hardware-io.md.
-    write_cost_floor_s=5.222e-3,
-    write_cost_intercept_s=1.328e-3,
-    write_cost_per_byte_s=1.8454e-6,
+    # Optimistic like supports_sid_config: refine_capabilities sets
+    # ULTIMATE_II_PLUS_LINK_COST on a device it reads as an Ultimate II+.
+    write_cost_floor_s=ULTIMATE_64_LINK_COST.floor_s,
+    write_cost_intercept_s=ULTIMATE_64_LINK_COST.intercept_s,
+    write_cost_per_byte_s=ULTIMATE_64_LINK_COST.per_byte_s,
     # Not optimistic like supports_sid_config: refine_capabilities grants
     # ULTIMATE_64_HALT_CYCLES_PER_BYTE only on a device it reads as an
     # Ultimate 64. An unmeasured II+ given that figure on an unprobed run

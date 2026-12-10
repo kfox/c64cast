@@ -29,7 +29,12 @@ from c64cast._redact import redact_source_line
 from c64cast.audio.audio_features import check_layout
 from c64cast.audio.dac_curves import DAC_CURVE_CHOICES
 from c64cast.audio.dsp import DSPParams
-from c64cast.audio.sampler import SAMPLER_REF_CLOCK_DEFAULT
+from c64cast.audio.sampler import (
+    KAWARI_SAMPLER_LINK_BUDGET,
+    SAMPLER_FORMAT_AUTO,
+    SAMPLER_LINK_BUDGET,
+    SAMPLER_REF_CLOCK_DEFAULT,
+)
 from c64cast.hw.c64 import DEFAULT_DAC_SAMPLE_RATE, LOCKED_BITMAP_DAC_SAMPLE_RATE
 from c64cast.sid.sid_autoconfig import SID_MODEL_CHOICES
 from c64cast.sid.sid_panning import MAX_PANNED_SOURCES, normalize_pan_spec
@@ -237,6 +242,7 @@ _AUDIO_SOURCE_CHOICES = ("none", "mic", "listen", "file", "sid")
 # backend) or the U64 "Ultimate Audio" FPGA PCM sampler (U64 only — see
 # sampler.py). A drift test pins this list.
 AUDIO_BACKEND_CHOICES = ("auto", "dac", "sampler")
+SAMPLER_FORMAT_CHOICES = (SAMPLER_FORMAT_AUTO,)
 
 # The scene types (mirrors validate_scene_cfg), used by the introspection layer's
 # `applies_to` filtering. `applies_to` means scene types and nothing else: only
@@ -746,24 +752,36 @@ class AudioCfg:
             "choices": AUDIO_BACKEND_CHOICES,
         },
     )
-    sampler_sample_rate: int = field(
-        default=44100,
+    sampler_sample_rate: int | str = field(
+        default="auto",
         metadata={
-            "help": "Sample rate (Hz) for the Ultimate Audio sampler backend. "
-            "1000..48000; default 44100 (CD quality). The FPGA plays at the nearest "
+            "help": "Sample rate (Hz) for the Ultimate Audio sampler backend: "
+            "1000..48000, or 'auto' (default), chosen with [audio].sampler_bits "
+            "for what the link to the machine can carry beside video: 44100 (CD "
+            "quality) on an Ultimate 64, less on the slower link of an Ultimate "
+            "II+. With sampler_bits set and this 'auto', the fastest of "
+            "44100/32000/22050/16000/11025 Hz that fits. The FPGA plays at the nearest "
             "divider of the reference clock in [audio].sampler_clock_hz, which is "
             "also the resample target — so the quantization is a small constant "
             "pitch offset, drift-free. Do not read a 6.25 MHz nominal into this: "
             "the shipped default clock is the measured ~6.16 MHz (see "
             "sampler_clock_hz), and the divider is computed against whatever that "
-            "field says."
+            "field says.",
+            "choices": SAMPLER_FORMAT_CHOICES,
         },
     )
-    sampler_bits: int = field(
-        default=16,
+    sampler_bits: int | str = field(
+        default="auto",
         metadata={
-            "help": "PCM bit depth for the Ultimate Audio sampler backend: 8 (signed) "
-            "or 16 (signed little-endian). Default 16."
+            "help": "PCM bit depth for the Ultimate Audio sampler backend: 8 (signed), "
+            "16 (signed little-endian), or 'auto' (default), picked with "
+            "[audio].sampler_sample_rate from 16/44100, 16/32000, 16/22050, 16/16000, "
+            "8/22050, 8/16000 and 8/11025, the first whose ring writes take no more than "
+            f"{SAMPLER_LINK_BUDGET:.0%} of the link ({KAWARI_SAMPLER_LINK_BUDGET:.0%} "
+            "beside a kawari160 or kawari320 picture). With sampler_sample_rate set and "
+            "this 'auto', 16 bits if they fit at that rate, else 8. The run logs the "
+            "format chosen.",
+            "choices": SAMPLER_FORMAT_CHOICES,
         },
     )
     sampler_clock_hz: int = field(
@@ -1225,7 +1243,8 @@ class SceneCfg:
             "renders a frame so any quantizing mode works (not 'blank'/'random'). "
             "'dmcm' is 'mcm' at 160x200, with the character set redrawn every frame. "
             "'kawari160' is 160x200 with any of the 16 colors at every pixel, and "
-            "needs a VIC-II Kawari driven through a TeensyROM+. 'kawari320' is the same "
+            "needs a VIC-II Kawari driven through a TeensyROM+, or an Ultimate II+ with "
+            "its REU. 'kawari320' is the same "
             "at 320x200, made for stills: video plays at about half the frame rate.",
             "choices": _DISPLAY_CHOICES,
             "applies_to": ("webcam", "blank", "video", "slideshow", "generative", "wled"),

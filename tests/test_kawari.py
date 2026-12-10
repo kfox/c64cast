@@ -39,7 +39,9 @@ class FakeKawari:
 
     `stale_unlocks` is how many unlock sequences are ignored before one takes:
     on hardware the first after a deactivate never did. A write to overlay
-    offset `drop_offset` is lost, as a TeensyROM+ write the link absorbed is.
+    offset `drop_offset` is lost, as a TeensyROM+ write the link absorbed is;
+    one to `lose_offset` is lost and moves `write_loss_mark`, as a write an
+    Ultimate's lossy redial dropped is.
     Without `composite_registers`, the composite registers ignore writes and
     a read of one answers with the last byte read, as on a build without
     them or one whose EEPROM bank names another chip model.
@@ -60,6 +62,7 @@ class FakeKawari:
         hires_mode: int = 0,
         cap_lo: int = 0b11001110,
         drop_offset: int | None = None,
+        lose_offset: int | None = None,
         version: tuple[int, int] = (1, 17),
         lose_trigger: bool = False,
         composite_registers: bool = True,
@@ -73,6 +76,8 @@ class FakeKawari:
         self.port_addr = 0
         self.hires_mode = hires_mode
         self.drop_offset = drop_offset
+        self.lose_offset = lose_offset
+        self.losses = 0
         self.overlay = bytearray(256)
         self.overlay[kawari.OVERLAY_CHIP_MODEL] = model
         self.overlay[kawari.OVERLAY_VERSION : kawari.OVERLAY_VERSION + 2] = bytes(version)
@@ -163,6 +168,9 @@ class FakeKawari:
         elif addr == kawari.VIDEO_MEM_1_VAL and self.flags & kawari.FLAGS_OVERLAY:
             if self.port_addr == self.drop_offset:
                 self.drop_offset = None
+            elif self.port_addr == self.lose_offset:
+                self.lose_offset = None
+                self.losses += 1
             elif self._takes(self.port_addr & 0xFF):
                 self.overlay[self.port_addr & 0xFF] = value
         elif addr == kawari.VIDEO_MEM_1_VAL:
@@ -211,6 +219,12 @@ class FakeKawari:
 
     def flush(self) -> None:
         pass
+
+    def write_loss_mark(self) -> int:
+        return self.losses
+
+    def writes_lost_since(self, mark: int) -> bool:
+        return self.losses != mark
 
     def palette_6bit(self) -> list[int]:
         return [self.overlay[o] & kawari.CHANNEL_MAX for o in kawari._PALETTE_OFFSETS]
@@ -354,6 +368,14 @@ class WritePaletteTest(unittest.TestCase):
         self.bus.drop_offset = kawari.OVERLAY_PALETTE_RGB + 1
         back = self.chip.write_palette(self.table)
         self.assertNotEqual(back, tuple(self.table))
+
+    def test_without_a_read_back_only_the_activation_is_read(self):
+        with mock.patch.object(self.bus, "read_memory", wraps=self.bus.read_memory) as read:
+            self.assertEqual(
+                self.chip.write_palette(self.table, read_back=False), tuple(self.table)
+            )
+        self.assertEqual({call.args[0] for call in read.call_args_list}, {kawari.VIDEO_MEM_FLAGS})
+        self.assertEqual(self.bus.palette_6bit(), self.table)
 
     def test_a_kawari_that_will_not_activate_is_no_answer(self):
         self.bus.stock = True
@@ -706,6 +728,24 @@ class KawariWriterTest(unittest.TestCase):
     def test_a_push_lands_in_six_bits_and_reads_back(self):
         self.assertTrue(self._writer().push(self.scene))
         self.assertEqual(self.bus.palette_6bit()[24:27], [60, 30, 10])
+
+    def test_a_push_over_playback_reads_reads_every_register_back(self):
+        with mock.patch.object(self.bus, "read_memory", wraps=self.bus.read_memory) as read:
+            self._writer().push(self.scene)
+        overlay_reads = [c for c in read.call_args_list if c.args[0] == kawari.VIDEO_MEM_1_VAL]
+        self.assertEqual(len(overlay_reads), kawari.PALETTE_CHANNELS + kawari.COMPOSITE_BYTES)
+
+    def test_a_push_without_playback_reads_reads_no_register_back(self):
+        writer = hp.KawariPaletteWriter(self.chip, self.record, playback_reads=None)
+        with mock.patch.object(self.bus, "read_memory", wraps=self.bus.read_memory) as read:
+            self.assertTrue(writer.push(self.scene))
+        self.assertEqual({call.args[0] for call in read.call_args_list}, {kawari.VIDEO_MEM_FLAGS})
+        self.assertEqual(self.bus.palette_6bit()[24:27], [60, 30, 10])
+
+    def test_a_write_lost_without_playback_reads_fails_the_push(self):
+        self.bus.lose_offset = kawari.OVERLAY_PALETTE_RGB + 4 * 8
+        writer = hp.KawariPaletteWriter(self.chip, self.record, playback_reads=None)
+        self.assertFalse(writer.push(self.scene))
 
     def test_a_write_the_link_dropped_fails_the_push(self):
         self.bus.drop_offset = kawari.OVERLAY_PALETTE_RGB + 4 * 8

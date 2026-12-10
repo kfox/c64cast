@@ -9,6 +9,7 @@ import threading
 import time
 import unittest
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any, cast
 from unittest import mock
 
@@ -17,9 +18,16 @@ import requests
 from _fakes import FrozenClock, mock_backend, quiet_logging
 
 from c64cast.app import config as cfgmod
-from c64cast.app import scene_factory
+from c64cast.app import scene_factory, session
 from c64cast.audio import sampler as s
 from c64cast.hw import hw_provision
+from c64cast.hw.backend import (
+    TEENSYROM_PROFILE,
+    ULTIMATE_II_PLUS_LINK_COST,
+    ULTIMATE_PROFILE,
+    HardwareProfile,
+    LinkCost,
+)
 
 
 class PureHelperTest(unittest.TestCase):
@@ -3252,7 +3260,7 @@ class ResolveAudioBackendTest(unittest.TestCase):
 
 
 class ValidateSamplerCfgTest(unittest.TestCase):
-    def _cfg(self, *, bits=16, rate=44100, enabled=True, clock=None):
+    def _cfg(self, *, bits: int | str = 16, rate: int | str = 44100, enabled=True, clock=None):
         cfg = cfgmod.Config()
         cfg.audio.enabled = enabled
         cfg.audio.sampler_bits = bits
@@ -3286,6 +3294,154 @@ class ValidateSamplerCfgTest(unittest.TestCase):
     def test_skipped_when_audio_disabled(self):
         # Even an invalid value is ignored when audio is off.
         scene_factory.validate_sampler_cfg(self._cfg(bits=99, enabled=False))
+
+    def test_auto_passes(self):
+        scene_factory.validate_sampler_cfg(self._cfg(bits="auto", rate="auto"))
+        scene_factory.validate_sampler_cfg(cfgmod.Config())
+
+    def test_a_string_other_than_auto_is_rejected(self):
+        for bits, rate in (("16", 44100), (16, "44100"), (16, "fast")):
+            with self.subTest(bits=bits, rate=rate), self.assertRaises(cfgmod.ConfigError):
+                scene_factory.validate_sampler_cfg(self._cfg(bits=bits, rate=rate))
+
+
+_U2PLUS = ULTIMATE_PROFILE.with_link_cost(ULTIMATE_II_PLUS_LINK_COST)
+_CLOCK = s.SAMPLER_REF_CLOCK_DEFAULT
+
+
+def _resolve(profile: HardwareProfile, bits: int | str, rate: int | str) -> s.SamplerFormat:
+    return s.resolve_sampler_format(profile, bits=bits, sample_rate=rate, ref_clock_hz=_CLOCK)
+
+
+class ResolveSamplerFormatTest(unittest.TestCase):
+    def test_an_ultimate_64_resolves_to_cd_quality(self):
+        fmt = _resolve(ULTIMATE_PROFILE, "auto", "auto")
+        self.assertEqual((fmt.bits, fmt.sample_rate), (16, 44100))
+        self.assertTrue(fmt.auto)
+
+    def test_an_ultimate_ii_plus_leaves_the_picture_most_of_its_link(self):
+        fmt = _resolve(_U2PLUS, "auto", "auto")
+        self.assertEqual((fmt.bits, fmt.sample_rate), (16, 22050))
+        self.assertLessEqual(fmt.link_share, 0.4)
+
+    def test_each_auto_pick_is_the_best_rung_that_fits(self):
+        for profile in (ULTIMATE_PROFILE, _U2PLUS, TEENSYROM_PROFILE):
+            fmt = _resolve(profile, "auto", "auto")
+            at = s.SAMPLER_FORMAT_LADDER.index((fmt.bits, fmt.sample_rate))
+            self.assertLessEqual(fmt.link_share, s.SAMPLER_LINK_BUDGET)
+            for better in s.SAMPLER_FORMAT_LADDER[:at]:
+                bits, rate = better
+                share = s.sampler_link_share(
+                    profile, bits=bits, sample_rate=rate, ref_clock_hz=_CLOCK
+                )
+                self.assertGreater(share, s.SAMPLER_LINK_BUDGET, (profile.name, better))
+
+    def test_a_kawari_picture_takes_a_smaller_share_of_an_ultimate_ii_plus(self):
+        fmt = s.resolve_sampler_format(
+            _U2PLUS,
+            bits="auto",
+            sample_rate="auto",
+            ref_clock_hz=_CLOCK,
+            budget=s.KAWARI_SAMPLER_LINK_BUDGET,
+        )
+        self.assertEqual((fmt.bits, fmt.sample_rate), (16, 16000))
+        self.assertLessEqual(fmt.link_share, s.KAWARI_SAMPLER_LINK_BUDGET)
+
+    def test_explicit_values_win(self):
+        fmt = _resolve(_U2PLUS, 16, 44100)
+        self.assertEqual((fmt.bits, fmt.sample_rate, fmt.auto), (16, 44100, False))
+        self.assertGreater(fmt.link_share, s.SAMPLER_LINK_BUDGET)
+
+    def test_a_set_rate_takes_the_widest_sample_that_fits(self):
+        self.assertEqual(_resolve(ULTIMATE_PROFILE, "auto", 44100).bits, 16)
+        fmt = _resolve(_U2PLUS, "auto", 44100)
+        self.assertEqual((fmt.bits, fmt.sample_rate), (8, 44100))
+
+    def test_set_bits_take_the_fastest_rate_that_fits(self):
+        self.assertEqual(_resolve(_U2PLUS, 16, "auto").sample_rate, 22050)
+        fmt = _resolve(_U2PLUS, 8, "auto")
+        self.assertEqual((fmt.bits, fmt.sample_rate), (8, 44100))
+
+    def test_a_link_nothing_fits_gets_the_cheapest_candidate(self):
+        crawl = ULTIMATE_PROFILE.with_link_cost(LinkCost(0.1, 0.0, 1e-3))
+        fmt = _resolve(crawl, "auto", "auto")
+        self.assertEqual((fmt.bits, fmt.sample_rate), s.SAMPLER_FORMAT_LADDER[-1])
+        self.assertEqual(_resolve(crawl, 16, "auto").sample_rate, s.SAMPLER_RATE_LADDER[-1])
+
+    def test_the_share_is_priced_in_the_writers_own_writes(self):
+        api = _FakeBackend()
+        api.profile = _U2PLUS  # type: ignore[attr-defined]
+        for bits, rate in s.SAMPLER_FORMAT_LADDER:
+            smp = _make(api, sample_rate=rate, bits=bits, ref_clock_hz=_CLOCK)
+            bytes_per_s = smp._actual_rate * smp.bps
+            self.assertAlmostEqual(
+                s.sampler_link_share(_U2PLUS, bits=bits, sample_rate=rate, ref_clock_hz=_CLOCK),
+                _U2PLUS.link_share(bytes_per_s, bytes_per_s / smp._write_quantum),
+            )
+
+    def test_the_ultimate_ii_plus_writes_are_few_and_knee_sized(self):
+        api = _FakeBackend()
+        api.profile = _U2PLUS  # type: ignore[attr-defined]
+        fmt = _resolve(_U2PLUS, "auto", "auto")
+        smp = _make(api, sample_rate=fmt.sample_rate, bits=fmt.bits, ref_clock_hz=_CLOCK)
+        knee = _U2PLUS.free_payload_bytes()
+        self.assertEqual(smp._write_quantum, knee - knee % smp.bps)
+        self.assertLess(smp._actual_rate * smp.bps / smp._write_quantum, 40)
+
+
+class SamplerAudioFromConfigTest(unittest.TestCase):
+    def _build(
+        self, api: Any, cfg: cfgmod.Config, display: str | None = None
+    ) -> s.UltimateAudioSampler | None:
+        ctx = scene_factory._SceneBuildContext(
+            s=cfgmod.SceneCfg(type="video", display=display),
+            cfg=cfg,
+            api=api,
+            audio=None,
+            source=None,
+            is_ensemble=False,
+            reu_available=True,
+            sampler_available=True,
+        )
+        return scene_factory._resolve_sampler_audio(ctx)
+
+    def _api(self, profile: HardwareProfile) -> Any:
+        api = _FakeBackend()
+        api.profile = replace(profile, supports_sampler=True)  # type: ignore[attr-defined]
+        return api
+
+    def test_the_default_config_plays_what_the_link_carries(self):
+        for profile, bits, rate in ((ULTIMATE_PROFILE, 16, 44100), (_U2PLUS, 16, 22050)):
+            with self.assertLogs("c64cast.app.scene_factory", level="INFO") as cm:
+                smp = self._build(self._api(profile), cfgmod.Config())
+            assert smp is not None
+            self.assertEqual(smp.bits, bits)
+            self.assertEqual(smp._divider, s.divider_for_rate(rate, _CLOCK))
+            [line] = [r.getMessage() for r in cm.records if "sampler" in r.getMessage()]
+            self.assertIn(f"{bits}-bit {rate} Hz (auto)", line)
+            self.assertIn("% of the link", line)
+
+    def test_a_kawari_picture_on_an_ultimate_ii_plus_plays_16_bit_16_khz(self):
+        for display in ("kawari160", "kawari320"):
+            with (
+                self.subTest(display=display),
+                self.assertLogs("c64cast.app.scene_factory", level="INFO") as cm,
+            ):
+                smp = self._build(self._api(_U2PLUS), cfgmod.Config(), display)
+                assert smp is not None
+                self.assertEqual(smp.bits, 16)
+                self.assertEqual(smp._divider, s.divider_for_rate(16000, _CLOCK))
+                self.assertIn("16-bit 16000 Hz (auto)", cm.output[0])
+
+    def test_set_values_reach_the_sampler(self):
+        cfg = cfgmod.Config()
+        cfg.audio.sampler_bits = 16
+        cfg.audio.sampler_sample_rate = 44100
+        with self.assertLogs("c64cast.app.scene_factory", level="INFO"):
+            smp = self._build(self._api(_U2PLUS), cfg)
+        assert smp is not None
+        self.assertEqual(smp.bits, 16)
+        self.assertEqual(smp._divider, s.divider_for_rate(44100, _CLOCK))
 
 
 class _FakeProfile:
@@ -3400,6 +3556,48 @@ class SamplerAvailabilityTest(unittest.TestCase):
     def test_none_on_query_failure(self):
         api = _FakeRestApi(get_error=requests.Timeout("read timeout"))
         self.assertIsNone(hw_provision.sampler_is_available(api))
+
+
+class SamplerOutputNoticeTest(unittest.TestCase):
+    def _api(self, *, ii_plus: bool) -> Any:
+        api = _FakeBackend()
+        api.profile = replace(  # type: ignore[attr-defined]
+            ULTIMATE_PROFILE, supports_sampler=True, supports_emusid_mixer=ii_plus
+        )
+        return api
+
+    def test_an_ultimate_ii_plus_names_the_jack_its_sound_leaves_by(self):
+        with (
+            mock.patch.object(hw_provision, "sampler_is_available", return_value=True),
+            self.assertLogs("c64cast", level="WARNING") as cm,
+        ):
+            self.assertTrue(
+                session._resolve_sampler_available(_video_cfg(), self._api(ii_plus=True))
+            )
+        [line] = cm.output
+        self.assertIn("Ultimate II+'s own audio jack", line)
+        self.assertIn('backend = "dac"', line)
+
+    def test_a_run_that_plays_nothing_through_the_sampler_names_no_jack(self):
+        muted = _video_cfg(enabled=False)
+        no_video = _video_cfg()
+        no_video.scenes = [cfgmod.SceneCfg(type="sid", file="x.sid")]
+        for name, cfg in (("--no-audio", muted), ("no video scene", no_video)):
+            with (
+                self.subTest(name),
+                mock.patch.object(hw_provision, "sampler_is_available", return_value=True),
+                self.assertNoLogs("c64cast", level="WARNING"),
+            ):
+                session._resolve_sampler_available(cfg, self._api(ii_plus=True))
+
+    def test_an_ultimate_64_plays_where_its_audio_already_goes(self):
+        with (
+            mock.patch.object(hw_provision, "sampler_is_available", return_value=True),
+            self.assertNoLogs("c64cast", level="WARNING"),
+        ):
+            self.assertTrue(
+                session._resolve_sampler_available(_video_cfg(), self._api(ii_plus=False))
+            )
 
 
 def _u2plus_fake(**kwargs: Any) -> _FakeRestApi:

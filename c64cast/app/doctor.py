@@ -2133,7 +2133,8 @@ def _probe_reu_unavailable(name: str, cfg: Config, api: object) -> list[Diagnost
     because `[audio].backend = "auto"` falls back to the DAC by design and
     there is no opt-in to remove."""
     wants, reasons = hw_provision.wants_reu(
-        dataclasses.replace(cfg, audio=dataclasses.replace(cfg.audio, backend="dac"))
+        dataclasses.replace(cfg, audio=dataclasses.replace(cfg.audio, backend="dac")),
+        kawari_staging=False,
     )
     profile = getattr(api, "profile", None)
     if not wants or profile is None or profile.reu_host_rec:

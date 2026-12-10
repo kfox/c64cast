@@ -24,7 +24,7 @@ scene's `display` setting.
 | `mcm` | 80×50 | Multicolor characters, using an uploaded character set |
 | `dmcm` | 160×200 | `mcm` with the characters redrawn every frame. Smooth video |
 | `blank` | none | A solid canvas, for overlays to paint on |
-| `kawari160` | 160×200 | Any color at any pixel. Needs a VIC-II Kawari and a TeensyROM+ |
+| `kawari160` | 160×200 | Any color at any pixel. Needs a VIC-II Kawari and a TeensyROM+ or Ultimate II+ |
 | `kawari320` | 320×200 | The same at full resolution. Best for slideshows |
 
 The important thing to understand about the C64 is that its color limits
@@ -58,7 +58,8 @@ first eight. If gradients look banded, try `dither_strength = 0.5` under
 is a Kawari. The Kawari draws a 160×200 picture of its own in which every
 pixel may be any of the sixteen colors, with no cells at all, and the
 sixteen themselves are fitted to each shot of a video. It is a
-choice you make by name, connected through a TeensyROM+; `random` and
+choice you make by name, connected through a TeensyROM+ or an
+Ultimate II+; `random` and
 quick playback never pick it, and a scene that asks for it on any other
 machine is skipped with a message saying why. The Kawari's own picture
 hides the ordinary screen, so text overlays are not available on it.

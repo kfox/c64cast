@@ -2323,6 +2323,14 @@ class ReuCoercionTest(unittest.TestCase):
         self.assertIn("answers only the C64", found[0].message)
         self.assertIn("Special IO", found[0].hint or "")
 
+    def test_doctor_asks_no_reu_of_a_kawari_scene_behind_a_tr(self):
+        from c64cast.app import doctor
+
+        cfg = self._cfg(pump=False, staged=False)
+        cfg.scenes = [cfgmod.SceneCfg(type="slideshow", display="kawari160")]
+        found = doctor._probe_reu_unavailable("a", cfg, self._backend(supports_reu=True))
+        self.assertEqual(found, [])
+
     def test_tr_reu_too_small_for_staging_turns_it_off(self):
         from c64cast.app.cli import _coerce_reu_for_backend
 

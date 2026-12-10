@@ -85,10 +85,12 @@ def fetch_config_section(
     return section, data, None
 
 
-def wants_reu(cfg: Config) -> tuple[bool, list[str]]:
+def wants_reu(cfg: Config, *, kawari_staging: bool = True) -> tuple[bool, list[str]]:
     """Return (wants_reu, list of reasons). Reasons name which config flags
     flipped the want, so the doctor message can point the user at the right
-    place to either turn the REU on at the U64 or flip the flag off."""
+    place to either turn the REU on at the U64 or flip the flag off.
+    `kawari_staging` False leaves out the Kawari modes, which stage frames in
+    the REU only over an Ultimate."""
     reasons: list[str] = []
     if cfg.audio.use_reu_pump:
         reasons.append("[audio].use_reu_pump = true")
@@ -108,6 +110,8 @@ def wants_reu(cfg: Config) -> tuple[bool, list[str]]:
     # Unlike video's self-healing "auto", both auto and on are a hard want.
     if any(s.type == "asid" and s.asid_buffered_player in ("auto", "on") for s in cfg.scenes):
         reasons.append("[[scenes]] asid with asid_buffered_player (REU ring player)")
+    if kawari_staging and any(s.display in ("kawari160", "kawari320") for s in cfg.scenes):
+        reasons.append("[[scenes]] display = kawari160/kawari320 (frames staged in the REU)")
     return bool(reasons), reasons
 
 
@@ -152,6 +156,20 @@ def read_reu_config(api: object) -> tuple[bool | None, str | None]:
     size_raw = section.get(REU_SIZE_FIELD)
     size = size_raw if isinstance(size_raw, str) else None
     return enabled, size
+
+
+def reu_bytes(api: object) -> int | None:
+    """The size of the REU the C64 has: what the link reported (a
+    TeensyROM+'s REU emulation), else an Ultimate's "REU Size" while its REU
+    is enabled. None when there is no REU or its size cannot be told."""
+    profile = getattr(api, "profile", None)
+    reported = getattr(profile, "reu_size_bytes", None)
+    if reported is not None:
+        return int(reported)
+    enabled, size = read_reu_config(api)
+    if not enabled:
+        return None
+    return _REU_SIZE_BYTES.get(size or "")
 
 
 def provision_reu(api: object, cfg: Config) -> dict[str, str] | None:

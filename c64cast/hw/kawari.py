@@ -19,14 +19,25 @@ import logging
 import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass
+from typing import Protocol
 
 from .c64 import CIA2
 from .spans import Span
 from .uci import MemoryBus
 
 log = logging.getLogger(__name__)
+
+
+class KawariBus(MemoryBus, Protocol):
+    """A `MemoryBus` that can say when a write it took may not have landed
+    (`C64Backend.write_loss_mark`)."""
+
+    def write_loss_mark(self) -> int: ...
+
+    def writes_lost_since(self, mark: int) -> bool: ...
+
 
 DMA_COUNT = 0xD035  # lo then hi, while both ports are set to DMA
 HIRES_MODE = 0xD037
@@ -218,29 +229,39 @@ class Kawari:
     0-15) and, on a Kawari whose `info.composite` is set, the 48 composite
     values in the same layout, so both outputs change together."""
 
-    def __init__(self, bus: MemoryBus, info: KawariInfo) -> None:
+    def __init__(self, bus: KawariBus, info: KawariInfo) -> None:
         self._bus = bus
         self.info = info
         self._lock = threading.Lock()
         self._hires = False
+        self._frames_held: Callable[[], AbstractContextManager[object]] = nullcontext
+        self._c64_copies = False
 
     def with_info(self, info: KawariInfo) -> Kawari:
         """This Kawari, taken to be in the state `info` describes."""
         return Kawari(self._bus, info)
 
     def write_palette(
-        self, channels: Sequence[int], composite: Sequence[int] | None = None
+        self,
+        channels: Sequence[int],
+        composite: Sequence[int] | None = None,
+        *,
+        read_back: bool = True,
     ) -> tuple[int, ...] | None:
         """Write the palette and read it back, channels then composite values,
         or None when the Kawari would not activate, a hires copy did not finish
-        or a read went unanswered."""
+        or a read went unanswered. Without `read_back` it answers with what it
+        wrote, or None when the link may have lost a write, and while the C64
+        drives a hires picture's copies it reads nothing at all: the registers
+        are already active, and the hold has waited the copies out."""
         writes = _palette_writes(channels, composite)
         bus = self._bus
-        with self._lock:
-            if not _activate(bus):
+        mark = bus.write_loss_mark()
+        with self._lock, self._frames_held():
+            if not self._c64_copies and not _activate(bus):
                 return None
             # The overlay flag would redirect a frame copy still running.
-            if self._hires and not _wait_for_dma(bus):
+            if self._hires and not self._c64_copies and not _wait_for_dma(bus):
                 return None
             try:
                 _write_flags(bus, FLAGS_OVERLAY)
@@ -248,9 +269,15 @@ class Kawari:
                     # The overlay port does not auto-increment on these
                     # registers, so each carries its own address.
                     _write_overlay(bus, offset, value)
-                read = _read_palette(bus, writes)
+                read = (
+                    _read_palette(bus, writes)
+                    if read_back
+                    else tuple(value for _offset, value in writes)
+                )
             finally:
                 self._release()
+        if not read_back and bus.writes_lost_since(mark):
+            return None
         return read
 
     def stage_palette(
@@ -273,7 +300,7 @@ class Kawari:
             table += bytes(self.info.between)
             table += bytes(v & mask for v, mask in zip(composite, _COMPOSITE_MASKS, strict=True))
         bus = self._bus
-        with self._lock:
+        with self._lock, self._frames_held():
             if self._hires:
                 return not stop() and self._stage_hires_palette(bytes(table))
             if not _activate(bus):
@@ -359,6 +386,16 @@ class Kawari:
             if not _turn_hires_off(bus):
                 log.warning("Kawari: its hires mode may still be on, hiding what follows")
             _deactivate(bus)
+
+    def copies_driven_by_the_c64(
+        self, hold: Callable[[], AbstractContextManager[object]] | None
+    ) -> None:
+        """While the C64 starts a hires picture's copies itself, `hold` keeps
+        it off the registers for each palette write; None once it no longer
+        does."""
+        with self._lock:
+            self._frames_held = nullcontext if hold is None else hold
+            self._c64_copies = hold is not None
 
     @contextmanager
     def frame_copies(self) -> Iterator[None]:
@@ -482,7 +519,7 @@ def _activate(bus: MemoryBus) -> bool:
     return False
 
 
-def probe(bus: MemoryBus) -> Kawari | None:
+def probe(bus: KawariBus) -> Kawari | None:
     """The run's `Kawari` when the C64's VIC is one that answers, else None.
 
     A hires mode an earlier run or program left on survives a C64 reset, and

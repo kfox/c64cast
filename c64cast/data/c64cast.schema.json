@@ -310,14 +310,34 @@
           "default": "auto"
         },
         "sampler_sample_rate": {
-          "type": "integer",
-          "description": "Sample rate (Hz) for the Ultimate Audio sampler backend. 1000..48000; default 44100 (CD quality). The FPGA plays at the nearest divider of the reference clock in [audio].sampler_clock_hz, which is also the resample target \u2014 so the quantization is a small constant pitch offset, drift-free. Do not read a 6.25 MHz nominal into this: the shipped default clock is the measured ~6.16 MHz (see sampler_clock_hz), and the divider is computed against whatever that field says.",
-          "default": 44100
+          "description": "Sample rate (Hz) for the Ultimate Audio sampler backend: 1000..48000, or 'auto' (default), chosen with [audio].sampler_bits for what the link to the machine can carry beside video: 44100 (CD quality) on an Ultimate 64, less on the slower link of an Ultimate II+. With sampler_bits set and this 'auto', the fastest of 44100/32000/22050/16000/11025 Hz that fits. The FPGA plays at the nearest divider of the reference clock in [audio].sampler_clock_hz, which is also the resample target \u2014 so the quantization is a small constant pitch offset, drift-free. Do not read a 6.25 MHz nominal into this: the shipped default clock is the measured ~6.16 MHz (see sampler_clock_hz), and the divider is computed against whatever that field says.",
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "auto"
+              ]
+            },
+            {
+              "type": "integer"
+            }
+          ],
+          "default": "auto"
         },
         "sampler_bits": {
-          "type": "integer",
-          "description": "PCM bit depth for the Ultimate Audio sampler backend: 8 (signed) or 16 (signed little-endian). Default 16.",
-          "default": 16
+          "description": "PCM bit depth for the Ultimate Audio sampler backend: 8 (signed), 16 (signed little-endian), or 'auto' (default), picked with [audio].sampler_sample_rate from 16/44100, 16/32000, 16/22050, 16/16000, 8/22050, 8/16000 and 8/11025, the first whose ring writes take no more than 30% of the link (20% beside a kawari160 or kawari320 picture). With sampler_sample_rate set and this 'auto', 16 bits if they fit at that rate, else 8. The run logs the format chosen.",
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "auto"
+              ]
+            },
+            {
+              "type": "integer"
+            }
+          ],
+          "default": "auto"
         },
         "sampler_clock_hz": {
           "type": "integer",
@@ -1602,7 +1622,7 @@
             "default": "webcam"
           },
           "display": {
-            "description": "VIC-II display mode. Unset resolves per scene type: 'mhires' for video (richest bitmap mode, suits arbitrary film/photo content) and 'hires_edges' for webcam/blank/slideshow/generative (tuned for live Canny-edge stylization). waveform and midi are bitmap-only (both ignore this); slideshow also accepts 'random'. generative renders a frame so any quantizing mode works (not 'blank'/'random'). 'dmcm' is 'mcm' at 160x200, with the character set redrawn every frame. 'kawari160' is 160x200 with any of the 16 colors at every pixel, and needs a VIC-II Kawari driven through a TeensyROM+. 'kawari320' is the same at 320x200, made for stills: video plays at about half the frame rate.",
+            "description": "VIC-II display mode. Unset resolves per scene type: 'mhires' for video (richest bitmap mode, suits arbitrary film/photo content) and 'hires_edges' for webcam/blank/slideshow/generative (tuned for live Canny-edge stylization). waveform and midi are bitmap-only (both ignore this); slideshow also accepts 'random'. generative renders a frame so any quantizing mode works (not 'blank'/'random'). 'dmcm' is 'mcm' at 160x200, with the character set redrawn every frame. 'kawari160' is 160x200 with any of the 16 colors at every pixel, and needs a VIC-II Kawari driven through a TeensyROM+, or an Ultimate II+ with its REU. 'kawari320' is the same at 320x200, made for stills: video plays at about half the frame rate.",
             "anyOf": [
               {
                 "type": "string",

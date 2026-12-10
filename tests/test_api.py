@@ -78,7 +78,13 @@ from c64cast.hw.api import (
     build_char_rom_dump_stub,
     parse_psid_for_player,
 )
-from c64cast.hw.backend import SYSTEM_MODE_CATEGORY, BackendCapabilityError
+from c64cast.hw.backend import (
+    SYSTEM_MODE_CATEGORY,
+    ULTIMATE_64_LINK_COST,
+    ULTIMATE_II_PLUS_LINK_COST,
+    BackendCapabilityError,
+    LinkCost,
+)
 from c64cast.hw.c64 import (
     CPU,
     DEFAULT_DAC_SAMPLE_RATE,
@@ -1605,6 +1611,23 @@ class RefineCapabilitiesTest(unittest.TestCase):
     def test_u64_category_list_keeps_the_video_stream(self):
         self._refine_with([SYSTEM_MODE_CATEGORY, *_U64_CATEGORIES])
         self.assertTrue(self.api.profile.supports_video_stream)
+
+    def _link_cost(self) -> LinkCost:
+        p = self.api.profile
+        return LinkCost(p.write_cost_floor_s, p.write_cost_intercept_s, p.write_cost_per_byte_s)
+
+    def test_u2plus_category_list_prices_the_link_as_an_ultimate_ii_plus(self):
+        with self.assertLogs("c64cast.hw.api", level="INFO"):
+            self._refine_with(_U2PLUS_CATEGORIES)
+        self.assertEqual(self._link_cost(), ULTIMATE_II_PLUS_LINK_COST)
+
+    def test_u64_category_list_keeps_the_ultimate_64_link_cost(self):
+        self._refine_with([SYSTEM_MODE_CATEGORY, *_U64_CATEGORIES])
+        self.assertEqual(self._link_cost(), ULTIMATE_64_LINK_COST)
+
+    def test_unrecognized_shape_keeps_the_ultimate_64_link_cost(self):
+        self._refine_with("not-a-list")
+        self.assertEqual(self._link_cost(), ULTIMATE_64_LINK_COST)
 
     def test_no_surface_at_all_keeps_the_old_message(self):
         # Neither surface — no known hardware, but the probe must not imply a mixer.

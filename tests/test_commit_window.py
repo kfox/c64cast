@@ -162,6 +162,7 @@ def run_commit(handler: bytes, *, prime, line: int) -> list[tuple[str, int]]:
         ("d021", 0xD021),
         ("d023", 0xD023),
         ("palette", kawari.VIDEO_MEM_1_VAL),
+        ("d038", kawari.HIRES_BLOCK),
     ):
         mem.subscribe_to_write([address], lambda _a, _v, name=name: pending.append(name))
     mem.subscribe_to_write([REU.COMMAND], lambda _a, _v: pending.append("chunk"))
@@ -587,6 +588,40 @@ class CommitBudgetTest(unittest.TestCase):
         }
         last = max(own)
         self.assertLessEqual(last, latest_safe_read_line(worst_case_cycles(own[last])))
+
+    def test_a_kawari_delta_sequencer_flips_before_the_picture(self):
+        """The flip after a frame's runs are applied. The walk it starts next
+        writes only to the hidden block."""
+        for blocks, block_bytes in (((1, 2), 0x4000), ((0, 1), 0x8000)):
+            for chunk_bytes, verify in ((40, False), (20, True)):
+                code = modes_irq.kawari_delta_code(
+                    blocks,
+                    block_bytes,
+                    reu_base=modes_irq.KAWARI_REU_BASE,
+                    chunk_bytes=chunk_bytes,
+                    verify=verify,
+                )
+
+                def prime(mem):
+                    mem[FRAME_TRACKER_ADDR + modes_irq.KAWARI_DELTA_OFF_STATE] = (
+                        modes_irq.KAWARI_DELTA_APPLIED
+                    )
+
+                flips = {}
+                for line in range(FIRST_BADLINE):
+                    stamps = [
+                        t
+                        for n, t in run_commit(code.handler, prime=prime, line=line)
+                        if n == "d038"
+                    ]
+                    if stamps:
+                        flips[line] = stamps[0]
+                with self.subTest(blocks=blocks, chunk_bytes=chunk_bytes):
+                    last = max(flips)
+                    self.assertEqual(sorted(flips), list(range(last + 1)))
+                    self.assertLessEqual(
+                        last, latest_safe_read_line(worst_case_cycles(flips[last]))
+                    )
 
     def test_the_full_window_was_too_long_for_mhires(self):
         """Pins the measurement behind MHIRES_COMMIT_LAST_SAFE_LINE: the

@@ -122,7 +122,10 @@ newer, also check **Vol Master** under F2 → Audio Mixer (Audio Output Settings
 on an Ultimate II+): it scales every source at once. c64cast raises it from
 OFF for the run and puts it back afterward, but `--skip-probe` turns that off,
 and a master turned far down is left as it is. `c64cast --doctor` shows its
-level.
+level. On an Ultimate II+, video sound comes out of the cartridge's own audio
+jack rather than the C64's audio output, and the run warns about that; plug
+something into that jack, or set `[audio] backend = "dac"` to hear it through
+the C64.
 
 **SID tunes play too fast.** Most tunes were written for PAL machines, which
 run at about 50 frames a second, but the interrupt the player uses ticks at 60

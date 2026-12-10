@@ -19,19 +19,23 @@ See docs/architecture/video-color.md#modes_irqpy--c64-side-irq-handlers--reu-pus
 from __future__ import annotations
 
 import logging
+import math
 import time
 from functools import cache
+from typing import NamedTuple
 
 from c64cast.audio.audio_handlers import (
     REU_PUMP_BODY_SUBROUTINE_ADDR,
     REU_PUMP_HANDLER_ADDR,
     REU_PUMP_HANDLER_STUB,
 )
-from c64cast.hw.asm6502 import assemble
+from c64cast.hw.asm6502 import assemble, labels_of
 from c64cast.hw.backend import C64Backend, HardwareProfile
 from c64cast.hw.c64 import (
     CIA1,
     CIA2,
+    CYCLES_PER_FRAME_NTSC,
+    CYCLES_PER_FRAME_PAL,
     KERNAL,
     NMI_SAFE_MIN_PERIOD_CYCLES,
     RASTER_COMMIT_LAST_SAFE_LINE,
@@ -48,8 +52,14 @@ from c64cast.hw.irq_unhook import confirm, unhook_raster_irq
 from c64cast.hw.kawari import (
     COPY_HIRES_PALETTE_ASM,
     COPY_STAGED_PALETTE_ASM,
+    DMA_COPY_DRAM,
     DMA_COUNT,
+    FLAGS_BOTH_PORTS_DMA,
     HIRES_BLOCK,
+    VIDEO_MEM_1_ADDR,
+    VIDEO_MEM_1_VAL,
+    VIDEO_MEM_2_ADDR,
+    VIDEO_MEM_FLAGS,
 )
 from c64cast.hw.spans import Span
 from c64cast.hw.uci import (
@@ -60,6 +70,9 @@ from c64cast.hw.uci import (
     STATE_MASK,
     UCI_CONTROL,
 )
+from c64cast.video import frame_delta
+from c64cast.video.run_walker import STATE_BYTES as RUN_WALKER_STATE_BYTES
+from c64cast.video.run_walker import RunSink, RunWalker, store_held
 
 log = logging.getLogger(__name__)
 
@@ -466,6 +479,10 @@ assert halt_quantum_bytes(NMI_SAFE_MIN_PERIOD_CYCLES) >= BANK_SWAP_CHUNK_SIZE, (
 )
 
 
+# The longest REC a one-byte length can name.
+REU_CHUNK_BYTES_MAX = 0xFF
+
+
 def bank_swap_chunk_size(profile: HardwareProfile) -> int:
     """The REC chunk the bank-swap dispatchers copy in over `profile`'s link."""
     if profile.reu_short_chunks:
@@ -473,17 +490,13 @@ def bank_swap_chunk_size(profile: HardwareProfile) -> int:
     return BANK_SWAP_CHUNK_SIZE
 
 
-def _store_held(register: str, label: str, *, verify: bool, index: str = "") -> str:
-    """`STA register`, and on a link whose REU register writes can be lost,
-    the read-back that repeats it until the register holds A."""
-    if not verify:
-        return f"STA {register}{index}"
-    return f"""
-        {label}:
-            STA {register}{index}
-            CMP {register}{index}
-            BNE {label}
-    """
+def reu_chunk_bytes(profile: HardwareProfile, *, nmi_audio: bool) -> int:
+    """The REC chunk a C64-driven REU copy uses over `profile`'s link: one
+    whose halt an NMI audio player can sit out when `nmi_audio`, and
+    otherwise the longest."""
+    if nmi_audio:
+        return bank_swap_chunk_size(profile)
+    return REU_CHUNK_BYTES_MAX
 
 
 def _chunk_loops(name: str, chunks: int, chunk_bytes: int, *, verify: bool) -> str:
@@ -498,9 +511,9 @@ def _chunk_loops(name: str, chunks: int, chunk_bytes: int, *, verify: bool) -> s
             STA ${_CHUNK_COUNTER_ZP:02X}
         {label}:
             LDA #${chunk_bytes:02X}
-            {_store_held(f"${REU.LENGTH_LO:04X}", f"{label}_lo", verify=verify)}
+            {store_held(f"${REU.LENGTH_LO:04X}", f"{label}_lo", verify=verify)}
             LDA #$00
-            {_store_held(f"${REU.LENGTH_HI:04X}", f"{label}_hi", verify=verify)}
+            {store_held(f"${REU.LENGTH_HI:04X}", f"{label}_hi", verify=verify)}
             LDA #${REU.CMD_FETCH_EXEC:02X}
             STA ${REU.COMMAND:04X}
             DEC ${_CHUNK_COUNTER_ZP:02X}
@@ -534,7 +547,7 @@ def _family_source(
             LDA ${tracker_addr + 1:04X}
             AND #$7F
             ORA ${_HIDDEN_BANK_HI:04X}
-            {_store_held(f"${REU.C64_ADDR_HI:04X}", f"{name}_aim", verify=verify)}
+            {store_held(f"${REU.C64_ADDR_HI:04X}", f"{name}_aim", verify=verify)}
         """
         if banked
         else ""
@@ -554,7 +567,7 @@ def _family_source(
             LDX #$04
         {name}_regs:
             LDA ${tracker_addr:04X},X
-            {_store_held(f"${REU.C64_ADDR_LO:04X}", f"{name}_reg", verify=verify, index=",X")}
+            {store_held(f"${REU.C64_ADDR_LO:04X}", f"{name}_reg", verify=verify, index=",X")}
             DEX
             BPL {name}_regs
         {aim}
@@ -1152,7 +1165,7 @@ HOSTDMA_SWAP_IRQ_HANDLER = _hostdma_swap(_PAGE_FLIP_CUE)
 # The flip of a Kawari's hires picture between two blocks of its own video
 # memory. The count test holds an armed frame back until the Kawari has finished
 # copying it in, so the host need not wait for the last copy before it arms.
-# Only a TeensyROM+ drives this mode, so there is no Ultimate cue to take and
+# Only a TeensyROM+ drives this handler, so there is no Ultimate cue to take and
 # no answer to accept.
 KAWARI_HIRES_TRACKER_OFF_BLOCK = 0
 KAWARI_HIRES_TRACKER_OFF_READY = 1
@@ -1191,6 +1204,315 @@ KAWARI_HIRES_FLIP_IRQ_HANDLER = assemble(
     """,
     BANK_SWAP_IRQ_HANDLER_ADDR,
 )
+
+# A Kawari's hires picture driven through an Ultimate, whose reads of the C64
+# are REST requests that wedge it during playback, so the host cannot wait on a
+# copy. The host writes each frame's changed runs into a REU slot and arms its
+# number, and the C64 applies them itself.
+KAWARI_REU_SLOTS = 8
+KAWARI_REU_SLOT_STRIDE = 0x8000
+KAWARI_REU_SLOTS_BYTES = KAWARI_REU_SLOTS * KAWARI_REU_SLOT_STRIDE
+KAWARI_REU_BASE = REU_VIDEO_BITMAP_BASE
+# The handler builds a slot's address from its high two bytes, which holds
+# in any REU too: every size is a power of two of at least 128 KiB.
+assert KAWARI_REU_BASE & 0xFFFF == 0
+assert KAWARI_REU_SLOT_STRIDE == 0x8000
+assert 0x100 % KAWARI_REU_SLOTS == 0
+_VIC_BANK_OF_STAGING = CIA2.PORT_A_BANK_1
+# The host's bytes: the number of the last frame armed, whose slot is its low
+# three bits, and the hold that keeps the C64 off the Kawari's registers. The
+# C64 never writes them: a store clearing the number could land on a newer one
+# the host had just armed, and a still would never be shown.
+KAWARI_DELTA_OFF_ARMED = 0
+KAWARI_DELTA_OFF_HOLD = 1
+
+
+def kawari_reu_base(reu_bytes: int) -> int | None:
+    """Where the slots start in a REU of `reu_bytes`: KAWARI_REU_BASE as
+    that REU folds it, or None when the slots do not fit above it."""
+    base = KAWARI_REU_BASE % reu_bytes
+    return base if base + KAWARI_REU_SLOTS_BYTES <= reu_bytes else None
+
+
+def kawari_reu_slot(base: int, number: int) -> int:
+    """Where frame `number` is written in the REU, for slots from `base`."""
+    return base + (number % KAWARI_REU_SLOTS) * KAWARI_REU_SLOT_STRIDE
+
+
+# Once the host is more than this many frames ahead, the slot the C64 would
+# take next may be overwritten while it is read.
+KAWARI_DELTA_MAX_LAG = KAWARI_REU_SLOTS // 2
+KAWARI_MAX_RUN_BYTES = 1000
+KAWARI_STAGING_AREAS = (0x6000, 0x6400)
+# Below HIRES_PALETTE_STAGING, which a shot's palette is staged at.
+assert max(KAWARI_STAGING_AREAS) + KAWARI_MAX_RUN_BYTES <= 0x7F40
+assert all(area >> 14 == 1 for area in KAWARI_STAGING_AREAS)
+# Leaves the rest of the shortest field for the kernal and the audio NMIs.
+KAWARI_IRQ_CYCLES = CYCLES_PER_FRAME_NTSC * 3 // 4
+# Measured in py65 (tests/test_run_walker.py): each REU chunk's register
+# writes, beyond the cycle per byte the transfer halts the CPU, and a run's
+# fetch and copy setup.
+_KAWARI_CHUNK_CYCLES = 49
+_KAWARI_RUN_CYCLES = 250
+# The Kawari copies about 11.5 KB a frame (docs/architecture/hardware-io.md).
+# Counted against the longer PAL frame, it holds on either system.
+KAWARI_COPY_CYCLES_PER_BYTE = CYCLES_PER_FRAME_PAL / 11_500
+
+
+def _kawari_cycles_per_byte(chunk_bytes: int) -> float:
+    """A walk fetches a run while the Kawari copies the one before, so a byte
+    takes whichever of the two is slower."""
+    return max(1 + _KAWARI_CHUNK_CYCLES / chunk_bytes, KAWARI_COPY_CYCLES_PER_BYTE)
+
+
+def kawari_run_cost_bytes(chunk_bytes: int) -> int:
+    """What a run costs the C64 beyond its bytes, as the bytes it could have
+    walked in that time."""
+    return math.ceil(_KAWARI_RUN_CYCLES / _kawari_cycles_per_byte(chunk_bytes))
+
+
+def kawari_irq_budget_bytes(chunk_bytes: int) -> int:
+    """The bytes a walk stages before it stops, so that it stops within
+    KAWARI_IRQ_CYCLES though its last run is the longest."""
+    walked = int(KAWARI_IRQ_CYCLES / _kawari_cycles_per_byte(chunk_bytes))
+    return walked - KAWARI_MAX_RUN_BYTES - kawari_run_cost_bytes(chunk_bytes)
+
+
+# The C64's: the number it took last, what it is doing with it, the block on
+# screen, the block being filled and its high byte in video memory, the
+# numbers of the frames the two blocks hold, and the payload's header.
+KAWARI_DELTA_OFF_TAKEN = 2
+KAWARI_DELTA_OFF_STATE = 3
+KAWARI_DELTA_OFF_SHOWN = 4
+_KAWARI_DELTA_OFF_TARGET = 5
+_KAWARI_DELTA_OFF_TARGET_HI = 6
+KAWARI_DELTA_OFF_HELD_SHOWN = 7
+KAWARI_DELTA_OFF_HELD_HIDDEN = 8
+KAWARI_DELTA_OFF_HEADER = 9
+# The header's run count is the walker's count of runs left.
+_KAWARI_DELTA_OFF_WALKER = KAWARI_DELTA_OFF_HEADER + frame_delta.RUN_COUNT
+KAWARI_DELTA_TRACKER_LEN = _KAWARI_DELTA_OFF_WALKER + RUN_WALKER_STATE_BYTES
+assert FRAME_TRACKER_ADDR + KAWARI_DELTA_TRACKER_LEN <= BANK_SWAP_STATE_ADDR
+KAWARI_DELTA_IDLE = 0
+KAWARI_DELTA_APPLYING = 1
+KAWARI_DELTA_APPLIED = 2
+# Above the audio code, the tracker and the REU dispatchers' state, which a
+# Kawari picture runs beside; only an ASID scene's player also uses it.
+KAWARI_DELTA_WALKER_ADDR = 0xC800
+KAWARI_DELTA_WALKER_END = 0xD000
+
+
+def kawari_run_walker(*, chunk_bytes: int, verify: bool) -> RunWalker:
+    return RunWalker(
+        state=FRAME_TRACKER_ADDR + _KAWARI_DELTA_OFF_WALKER,
+        areas=KAWARI_STAGING_AREAS,
+        max_run_bytes=KAWARI_MAX_RUN_BYTES,
+        chunk_bytes=chunk_bytes,
+        budget_bytes=kawari_irq_budget_bytes(chunk_bytes),
+        run_cost_bytes=kawari_run_cost_bytes(chunk_bytes),
+        verify=verify,
+    )
+
+
+def _kawari_sink(walker: RunWalker, target_hi: int) -> RunSink:
+    """Each run copied by the Kawari from its staging area into the block
+    being filled. The copy runs while the walker fetches the next run, and
+    the next copy waits for its count to read zero."""
+
+    def wait(busy: str) -> str:
+        return f"""
+            LDX #$00
+        kawari_spin:
+            LDA ${DMA_COUNT:04X}
+            ORA ${DMA_COUNT + 1:04X}
+            BEQ kawari_idle
+            DEX
+            BNE kawari_spin
+            JMP {busy}
+        kawari_idle:
+        """
+
+    enter = f"""
+            LDA #${_VIC_BANK_OF_STAGING:02X}
+            STA ${CIA2.PORT_A:04X}
+            LDA #${FLAGS_BOTH_PORTS_DMA:02X}
+            STA ${VIDEO_MEM_FLAGS:04X}
+    """
+    take = f"""
+            LDA ${walker.run_length:04X}
+            STA ${DMA_COUNT:04X}
+            LDA ${walker.run_length + 1:04X}
+            STA ${DMA_COUNT + 1:04X}
+            LDA ${walker.staged:04X}
+            STA ${VIDEO_MEM_2_ADDR:04X}
+            LDA ${walker.staged + 1:04X}
+            AND #$3F
+            STA ${VIDEO_MEM_2_ADDR + 1:04X}
+            LDA ${walker.run_offset:04X}
+            STA ${VIDEO_MEM_1_ADDR:04X}
+            LDA ${walker.run_offset + 1:04X}
+            CLC
+            ADC ${target_hi:04X}
+            STA ${VIDEO_MEM_1_ADDR + 1:04X}
+            LDA #${DMA_COPY_DRAM:02X}
+            STA ${VIDEO_MEM_1_VAL:04X}
+    """
+    return RunSink(enter=enter, wait=wait, take=take)
+
+
+class KawariDeltaCode(NamedTuple):
+    """The raster IRQ, for BANK_SWAP_IRQ_HANDLER_ADDR, and the run walker it
+    jumps to, for KAWARI_DELTA_WALKER_ADDR."""
+
+    handler: bytes
+    walker: bytes
+
+
+@cache
+def kawari_delta_code(
+    blocks: tuple[int, int], block_bytes: int, *, reu_base: int, chunk_bytes: int, verify: bool
+) -> KawariDeltaCode:
+    """The code that shows frames applied from payloads in the REU slots
+    from `reu_base`, flipping between video memory `blocks` of `block_bytes`
+    each. The REU is read in `chunk_bytes` pieces, each register write read
+    back if `verify`."""
+    walker = kawari_run_walker(chunk_bytes=chunk_bytes, verify=verify)
+    walker_code, walk = _kawari_walker_code(walker)
+    shift = (block_bytes >> 8).bit_length() - 1
+    assert block_bytes == 0x100 << shift
+    t = FRAME_TRACKER_ADDR
+    taken, state = t + KAWARI_DELTA_OFF_TAKEN, t + KAWARI_DELTA_OFF_STATE
+    shown, target = t + KAWARI_DELTA_OFF_SHOWN, t + _KAWARI_DELTA_OFF_TARGET
+    target_hi = t + _KAWARI_DELTA_OFF_TARGET_HI
+    held_shown = t + KAWARI_DELTA_OFF_HELD_SHOWN
+    held_hidden = t + KAWARI_DELTA_OFF_HELD_HIDDEN
+    head = t + KAWARI_DELTA_OFF_HEADER
+
+    def held(register: int, label: str) -> str:
+        return store_held(f"${register:04X}", label, verify=verify)
+
+    source = f"""
+            LDA ${VIC.D019_IRQ_FLAGS:04X}
+            AND #$01
+            BEQ to_kernal
+            STA ${VIC.D019_IRQ_FLAGS:04X}
+            LDA ${t + KAWARI_DELTA_OFF_HOLD:04X}
+            BNE to_kernal
+            LDA ${DMA_COUNT:04X}
+            ORA ${DMA_COUNT + 1:04X}
+            BNE to_kernal
+            LDA ${state:04X}
+            BEQ take
+            CMP #${KAWARI_DELTA_APPLYING:02X}
+            BNE flip
+            JMP ${walk:04X}
+        flip:
+            LDA ${VIC.D012_RASTER:04X}
+            CLC
+            ADC #${_RASTER_GATE_BIAS:02X}
+            CMP #${_RASTER_GATE_BIAS + KAWARI_HIRES_COMMIT_LAST_SAFE_LINE + 1:02X}
+            BCS to_kernal
+            LDA ${target:04X}
+            STA ${HIRES_BLOCK:04X}
+            STA ${shown:04X}
+            LDA ${held_shown:04X}
+            STA ${held_hidden:04X}
+            LDA ${head + frame_delta.NUMBER:04X}
+            STA ${held_shown:04X}
+            LDA #${KAWARI_DELTA_IDLE:02X}
+            STA ${state:04X}
+        take:
+            LDA ${t + KAWARI_DELTA_OFF_ARMED:04X}
+            SEC
+            SBC ${taken:04X}
+            BEQ to_kernal
+            CMP #${KAWARI_DELTA_MAX_LAG + 1:02X}
+            BCC in_order
+            LDA ${t + KAWARI_DELTA_OFF_ARMED:04X}
+            JMP took
+        to_kernal:
+            JMP ${KERNAL.IRQ_HANDLER:04X}
+        in_order:
+            LDX ${taken:04X}
+            INX
+            TXA
+        took:
+            STA ${taken:04X}
+            TAX
+            AND #${KAWARI_REU_SLOTS - 2:02X}
+            LSR A
+            CLC
+            ADC #${reu_base >> 16:02X}
+            STA ${walker.bank:04X}
+            {held(REU.REU_ADDR_HI, "slot_hi")}
+            TXA
+            AND #$01
+            BEQ even_slot
+            LDA #$80
+        even_slot:
+            {held(REU.REU_ADDR_MI, "slot_mi")}
+            LDA #$00
+            {held(REU.REU_ADDR_LO, "slot_lo")}
+            LDA #${head & 0xFF:02X}
+            {held(REU.C64_ADDR_LO, "head_lo")}
+            LDA #${head >> 8:02X}
+            {held(REU.C64_ADDR_HI, "head_hi")}
+            LDA #${frame_delta.HEADER_BYTES:02X}
+            {held(REU.LENGTH_LO, "head_len")}
+            LDA #$00
+            {held(REU.LENGTH_HI, "head_len_hi")}
+            LDA #${REU.CMD_FETCH_EXEC:02X}
+            STA ${REU.COMMAND:04X}
+            LDA ${head + frame_delta.NUMBER:04X}
+            CMP ${taken:04X}
+            BNE to_kernal
+            LDA ${head + frame_delta.FLAGS:04X}
+            AND #${frame_delta.KEYFRAME:02X}
+            BNE based
+            LDA ${head + frame_delta.BASE:04X}
+            CMP ${held_hidden:04X}
+            BNE to_kernal
+        based:
+            LDA ${shown:04X}
+            EOR #${blocks[0] ^ blocks[1]:02X}
+            STA ${target:04X}
+            {chr(10).join(["ASL A"] * shift)}
+            STA ${target_hi:04X}
+            LDA #${KAWARI_DELTA_APPLYING:02X}
+            STA ${state:04X}
+            JMP ${KAWARI_DELTA_WALKER_ADDR:04X}
+    """
+    handler = assemble(source, BANK_SWAP_IRQ_HANDLER_ADDR)
+    assert BANK_SWAP_IRQ_HANDLER_ADDR + len(handler) <= PALETTE_CUE_STATE_ADDR
+    return KawariDeltaCode(handler, walker_code)
+
+
+def _kawari_walker_code(walker: RunWalker) -> tuple[bytes, int]:
+    """The walk, entered at its start for a frame's first run, and where a
+    later IRQ resumes it."""
+    sink = _kawari_sink(walker, FRAME_TRACKER_ADDR + _KAWARI_DELTA_OFF_TARGET_HI)
+    source = f"""
+            {walker.begin()}
+            {walker.source("walk", sink, done="applied", out="to_kernal")}
+        applied:
+            LDA #${KAWARI_DELTA_APPLIED:02X}
+            STA ${FRAME_TRACKER_ADDR + KAWARI_DELTA_OFF_STATE:04X}
+        to_kernal:
+            JMP ${KERNAL.IRQ_HANDLER:04X}
+    """
+    code = assemble(source, KAWARI_DELTA_WALKER_ADDR)
+    assert KAWARI_DELTA_WALKER_ADDR + len(code) <= KAWARI_DELTA_WALKER_END
+    return code, labels_of(source, KAWARI_DELTA_WALKER_ADDR)["walk"]
+
+
+def kawari_delta_tracker(shown: int) -> bytes:
+    """The tracker the sequencer starts from: nothing armed or held, idle,
+    and block `shown` on screen."""
+    tracker = bytearray(KAWARI_DELTA_TRACKER_LEN)
+    tracker[KAWARI_DELTA_OFF_SHOWN] = shown
+    return bytes(tracker)
+
+
 FLICKER_SWAP_IRQ_HANDLER = _flicker_swap(_PAGE_FLIP_CUE)
 # The report is the bank value the flip just committed, still in A, so it
 # goes ahead of the cue, which clobbers A.

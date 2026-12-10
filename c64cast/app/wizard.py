@@ -31,6 +31,8 @@ from __future__ import annotations
 
 import os
 
+from c64cast.audio.sampler import SAMPLER_FORMAT_AUTO
+
 from . import config as cfgmod
 from . import config_serialize as ser
 from . import introspect, scene_factory
@@ -577,17 +579,21 @@ def _prompt_audio_backend(q, audio_enabled: bool) -> dict[str, object] | None:  
         return None
     overrides: dict[str, object] = {"backend": backend}
     if backend == "sampler":
-        bits = q.select("Sampler PCM bit depth", choices=["16", "8"], default="16").ask()
+        auto = SAMPLER_FORMAT_AUTO
+        bits = q.select(
+            "Sampler PCM bit depth (auto = what the link carries)",
+            choices=[auto, "16", "8"],
+            default=auto,
+        ).ask()
         if bits is None:
             return None
-        rate = q.text("Sampler sample rate (Hz, 1000..48000)", default="44100").ask()
+        rate = q.text("Sampler sample rate (Hz, 1000..48000, or auto)", default=auto).ask()
         if rate is None:
             return None
-        try:
+        if bits != auto:
+            overrides["sampler_bits"] = int(bits)
+        if rate.strip().isdigit():
             overrides["sampler_sample_rate"] = int(rate)
-        except ValueError:
-            overrides["sampler_sample_rate"] = 44100
-        overrides["sampler_bits"] = int(bits)
     return overrides
 
 

@@ -196,6 +196,18 @@ class RoundTripTrickyFieldsTest(unittest.TestCase):
         self.assertEqual(reloaded.audio.dac_bitmap_tempo_hires, 0.91)
         self.assertEqual(reloaded.audio.dac_bitmap_tempo_mhires, 0.86)
 
+    def test_sampler_format_auto_and_numbers_round_trip(self):
+        for bits, rate in (("auto", "auto"), (8, "auto"), ("auto", 32000), (16, 44100)):
+            cfg = cfgmod.Config()
+            cfg.audio.sampler_bits = bits
+            cfg.audio.sampler_sample_rate = rate
+            with self.subTest(bits=bits, rate=rate):
+                reloaded = _reload(cfg, minimal=False)
+                self.assertEqual(reloaded, cfg)
+                self.assertEqual(
+                    (reloaded.audio.sampler_bits, reloaded.audio.sampler_sample_rate), (bits, rate)
+                )
+
     def test_string_escaping(self):
         cfg = cfgmod.Config()
         cfg.scenes = [
