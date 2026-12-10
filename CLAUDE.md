@@ -157,7 +157,9 @@ those labels to tell whether review is missing things.
 `reviewer` for every change, and the four lanes `/panel-review`
 ([.claude/skills/panel-review/](.claude/skills/panel-review/SKILL.md)) launches
 when a panel is chosen instead. The `land` skill's step 3 says which review a
-change gets. A reviewer runs `make check` with the worktree's override as above,
+change gets; a change that turns a feature on by default gets one level more
+than its size would, over the whole path the feature takes once it is on. A
+reviewer runs `make check` with the worktree's override as above,
 and runs `make mutation-ready` before any mutation proof.
 
 **Pinned paths.** A change touching any of these is reviewed at `high`,
