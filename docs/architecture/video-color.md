@@ -10,6 +10,7 @@ Part of the [architecture reference](../architecture.md). For end-user configura
 * [`aspect.py` — the screen's shape, and fitting a source to it](#aspectpy--the-screens-shape-and-fitting-a-source-to-it)
 * [`modes/` — DisplayMode hierarchy](#modes--displaymode-hierarchy)
 * [`modes_irq.py` — C64-side IRQ handlers + REU push helpers](#modes_irqpy--c64-side-irq-handlers--reu-push-helpers)
+* [`frame_delta.py` — a frame as the runs that changed](#frame_deltapy--a-frame-as-the-runs-that-changed)
 * [`palette.py` — which 16 colors the machine emits (`[hardware].host_palette`)](#palettepy--which-16-colors-the-machine-emits-hardwarehost_palette)
 * [`rolling_palette.py` + `palette.py` — forced-palette remap](#rolling_palettepy--palettepy--forced-palette-remap)
 * [Framerate pacing & frame-dropping](#framerate-pacing--frame-dropping)
@@ -954,6 +955,14 @@ A per-shot palette has to change in the commit that flips to the shot's first fr
 **The host knows a Kawari's copy ran** when both cue bytes read 0: `KawariPaletteWriter.ack` polls them before reading the palette back. Each cue is cleared after its copy's last store, so a zero means the copy has started, and at 8 bytes a cycle it is done before the read can arrive. `install_bank_swap_irq` zeroes all three bytes from `PALETTE_CUE_STATE_ADDR`, since a cue a dead run left would otherwise start a change on the next scene's first commit. A withdrawn cue (`abort`) clears the same three.
 
 **What it costs** is the commit window: a page flip's copy starts within 464 worst-case cycles of the raster read and has to beat the first badline, so the page flips' window ends a line earlier (`PAGE_FLIP_COMMIT_LAST_SAFE_LINE`, 42), and mhires's color-RAM chunk lands 30 cycles later, taking its windows down a line each. `tests/test_commit_window.py` primes every handler with a Kawari cue, the longest path, and holds the copy to the border's deadline. The Ultimate's push is the shorter path, and telling the two apart costs the Kawari's a `BMI`, 2 cycles.
+
+## `frame_delta.py` — a frame as the runs that changed
+
+A link that charges by the byte, like an Ultimate II+'s (about 5.4 µs a byte), carries a whole `kawari160` frame in about 92 ms, while the bytes a video frame changes against the frame two before it take about 58 ms on busy footage and 16-40 ms on mostly static footage. `frame_delta` turns two byte buffers into a payload that carries only those runs, and knows nothing of what the bytes draw or which machine applies them.
+
+**The payload** is a header — the frame's number, the number of the frame it applies to (its base), a flags byte whose bit 0 marks a keyframe, and the run count as a little-endian u16 — and then each run as its offset (u16), its length (u16) and its bytes. Runs sit next to their headers rather than behind a table, so a reader walks the payload front to back without seeking: on the C64 the REU's own address counter does the walking. The offsets are named in the module (`NUMBER`, `BASE`, `FLAGS`, `RUN_COUNT`, `RUN_OFFSET`, `RUN_LENGTH`), and the 6502 applier reads them through those names.
+
+**`encode`** covers the changed bytes with runs, always merging across a gap no longer than a run's header (crossing it costs no more than starting a new run), then merging across the smallest gaps until at most `max_runs` remain, and only then splitting any run longer than `max_run_bytes`, so the count after splitting can exceed `max_runs`. With no base, or where the delta would be at least as large as the whole frame, it returns a keyframe: the whole frame as runs of `max_run_bytes`, which applies whatever the reader holds. So no payload is larger than `keyframe_bytes`, which is what a payload slot has to hold. `apply` is the reference reader the 6502 is tested against.
 
 ## `palette.py` — which 16 colors the machine emits (`[hardware].host_palette`)
 
