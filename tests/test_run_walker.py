@@ -305,7 +305,7 @@ class OrderTest(unittest.TestCase):
     def test_a_host_that_overran_the_ring_is_followed_to_its_newest_frame(self):
         machine = _C64()
         host = _Host(machine)
-        frames = _video(10, KAWARI_DELTA_MAX_LAG + 3, changes=100)
+        frames = _video(10, KAWARI_DELTA_MAX_LAG + 1, changes=100)
         for frame in frames[:-1]:
             host.send(frame)
         host.send(frames[-1], keyframe=True)
