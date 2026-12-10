@@ -30,6 +30,7 @@ from c64cast.audio.audio_features import check_layout
 from c64cast.audio.dac_curves import DAC_CURVE_CHOICES
 from c64cast.audio.dsp import DSPParams
 from c64cast.audio.sampler import (
+    KAWARI_SAMPLER_LINK_BUDGET,
     SAMPLER_FORMAT_AUTO,
     SAMPLER_LINK_BUDGET,
     SAMPLER_REF_CLOCK_DEFAULT,
@@ -774,9 +775,10 @@ class AudioCfg:
         metadata={
             "help": "PCM bit depth for the Ultimate Audio sampler backend: 8 (signed), "
             "16 (signed little-endian), or 'auto' (default), picked with "
-            "[audio].sampler_sample_rate from 16/44100, 16/32000, 16/22050, 8/22050, "
-            "8/16000 and 8/11025, the first whose ring writes take no more than "
-            f"{SAMPLER_LINK_BUDGET:.0%} of the link. With sampler_sample_rate set and "
+            "[audio].sampler_sample_rate from 16/44100, 16/32000, 16/22050, 16/16000, "
+            "8/22050, 8/16000 and 8/11025, the first whose ring writes take no more than "
+            f"{SAMPLER_LINK_BUDGET:.0%} of the link ({KAWARI_SAMPLER_LINK_BUDGET:.0%} "
+            "beside a kawari160 or kawari320 picture). With sampler_sample_rate set and "
             "this 'auto', 16 bits if they fit at that rate, else 8. The run logs the "
             "format chosen.",
             "choices": SAMPLER_FORMAT_CHOICES,

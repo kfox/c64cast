@@ -18,7 +18,7 @@ import requests
 from _fakes import FrozenClock, mock_backend, quiet_logging
 
 from c64cast.app import config as cfgmod
-from c64cast.app import scene_factory
+from c64cast.app import scene_factory, session
 from c64cast.audio import sampler as s
 from c64cast.hw import hw_provision
 from c64cast.hw.backend import (
@@ -3336,6 +3336,17 @@ class ResolveSamplerFormatTest(unittest.TestCase):
                 )
                 self.assertGreater(share, s.SAMPLER_LINK_BUDGET, (profile.name, better))
 
+    def test_a_kawari_picture_takes_a_smaller_share_of_an_ultimate_ii_plus(self):
+        fmt = s.resolve_sampler_format(
+            _U2PLUS,
+            bits="auto",
+            sample_rate="auto",
+            ref_clock_hz=_CLOCK,
+            budget=s.KAWARI_SAMPLER_LINK_BUDGET,
+        )
+        self.assertEqual((fmt.bits, fmt.sample_rate), (16, 16000))
+        self.assertLessEqual(fmt.link_share, s.KAWARI_SAMPLER_LINK_BUDGET)
+
     def test_explicit_values_win(self):
         fmt = _resolve(_U2PLUS, 16, 44100)
         self.assertEqual((fmt.bits, fmt.sample_rate, fmt.auto), (16, 44100, False))
@@ -3379,9 +3390,11 @@ class ResolveSamplerFormatTest(unittest.TestCase):
 
 
 class SamplerAudioFromConfigTest(unittest.TestCase):
-    def _build(self, api: Any, cfg: cfgmod.Config) -> s.UltimateAudioSampler | None:
+    def _build(
+        self, api: Any, cfg: cfgmod.Config, display: str | None = None
+    ) -> s.UltimateAudioSampler | None:
         ctx = scene_factory._SceneBuildContext(
-            s=cfgmod.SceneCfg(type="video"),
+            s=cfgmod.SceneCfg(type="video", display=display),
             cfg=cfg,
             api=api,
             audio=None,
@@ -3407,6 +3420,18 @@ class SamplerAudioFromConfigTest(unittest.TestCase):
             [line] = [r.getMessage() for r in cm.records if "sampler" in r.getMessage()]
             self.assertIn(f"{bits}-bit {rate} Hz (auto)", line)
             self.assertIn("% of the link", line)
+
+    def test_a_kawari_picture_on_an_ultimate_ii_plus_plays_16_bit_16_khz(self):
+        for display in ("kawari160", "kawari320"):
+            with (
+                self.subTest(display=display),
+                self.assertLogs("c64cast.app.scene_factory", level="INFO") as cm,
+            ):
+                smp = self._build(self._api(_U2PLUS), cfgmod.Config(), display)
+                assert smp is not None
+                self.assertEqual(smp.bits, 16)
+                self.assertEqual(smp._divider, s.divider_for_rate(16000, _CLOCK))
+                self.assertIn("16-bit 16000 Hz (auto)", cm.output[0])
 
     def test_set_values_reach_the_sampler(self):
         cfg = cfgmod.Config()
@@ -3531,6 +3556,36 @@ class SamplerAvailabilityTest(unittest.TestCase):
     def test_none_on_query_failure(self):
         api = _FakeRestApi(get_error=requests.Timeout("read timeout"))
         self.assertIsNone(hw_provision.sampler_is_available(api))
+
+
+class SamplerOutputNoticeTest(unittest.TestCase):
+    def _api(self, *, ii_plus: bool) -> Any:
+        api = _FakeBackend()
+        api.profile = replace(  # type: ignore[attr-defined]
+            ULTIMATE_PROFILE, supports_sampler=True, supports_emusid_mixer=ii_plus
+        )
+        return api
+
+    def test_an_ultimate_ii_plus_names_the_jack_its_sound_leaves_by(self):
+        with (
+            mock.patch.object(hw_provision, "sampler_is_available", return_value=True),
+            self.assertLogs("c64cast", level="WARNING") as cm,
+        ):
+            self.assertTrue(
+                session._resolve_sampler_available(_video_cfg(), self._api(ii_plus=True))
+            )
+        [line] = cm.output
+        self.assertIn("Ultimate II+'s own audio jack", line)
+        self.assertIn('backend = "dac"', line)
+
+    def test_an_ultimate_64_plays_where_its_audio_already_goes(self):
+        with (
+            mock.patch.object(hw_provision, "sampler_is_available", return_value=True),
+            self.assertNoLogs("c64cast", level="WARNING"),
+        ):
+            self.assertTrue(
+                session._resolve_sampler_available(_video_cfg(), self._api(ii_plus=False))
+            )
 
 
 def _u2plus_fake(**kwargs: Any) -> _FakeRestApi:

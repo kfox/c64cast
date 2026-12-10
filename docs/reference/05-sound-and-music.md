@@ -104,7 +104,8 @@ Sound and Picture Together" below.
 `sampler_sample_rate` and `sampler_bits` set the format. Both default to
 `"auto"`: the best format the link to the machine can carry while leaving most
 of it to the picture, which is 16-bit 44100 Hz on an Ultimate 64 and 16-bit
-22050 Hz on the slower link of an Ultimate II+. The run logs the format it
+22050 Hz on the slower link of an Ultimate II+, or 16-bit 16000 Hz there
+beside a kawari160 or kawari320 picture. The run logs the format it
 chose and the share of the link it takes. A number in either setting pins it,
 and with only one of them set, the other is chosen beside it. An explicit
 `backend = "sampler"` on a machine that has none warns and falls back to the

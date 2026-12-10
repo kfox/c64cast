@@ -194,6 +194,7 @@ SAMPLER_FORMAT_LADDER: tuple[tuple[int, int], ...] = (
     (16, 44100),
     (16, 32000),
     (16, 22050),
+    (16, 16000),
     (8, 22050),
     (8, 16000),
     (8, 11025),
@@ -205,6 +206,10 @@ SAMPLER_RATE_LADDER = tuple(dict.fromkeys(rate for _, rate in SAMPLER_FORMAT_LAD
 # shares the rest. CD audio takes 0.22 of an Ultimate 64's and 0.47 of an
 # Ultimate II+'s, beside which kawari video fell to about 5 fps.
 SAMPLER_LINK_BUDGET = 0.30
+# Beside a kawari picture an Ultimate II+'s ring writes queue behind frames of
+# a hundred milliseconds and more: at 24% of the link they missed the ring's
+# deadline about once every 1.5 s, and at 17% never in a 20 s clip.
+KAWARI_SAMPLER_LINK_BUDGET = 0.20
 
 
 class _WritesLost(ConnectionError):
@@ -447,10 +452,11 @@ def resolve_sampler_format(
     bits: int | str,
     sample_rate: int | str,
     ref_clock_hz: int = SAMPLER_REF_CLOCK,
+    budget: float = SAMPLER_LINK_BUDGET,
 ) -> SamplerFormat:
     """The sampler format to play: `bits` and `sample_rate` as set, with an
     ``"auto"`` one filled in by the best candidate whose link share fits
-    SAMPLER_LINK_BUDGET, or the cheapest candidate where none does.
+    `budget`, or the cheapest candidate where none does.
 
     Both auto walks SAMPLER_FORMAT_LADDER. With one set, the other walks its
     own ladder beside it: a set rate takes 16 bits if they fit and 8 if not,
@@ -468,7 +474,7 @@ def resolve_sampler_format(
         b, r = candidate
         return sampler_link_share(profile, bits=b, sample_rate=r, ref_clock_hz=ref_clock_hz)
 
-    chosen = next((c for c in candidates if share(c) <= SAMPLER_LINK_BUDGET), candidates[-1])
+    chosen = next((c for c in candidates if share(c) <= budget), candidates[-1])
     return SamplerFormat(
         bits=chosen[0],
         sample_rate=chosen[1],

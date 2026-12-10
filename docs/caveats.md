@@ -67,8 +67,14 @@ U64 and falls back to the 4-bit DAC otherwise; `"dac"` forces the lo-fi DAC
 it and warns + falls back to the DAC if it isn't available. `sampler_sample_rate`
 (1000..48000) and `sampler_bits` (8 or 16) tune quality; both default to
 `"auto"`, the best format the link carries beside video (16-bit 44100 Hz on a
-U64, 16-bit 22050 Hz on a U2+). Mic and
-webcam audio always use the 4-bit DAC.
+U64, 16-bit 22050 Hz on a U2+, and 16-bit 16000 Hz on a U2+ beside a kawari160
+or kawari320 picture). Mic and webcam audio always use the 4-bit DAC.
+
+The sampler's sound comes out of the Ultimate's own audio output. On a U64
+that is its audio jack and HDMI. On a U2+ it is **the cartridge's own 3.5 mm
+jack, not the C64's audio output**, so with nothing plugged into that jack a
+video plays silent; the run warns about this. `[audio].backend = "dac"` plays
+through the C64 instead, at 4 bits.
 
 Implementation (`c64cast/audio/sampler.py`): a **streaming REU ring**. Channel 0 is
 programmed as an A↔B loop over a region of REU; a host writer thread REUWRITEs

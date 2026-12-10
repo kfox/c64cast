@@ -257,6 +257,13 @@ def _resolve_sampler_available(cfg: cfgmod.Config, api: C64Backend) -> bool:
             "high-fidelity video audio (FPGA PCM, off the C64 bus).",
             cfg.audio.backend,
         )
+        # Only an Ultimate II+ carries the emulated-SID mixer surface.
+        if api.profile.supports_emusid_mixer:
+            log.warning(
+                "video audio plays from the Ultimate II+'s own audio jack, not "
+                'the C64\'s audio output; [audio].backend = "dac" plays it '
+                "there instead, at 4 bits.",
+            )
         return True
     if avail is None:
         log.warning(

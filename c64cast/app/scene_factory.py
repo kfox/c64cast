@@ -44,7 +44,9 @@ from c64cast.audio.audio_source import (
 )
 from c64cast.audio.dac_curves import DAC_CURVE_CHOICES
 from c64cast.audio.sampler import (
+    KAWARI_SAMPLER_LINK_BUDGET,
     SAMPLER_FORMAT_AUTO,
+    SAMPLER_LINK_BUDGET,
     UltimateAudioSampler,
     resolve_sampler_format,
 )
@@ -2559,6 +2561,11 @@ def _resolve_sampler_audio(ctx: _SceneBuildContext) -> UltimateAudioSampler | No
         bits=ctx.cfg.audio.sampler_bits,
         sample_rate=ctx.cfg.audio.sampler_sample_rate,
         ref_clock_hz=ctx.cfg.audio.sampler_clock_hz,
+        budget=(
+            KAWARI_SAMPLER_LINK_BUDGET
+            if resolve_scene_display(ctx.s.display, ctx.s.type) in KAWARI_PICTURE_MODES
+            else SAMPLER_LINK_BUDGET
+        ),
     )
     log.info("Ultimate Audio sampler: %s", fmt.describe())
     return UltimateAudioSampler(

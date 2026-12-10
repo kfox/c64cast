@@ -442,7 +442,8 @@ backend = "auto"                    # video-audio backend: "auto" = U64 "Ultimat
 sampler_sample_rate = "auto"        # Hz for the sampler backend (1000..48000),
                                     # or "auto": with sampler_bits, the best format
                                     # the link carries beside video (16-bit 44100 on
-                                    # a U64, 16-bit 22050 on a U2+). The run logs it.
+                                    # a U64, 16-bit 22050 on a U2+, 16-bit 16000 there
+                                    # beside a kawari picture). The run logs it.
                                     # The FPGA plays at the nearest divider of
                                     # sampler_clock_hz below.
 sampler_bits = "auto"               # sampler PCM depth: 8 (signed), 16 (signed LE),
