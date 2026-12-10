@@ -190,7 +190,7 @@ class SiteBuildTest(unittest.TestCase):
         self.assertEqual([], missing)
 
     def test_the_assets_the_pages_point_at_were_copied(self) -> None:
-        for name in ("site.css", "search.js", "search-index.json", "assets/logo.png"):
+        for name in ("site.css", "search.js", "chart.js", "search-index.json", "assets/logo.png"):
             self.assertTrue((self.root / name).is_file(), name)
         fonts = self.root / "fonts"
         self.assertTrue(sorted(fonts.glob("*.ttf")), "no fonts copied")
@@ -280,6 +280,11 @@ class SearchIndexTest(unittest.TestCase):
         entry = self.by_url["guide/01-quick-start.html"]
         self.assertIn("Quick Start", entry["title"])
         self.assertIn("Multi Function", entry["text"])
+
+    def test_a_chart_adds_nothing_the_table_beside_it_does_not_say(self) -> None:
+        entry = self.by_url["reference/06-under-the-hood.html"]
+        self.assertIn("Recorded", entry["text"])
+        self.assertNotIn("mhires · DAC · NTSC", entry["text"])
 
 
 class ReadmeSplitTest(unittest.TestCase):
@@ -399,6 +404,12 @@ class EmitterTest(unittest.TestCase):
     def emitter(self) -> object:
         return bs.HtmlEmitter(_DOCS / "caveats.md", "caveats.html", bs.SiteLinks({}, ""))
 
+    @staticmethod
+    def figure(src: str) -> str:
+        """A figure line; built here so the link checker does not resolve `src`
+        against this file rather than the page it is converted for."""
+        return f"![A caption.]({src})\n"
+
     def convert(self, markdown: str) -> str:
         emitter = self.emitter()
         conv = bd.Converter(_DOCS / "caveats.md", 1, emitter, frozenset(), frozenset())
@@ -422,6 +433,16 @@ class EmitterTest(unittest.TestCase):
         out = self.convert("| a | b |\n|---|--:|\n| 1 | 2 |\n")
         self.assertIn('<div class="table-wrap">', out)
         self.assertIn('<td class="ta-right">2</td>', out)
+
+    def test_an_svg_figure_is_drawn_inline_where_chart_js_can_reach_it(self) -> None:
+        out = self.convert(self.figure("reference/img/fig-5-2-frame-rates.svg"))
+        self.assertTrue(out.startswith('<figure class="chart"><svg '), out[:80])
+        self.assertIn('data-chart="frame-rates"', out)
+        self.assertNotIn("<img", out)
+
+    def test_a_raster_figure_is_still_an_image(self) -> None:
+        out = self.convert(self.figure("reference/img/fig-5-1-memory.png"))
+        self.assertIn('<figure><img src="reference/img/fig-5-1-memory.png"', out)
 
     def test_a_callout_says_which_kind_it_is(self) -> None:
         out = self.convert("> [!WARNING]\n> careful\n")

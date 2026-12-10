@@ -98,6 +98,7 @@ RELEASE_PDF = "releases/latest/download/{output}.pdf"
 FONT_DIR = DOCS / "shared" / "fonts"
 STYLESHEET = DOCS / "shared" / "site.css"
 SEARCH_JS = DOCS / "shared" / "search.js"
+CHART_JS = DOCS / "shared" / "chart.js"
 LOGO = REPO_ROOT / "assets" / "logo.png"
 LANDING = DOCS / "shared" / "landing.toml"
 # The picture a link to any page unfurls into. 1200x630 is the size Facebook,
@@ -108,6 +109,7 @@ LANDING_ASSETS = "assets/landing"
 # Pulls a rendered page's own prose back out of its chrome, so the search
 # index holds no nav/sidebar/footer.
 _MAIN_RE = re.compile(r'<main class="content">(.*)</main>', re.S)
+_SVG_RE = re.compile(r"<svg\b.*?</svg>", re.S)
 _TITLE_RE = re.compile(r"<title>(.*?)</title>", re.S)
 _PAGER_RE = re.compile(r'<nav class="pager">.*?</nav>', re.S)
 _EDITLINK_RE = re.compile(r'<p class="editlink">.*?</p>', re.S)
@@ -455,6 +457,12 @@ class HtmlEmitter(Emitter):
 
     def figure(self, src: str, target: Path, caption: str) -> str:
         self.figures.append((src, target))
+        if target.suffix == ".svg":
+            # Inline rather than an <img>, so chart.js can reach its marks.
+            return (
+                f'<figure class="chart">{target.read_text(encoding="utf-8")}'
+                f"<figcaption>{caption}</figcaption></figure>"
+            )
         return (
             f'<figure><img src="{attr(src)}" alt="{attr(strip_tags(caption))}" loading="lazy">'
             f"<figcaption>{caption}</figcaption></figure>"
@@ -652,6 +660,7 @@ def shell(
             + (f' · <a href="{attr(site.videos)}">videos on YouTube</a>' if site.videos else ""),
             "</footer>",
             f'<script src="{rel("search.js")}" defer></script>',
+            f'<script src="{rel("chart.js")}" defer></script>',
             "</body>",
             "</html>",
             "",
@@ -992,6 +1001,8 @@ def build_search_index(rendered: dict[str, str]) -> str:
         main_match = _MAIN_RE.search(page)
         main_html = main_match.group(1) if main_match else ""
         main_html = _EDITLINK_RE.sub("", _PAGER_RE.sub("", main_html))
+        # A chart's labels repeat the table beside it.
+        main_html = _SVG_RE.sub("", main_html)
         text = strip_tags(main_html)
         entries.append({"url": url, "title": title, "text": re.sub(r"\s+", " ", text).strip()})
     return json.dumps(entries, ensure_ascii=False)
@@ -1080,6 +1091,7 @@ def copy_assets(
     """Everything the pages point at that is not itself a page."""
     (out / "site.css").write_bytes(STYLESHEET.read_bytes())
     (out / "search.js").write_bytes(SEARCH_JS.read_bytes())
+    (out / "chart.js").write_bytes(CHART_JS.read_bytes())
     (out / "search-index.json").write_text(search_index, encoding="utf-8")
 
     (out / "assets").mkdir(parents=True, exist_ok=True)

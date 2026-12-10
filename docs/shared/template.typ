@@ -98,6 +98,16 @@
   kind: "screen",
 )
 
+// A chart drawn as SVG (scripts/frame_rates.py) spans the measure, unframed:
+// its labels are set for that width.
+#let chart(path, caption) = figure(
+  image(path, width: 100%),
+  caption: caption,
+  supplement: none,
+  numbering: none,
+  kind: "screen",
+)
+
 // A field's name, type and default stack into one fixed column and the
 // description takes the rest. Fixed rather than `auto` because an `auto` column
 // is sized to the longest entry in *its own* table, and these appendices read
