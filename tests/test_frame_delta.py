@@ -200,6 +200,34 @@ class CostTest(unittest.TestCase):
                 self.assertEqual(fd.apply(base, payload), new)
                 self.assertEqual(_price(payload, cost), min(_price(p, cost) for p in every_count))
 
+    def test_a_merge_is_priced_at_the_runs_it_splits_into(self):
+        base = bytes(200)
+        new = bytearray(base)
+        new[0] = new[100] = 1
+        payload = _encode(base, bytes(new), max_run_bytes=10, cost=lambda size, runs: runs)
+        self.assertEqual([(o, len(d)) for o, d in fd.runs(payload)], [(0, 1), (100, 1)])
+
+    def test_each_count_is_priced_as_the_payload_it_encodes(self):
+        for seed in range(10):
+            base, new = _frames(seed, 300)
+            options = {"max_run_bytes": 100, "max_runs": 10_000}
+            priced: list[tuple[int, int]] = []
+            _encode(
+                base, new, cost=lambda size, runs, p=priced: p.append((size, runs)) or 0, **options
+            )
+            encoded = [
+                _encode(base, new, **{**options, "max_runs": count}) for count in range(1, 301)
+            ]
+            with self.subTest(seed=seed):
+                self.assertEqual(set(priced), {(len(p), fd.header(p).runs) for p in encoded})
+
+    def test_gaps_no_wider_than_a_header_leave_one_run_to_price(self):
+        base = bytes(200)
+        new = bytearray(base)
+        new[10:60:2] = bytes([1]) * 25
+        payload = _encode(base, bytes(new), cost=lambda size, runs: size)
+        self.assertEqual([(o, len(d)) for o, d in fd.runs(payload)], [(10, 49)])
+
     def test_the_run_cap_holds_whatever_the_cost(self):
         for seed in range(10):
             base, new = _frames(seed, 400)

@@ -62,13 +62,13 @@ def encode(
     than a run's header is always merged, since crossing it costs no more
     than starting another run. Past that, as many more of the smallest gaps
     are merged as make `cost` (the price of a payload of so many bytes and
-    runs, before the split) lowest, and then as many as leave at most
+    runs, after the split) lowest, and then as many as leave at most
     `max_runs`. With no `base`, or where the runs would take as much as the
     whole frame, the payload is a keyframe, which applies whatever the
     reader holds."""
     frame = _array(new)
     if base is not None:
-        runs = _changed_runs(_array(base), frame, max_runs, cost)
+        runs = _changed_runs(_array(base), frame, max_runs, max_run_bytes, cost)
         delta = _payload(number, base_number, 0, frame, runs, max_run_bytes)
         if len(delta) < keyframe_bytes(len(frame), max_run_bytes):
             return delta
@@ -115,6 +115,7 @@ def _changed_runs(
     base: NDArray[np.uint8],
     new: NDArray[np.uint8],
     max_runs: int,
+    max_run_bytes: int,
     cost: Callable[[int, int], float] | None,
 ) -> list[tuple[int, int]]:
     """(start, end) of each run, before any is split."""
@@ -126,30 +127,64 @@ def _changed_runs(
     ends = np.concatenate((changed[breaks] + 1, changed[-1:] + 1))
     gaps = starts[1:] - ends[:-1]
     narrowest_first = np.argsort(gaps, kind="stable")
-    merged = _gaps_to_merge(gaps[narrowest_first], changed.size, max_runs, cost)
-    kept = np.sort(narrowest_first[merged:])
-    starts = np.concatenate((starts[:1], starts[kept + 1]))
-    ends = np.concatenate((ends[kept], ends[-1:]))
-    return [(int(s), int(e)) for s, e in zip(starts, ends, strict=True)]
+    always = int(np.searchsorted(gaps[narrowest_first], RUN_HEADER_BYTES, side="right"))
+    merged = max(always, len(starts) - max_runs)
+    if cost is not None:
+        prices = _prices(starts, ends, narrowest_first, merged, max_run_bytes, cost)
+        merged += int(np.argmin(prices))
+    run_starts, run_ends = _spans(starts, ends, np.sort(narrowest_first[merged:]))
+    return [(int(s), int(e)) for s, e in zip(run_starts, run_ends, strict=True)]
 
 
-def _gaps_to_merge(
-    gaps: NDArray[np.intp],
-    changed_bytes: int,
-    max_runs: int,
-    cost: Callable[[int, int], float] | None,
-) -> int:
-    """How many of the `gaps`, narrowest first, to merge."""
-    runs = len(gaps) + 1
-    always = int(np.searchsorted(gaps, RUN_HEADER_BYTES, side="right"))
-    least = max(always, runs - max_runs)
-    if cost is None:
-        return least
-    merged = np.arange(least, runs)
-    crossed = np.concatenate(([0], np.cumsum(gaps)))[merged]
-    sizes = HEADER_BYTES + changed_bytes + crossed + (runs - merged) * RUN_HEADER_BYTES
-    prices = [cost(int(size), runs - int(m)) for size, m in zip(sizes, merged, strict=True)]
-    return least + int(np.argmin(prices))
+def _spans(
+    starts: NDArray[np.intp], ends: NDArray[np.intp], kept: NDArray[np.intp]
+) -> tuple[NDArray[np.intp], NDArray[np.intp]]:
+    """The starts and ends of the runs left when only the `kept` gaps,
+    ascending, are not merged."""
+    return (
+        np.concatenate((starts[:1], starts[kept + 1])),
+        np.concatenate((ends[kept], ends[-1:])),
+    )
+
+
+def _prices(
+    starts: NDArray[np.intp],
+    ends: NDArray[np.intp],
+    narrowest_first: NDArray[np.intp],
+    least: int,
+    max_run_bytes: int,
+    cost: Callable[[int, int], float],
+) -> list[float]:
+    """The `cost` of the payload, after the split, with `least` of the gaps
+    merged narrowest first, and then with each further one merged."""
+
+    def pieces(length: int) -> int:
+        return -(-length // max_run_bytes)
+
+    last = len(starts) - 1
+    kept = np.sort(narrowest_first[least:])
+    run_starts, run_ends = _spans(starts, ends, kept)
+    lengths = run_ends - run_starts
+    covered = int(lengths.sum())
+    count = int((-(-lengths // max_run_bytes)).sum())
+    gap_list = [int(g) for g in kept]
+    before = dict(zip(gap_list, [-1, *gap_list], strict=False))
+    after = dict(zip(gap_list, [*gap_list[1:], last], strict=False))
+    prices = [cost(HEADER_BYTES + covered + count * RUN_HEADER_BYTES, count)]
+    for gap in narrowest_first[least:]:
+        g = int(gap)
+        first, final = before[g] + 1, after[g]
+        left = int(ends[g] - starts[first])
+        right = int(ends[final] - starts[g + 1])
+        whole = int(ends[final] - starts[first])
+        covered += whole - left - right
+        count += pieces(whole) - pieces(left) - pieces(right)
+        if before[g] >= 0:
+            after[before[g]] = final
+        if final < last:
+            before[final] = before[g]
+        prices.append(cost(HEADER_BYTES + covered + count * RUN_HEADER_BYTES, count))
+    return prices
 
 
 def _payload(
