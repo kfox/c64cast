@@ -81,7 +81,9 @@ KEYFRAME_INTERVAL = 16
 # (kawari_run_cost_bytes), so past this many the narrowest gaps between runs
 # are sent instead.
 KAWARI_MAX_RUNS = 128
-# What the sampler's audio may take of the link.
+# Against the general sampler budget, not KAWARI_SAMPLER_LINK_BUDGET: the
+# 16-bit 16 kHz ring was measured on time beside frames paced to this share,
+# and no tighter pacing has been measured.
 VIDEO_LINK_SHARE = 1 - SAMPLER_LINK_BUDGET
 
 
