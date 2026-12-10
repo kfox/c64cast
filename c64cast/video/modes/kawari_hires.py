@@ -84,6 +84,19 @@ KAWARI_MAX_RUNS = 128
 VIDEO_LINK_SHARE = 1 - SAMPLER_LINK_BUDGET
 
 
+class FramePace(NamedTuple):
+    """How long a frame keeps the link busy within its share, and the fields
+    the C64 takes to walk it and flip, and how long those take."""
+
+    link_s: float
+    fields: int
+    c64_s: float
+
+    @property
+    def interval_s(self) -> float:
+        return max(self.link_s, self.c64_s)
+
+
 class FramePart(NamedTuple):
     """A stretch of a frame: the writes that stage it in C64 RAM at
     `staged_at`, and the `count` bytes from `offset` that it fills."""
@@ -280,13 +293,15 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
             base_number=base_number,
             max_runs=KAWARI_MAX_RUNS,
             max_run_bytes=KAWARI_MAX_RUN_BYTES,
+            cost=lambda size, runs: self._pace(api.profile, size, runs).interval_s,
         )
         mark = api.write_loss_mark()
         with self._kawari.frame_copies():
             api.reu_write(kawari_reu_slot(number), payload)
             api.write_memory(f"{_ARMED_ADDR:04X}", f"{number:02X}")
         self._frame_number = number
-        self._link_free_at = now + self._frame_interval_s(api.profile, payload)
+        pace = self._pace(api.profile, len(payload), frame_delta.header(payload).runs)
+        self._link_free_at = now + pace.interval_s
         if api.writes_lost_since(mark):
             self._forget_frames()
             return
@@ -296,14 +311,14 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
         self._since_keyframes += 1
         self._keyframes_due = max(0, self._keyframes_due - 1)
 
-    def _frame_interval_s(self, profile: HardwareProfile, payload: bytes) -> float:
-        """How long the link takes to carry `payload` and its arming within
-        its share, or the C64 to apply it and flip, whichever is longer."""
-        link_s = (profile.write_cost_s(len(payload)) + profile.write_cost_s(1)) / VIDEO_LINK_SHARE
-        work = len(payload) + frame_delta.header(payload).runs * self._run_cost_bytes
+    def _pace(self, profile: HardwareProfile, size: int, runs: int) -> FramePace:
+        """What a payload of `size` bytes in `runs` runs costs the link, with
+        its arming, and the C64, to walk and flip."""
+        link_s = (profile.write_cost_s(size) + profile.write_cost_s(1)) / VIDEO_LINK_SHARE
+        work = size + runs * self._run_cost_bytes
         fields = -(-work // self._irq_budget_bytes) + 1
-        c64_s = fields * cycles_per_frame(profile.system) / cpu_clock(profile.system)
-        return max(link_s, c64_s)
+        field_s = cycles_per_frame(profile.system) / cpu_clock(profile.system)
+        return FramePace(link_s, fields, fields * field_s)
 
     @contextmanager
     def _copies_held(self) -> Iterator[None]:

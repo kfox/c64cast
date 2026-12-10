@@ -638,6 +638,9 @@ def _video(mode: hires.KawariHiresDisplayMode, frames: int) -> list[PackedCompos
     return out
 
 
+# Wider than a run costs the C64 on any link, so no cost merges across it.
+_WIDE_GAP = 200
+
 _MODES: tuple[tuple[type[hires.KawariHiresDisplayMode], int], ...] = (
     (hires.Kawari160DisplayMode, 2),
     (hires.Kawari320DisplayMode, 4),
@@ -827,11 +830,12 @@ class UltimatePushTest(unittest.TestCase):
             self.mode.push(self.api, picture)
             self._until_shown(picture)
         scattered = base["pixels"].copy()
-        scattered[:: self.mode.frame_bytes // hires.KAWARI_MAX_RUNS] ^= 0xFF
+        scattered[::_WIDE_GAP] ^= 0xFF
         self.clock.now += 60.0
         self.clock.step = 0.0
         self.mode.push(self.api, {"pixels": scattered})
-        self.assertEqual(frame_delta.header(self.machine.payloads[-1]).runs, hires.KAWARI_MAX_RUNS)
+        runs = frame_delta.header(self.machine.payloads[-1]).runs
+        self.assertEqual(runs, -(-self.mode.frame_bytes // _WIDE_GAP))
         free_at = self.mode._link_free_at - self.clock.now
         fields = 0
         while self.machine.ram[_STATE] != KAWARI_DELTA_APPLIED:
@@ -843,6 +847,37 @@ class UltimatePushTest(unittest.TestCase):
         field_s = 1 / 59.826
         self.assertGreaterEqual(free_at, (fields + 1) * field_s - 1e-3)
         self.assertLess(free_at, (fields + 2) * field_s)
+
+    def test_a_frame_the_c64_paces_sends_its_narrow_gaps(self):
+        """Merging a gap costs the link its bytes and saves the C64 a run,
+        which on an Ultimate 64 shortens the frame's interval."""
+        self._set_up(nmi_audio=False)
+        base = _picture(self.mode, 66)
+        for picture in (base, _picture(self.mode, 67)):
+            self.mode.push(self.api, picture)
+            self._until_shown(picture)
+        scattered = base["pixels"].copy()
+        scattered[::40] ^= 0xFF
+        self.clock.now += 60.0
+        self.clock.step = 0.0
+        self.mode.push(self.api, {"pixels": scattered})
+        payload = self.machine.payloads[-1]
+        uncosted = frame_delta.encode(
+            base["pixels"],
+            scattered,
+            number=1,
+            max_runs=hires.KAWARI_MAX_RUNS,
+            max_run_bytes=modes_irq.KAWARI_MAX_RUN_BYTES,
+        )
+        self.assertLess(frame_delta.header(payload).runs, frame_delta.header(uncosted).runs)
+        self.assertEqual(frame_delta.apply(base["pixels"].tobytes(), payload), scattered.tobytes())
+        free_at = self.mode._link_free_at - self.clock.now
+        self.assertLess(free_at, self._interval_s(uncosted))
+        self._until_shown({"pixels": scattered})
+
+    def _interval_s(self, payload: bytes) -> float:
+        runs = frame_delta.header(payload).runs
+        return self.mode._pace(self.machine.profile, len(payload), runs).interval_s
 
     def test_the_c64_never_writes_the_armed_number(self):
         self._set_up()

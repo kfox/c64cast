@@ -11,7 +11,7 @@ See docs/architecture/video-color.md#frame_deltapy--a-frame-as-the-runs-that-cha
 
 from __future__ import annotations
 
-from collections.abc import Buffer, Iterator
+from collections.abc import Buffer, Callable, Iterator
 from dataclasses import dataclass
 
 import numpy as np
@@ -52,19 +52,23 @@ def encode(
     base_number: int = 0,
     max_runs: int,
     max_run_bytes: int,
+    cost: Callable[[int, int], float] | None = None,
 ) -> bytes:
     """The payload that turns frame `base_number`, `base`, into frame
     `number`, `new`.
 
-    The changed bytes are covered by at most `max_runs` runs, merged across
-    the smallest gaps, and then any run longer than `max_run_bytes` is split.
-    A gap no longer than a run's header is always merged, since crossing it
-    costs no more than starting another run. With no `base`, or where the
-    runs would take as much as the whole frame, the payload is a keyframe,
-    which applies whatever the reader holds."""
+    The changed bytes are covered by runs merged across the smallest gaps,
+    and then any run longer than `max_run_bytes` is split. A gap no longer
+    than a run's header is always merged, since crossing it costs no more
+    than starting another run. Past that, as many more of the smallest gaps
+    are merged as make `cost` (the price of a payload of so many bytes and
+    runs, before the split) lowest, and then as many as leave at most
+    `max_runs`. With no `base`, or where the runs would take as much as the
+    whole frame, the payload is a keyframe, which applies whatever the
+    reader holds."""
     frame = _array(new)
     if base is not None:
-        runs = _changed_runs(_array(base), frame, max_runs)
+        runs = _changed_runs(_array(base), frame, max_runs, cost)
         delta = _payload(number, base_number, 0, frame, runs, max_run_bytes)
         if len(delta) < keyframe_bytes(len(frame), max_run_bytes):
             return delta
@@ -108,7 +112,10 @@ def _u16(payload: bytes, at: int) -> int:
 
 
 def _changed_runs(
-    base: NDArray[np.uint8], new: NDArray[np.uint8], max_runs: int
+    base: NDArray[np.uint8],
+    new: NDArray[np.uint8],
+    max_runs: int,
+    cost: Callable[[int, int], float] | None,
 ) -> list[tuple[int, int]]:
     """(start, end) of each run, before any is split."""
     changed = np.flatnonzero(base != new)
@@ -118,13 +125,31 @@ def _changed_runs(
     starts = np.concatenate((changed[:1], changed[breaks + 1]))
     ends = np.concatenate((changed[breaks] + 1, changed[-1:] + 1))
     gaps = starts[1:] - ends[:-1]
-    kept = np.flatnonzero(gaps > RUN_HEADER_BYTES)
-    if len(kept) > max_runs - 1:
-        widest = np.argsort(-gaps[kept], kind="stable")[: max_runs - 1]
-        kept = np.sort(kept[widest])
+    narrowest_first = np.argsort(gaps, kind="stable")
+    merged = _gaps_to_merge(gaps[narrowest_first], changed.size, max_runs, cost)
+    kept = np.sort(narrowest_first[merged:])
     starts = np.concatenate((starts[:1], starts[kept + 1]))
     ends = np.concatenate((ends[kept], ends[-1:]))
     return [(int(s), int(e)) for s, e in zip(starts, ends, strict=True)]
+
+
+def _gaps_to_merge(
+    gaps: NDArray[np.intp],
+    changed_bytes: int,
+    max_runs: int,
+    cost: Callable[[int, int], float] | None,
+) -> int:
+    """How many of the `gaps`, narrowest first, to merge."""
+    runs = len(gaps) + 1
+    always = int(np.searchsorted(gaps, RUN_HEADER_BYTES, side="right"))
+    least = max(always, runs - max_runs)
+    if cost is None:
+        return least
+    merged = np.arange(least, runs)
+    crossed = np.concatenate(([0], np.cumsum(gaps)))[merged]
+    sizes = HEADER_BYTES + changed_bytes + crossed + (runs - merged) * RUN_HEADER_BYTES
+    prices = [cost(int(size), runs - int(m)) for size, m in zip(sizes, merged, strict=True)]
+    return least + int(np.argmin(prices))
 
 
 def _payload(

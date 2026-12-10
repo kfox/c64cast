@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import unittest
 from collections.abc import Buffer
+from typing import Any
 
 import numpy as np
 
@@ -24,7 +25,12 @@ def _frames(seed: int, changes: int) -> tuple[bytes, bytes]:
 
 
 def _encode(base: Buffer | None, new: Buffer, **kwargs) -> bytes:
-    options = {"number": 7, "base_number": 5, "max_runs": MAX_RUNS, "max_run_bytes": MAX_RUN_BYTES}
+    options: dict[str, Any] = {
+        "number": 7,
+        "base_number": 5,
+        "max_runs": MAX_RUNS,
+        "max_run_bytes": MAX_RUN_BYTES,
+    }
     options.update(kwargs)
     return fd.encode(base, new, **options)
 
@@ -153,6 +159,54 @@ class RunShapeTest(unittest.TestCase):
             with self.subTest(size=size):
                 payload = _encode(None, bytes(size))
                 self.assertEqual(len(payload), fd.keyframe_bytes(size, MAX_RUN_BYTES))
+
+
+def _price(payload: bytes, cost) -> float:
+    return cost(len(payload), fd.header(payload).runs)
+
+
+class CostTest(unittest.TestCase):
+    """A caller that prices a payload by its bytes and runs gets the merge
+    that prices lowest."""
+
+    def test_a_gap_is_merged_where_crossing_it_costs_less_than_a_run(self):
+        run_cost = 20
+        base = bytes(200)
+        new = bytearray(base)
+        cheaper = fd.RUN_HEADER_BYTES + run_cost - 1
+        new[10] = new[10 + cheaper + 1] = 1
+        new[100] = new[100 + cheaper + 2] = 1
+        payload = _encode(base, bytes(new), cost=lambda size, runs: size + runs * run_cost)
+        self.assertEqual(
+            [(o, len(d)) for o, d in fd.runs(payload)],
+            [(10, cheaper + 2), (100, 1), (100 + cheaper + 2, 1)],
+        )
+
+    def test_the_merge_is_the_cheapest_of_any_count_of_smallest_gaps(self):
+        """Against a price that is the slower of two sides, one of them in
+        whole steps, as a paced interval is."""
+
+        def cost(size: int, runs: int) -> float:
+            return max(size * 0.01, -(-(size + runs * 60) // 900) * 1.0)
+
+        for seed in range(20):
+            base, new = _frames(seed, 300)
+            options = {"max_run_bytes": FRAME, "max_runs": 10_000}
+            payload = _encode(base, new, cost=cost, **options)
+            every_count = [
+                _encode(base, new, **{**options, "max_runs": count}) for count in range(1, 301)
+            ]
+            with self.subTest(seed=seed):
+                self.assertEqual(fd.apply(base, payload), new)
+                self.assertEqual(_price(payload, cost), min(_price(p, cost) for p in every_count))
+
+    def test_the_run_cap_holds_whatever_the_cost(self):
+        for seed in range(10):
+            base, new = _frames(seed, 400)
+            payload = _encode(base, new, max_runs=5, cost=lambda size, runs: size)
+            with self.subTest(seed=seed):
+                self.assertLessEqual(_merged(list(fd.runs(payload)), MAX_RUN_BYTES), 5)
+                self.assertEqual(fd.apply(base, payload), new)
 
 
 class ContractTest(unittest.TestCase):
