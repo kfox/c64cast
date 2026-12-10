@@ -300,8 +300,22 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
             api.reu_write(kawari_reu_slot(number), payload)
             api.write_memory(f"{_ARMED_ADDR:04X}", f"{number:02X}")
         self._frame_number = number
-        pace = self._pace(api.profile, len(payload), frame_delta.header(payload).runs)
+        head = frame_delta.header(payload)
+        pace = self._pace(api.profile, len(payload), head.runs)
         self._link_free_at = now + pace.interval_s
+        log.debug(
+            "%s frame %d%s: %d bytes, %d runs; link %.1f ms, C64 %d fields (%.1f ms); "
+            "next in %.1f ms",
+            self.name,
+            number,
+            " (keyframe)" if head.keyframe else "",
+            len(payload),
+            head.runs,
+            pace.link_s * 1e3,
+            pace.fields,
+            pace.c64_s * 1e3,
+            pace.interval_s * 1e3,
+        )
         if api.writes_lost_since(mark):
             self._forget_frames()
             return

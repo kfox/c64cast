@@ -879,6 +879,20 @@ class UltimatePushTest(unittest.TestCase):
         runs = frame_delta.header(payload).runs
         return self.mode._pace(self.machine.profile, len(payload), runs).interval_s
 
+    def test_each_pushed_frame_is_logged_with_its_size_and_pace(self):
+        self._set_up()
+        self.clock.step = 0.0
+        with self.assertLogs("c64cast.video.modes.kawari_hires", "DEBUG") as logs:
+            self.mode.push(self.api, _picture(self.mode, 68))
+        payload = self.machine.payloads[-1]
+        pace = self.mode._pace(self.machine.profile, len(payload), frame_delta.header(payload).runs)
+        (line,) = logs.output
+        self.assertIn(f"{len(payload)} bytes", line)
+        self.assertIn(f"{frame_delta.header(payload).runs} runs", line)
+        self.assertIn(f"{pace.fields} fields", line)
+        self.assertIn(f"{pace.interval_s * 1e3:.1f} ms", line)
+        self.assertTrue(logs.records[0].levelname == "DEBUG")
+
     def test_the_c64_never_writes_the_armed_number(self):
         self._set_up()
         self.mode.push(self.api, _picture(self.mode, 5))
