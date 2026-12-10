@@ -3578,6 +3578,18 @@ class SamplerOutputNoticeTest(unittest.TestCase):
         self.assertIn("Ultimate II+'s own audio jack", line)
         self.assertIn('backend = "dac"', line)
 
+    def test_a_run_that_plays_nothing_through_the_sampler_names_no_jack(self):
+        muted = _video_cfg(enabled=False)
+        no_video = _video_cfg()
+        no_video.scenes = [cfgmod.SceneCfg(type="sid", file="x.sid")]
+        for name, cfg in (("--no-audio", muted), ("no video scene", no_video)):
+            with (
+                self.subTest(name),
+                mock.patch.object(hw_provision, "sampler_is_available", return_value=True),
+                self.assertNoLogs("c64cast", level="WARNING"),
+            ):
+                session._resolve_sampler_available(cfg, self._api(ii_plus=True))
+
     def test_an_ultimate_64_plays_where_its_audio_already_goes(self):
         with (
             mock.patch.object(hw_provision, "sampler_is_available", return_value=True),

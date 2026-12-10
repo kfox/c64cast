@@ -258,7 +258,7 @@ def _resolve_sampler_available(cfg: cfgmod.Config, api: C64Backend) -> bool:
             cfg.audio.backend,
         )
         # Only an Ultimate II+ carries the emulated-SID mixer surface.
-        if api.profile.supports_emusid_mixer:
+        if api.profile.supports_emusid_mixer and hw_provision.wants_sampler(cfg)[0]:
             log.warning(
                 "video audio plays from the Ultimate II+'s own audio jack, not "
                 'the C64\'s audio output; [audio].backend = "dac" plays it '
