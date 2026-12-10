@@ -68,6 +68,12 @@ _AP = "c64cast.sid.asid_player"
 
 _SHORT_CHUNKS = HardwareProfile(name="Short", family="fake", reu_short_chunks=True)
 
+_KAWARI_DELTA_CODE = tuple(
+    mi.kawari_delta_code(blocks, block_bytes, chunk_bytes=chunk_bytes, verify=verify)
+    for blocks, block_bytes in (((1, 2), 0x4000), ((0, 1), 0x8000))
+    for chunk_bytes, verify in ((40, False), (20, True))
+)
+
 _REGIONS: tuple[Region, ...] = (
     Region(
         "big_text",
@@ -189,8 +195,16 @@ _REGIONS: tuple[Region, ...] = (
             mi.HOSTDMA_SWAP_REPORTING_IRQ_HANDLER,
             mi.FLICKER_SWAP_REPORTING_IRQ_HANDLER,
             mi.KAWARI_HIRES_FLIP_IRQ_HANDLER,
+            *(code.handler for code in _KAWARI_DELTA_CODE),
         ),
         f"{_MI}:BANK_SWAP_IRQ_HANDLER_ADDR",
+    ),
+    Region(
+        "bank_swap",
+        "Kawari run walker (every link)",
+        mi.KAWARI_DELTA_WALKER_ADDR,
+        _longest(*(code.walker for code in _KAWARI_DELTA_CODE)),
+        f"{_MI}:KAWARI_DELTA_WALKER_ADDR",
     ),
     Region(
         "bank_swap",
@@ -201,6 +215,7 @@ _REGIONS: tuple[Region, ...] = (
             mi.MHIRES_FRAME_TRACKER_LEN,
             mi.HOSTDMA_TRACKER_LEN,
             mi.FLICKER_TRACKER_LEN,
+            mi.KAWARI_DELTA_TRACKER_LEN,
         ),
         f"{_MI}:FRAME_TRACKER_ADDR",
     ),
