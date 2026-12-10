@@ -1372,7 +1372,8 @@ def kawari_delta_code(
     """The code that shows frames applied from payloads in the REU, flipping
     between video memory `blocks` of `block_bytes` each. The REU is read in
     `chunk_bytes` pieces, each register write read back if `verify`."""
-    walker_code, walk = _kawari_walker_code(chunk_bytes=chunk_bytes, verify=verify)
+    walker = kawari_run_walker(chunk_bytes=chunk_bytes, verify=verify)
+    walker_code, walk = _kawari_walker_code(walker)
     shift = (block_bytes >> 8).bit_length() - 1
     assert block_bytes == 0x100 << shift
     t = FRAME_TRACKER_ADDR
@@ -1438,6 +1439,7 @@ def kawari_delta_code(
             LSR A
             CLC
             ADC #${KAWARI_REU_BASE >> 16:02X}
+            STA ${walker.bank:04X}
             {held(REU.REU_ADDR_HI, "slot_hi")}
             TXA
             AND #$01
@@ -1481,10 +1483,9 @@ def kawari_delta_code(
     return KawariDeltaCode(handler, walker_code)
 
 
-def _kawari_walker_code(*, chunk_bytes: int, verify: bool) -> tuple[bytes, int]:
+def _kawari_walker_code(walker: RunWalker) -> tuple[bytes, int]:
     """The walk, entered at its start for a frame's first run, and where a
     later IRQ resumes it."""
-    walker = kawari_run_walker(chunk_bytes=chunk_bytes, verify=verify)
     sink = _kawari_sink(walker, FRAME_TRACKER_ADDR + _KAWARI_DELTA_OFF_TARGET_HI)
     source = f"""
             {walker.begin()}

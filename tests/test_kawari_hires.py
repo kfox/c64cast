@@ -14,6 +14,7 @@ from unittest import mock
 import numpy as np
 from _fakes import quiet_logging
 from test_kawari import FakeKawari
+from test_run_walker import ultimate_bank_readback
 
 from c64cast.app import scene_factory
 from c64cast.app.config import Config, SceneCfg
@@ -563,6 +564,7 @@ class _Ultimate(_Machine):
         mem.subscribe_to_read([0xD019], lambda _a: 0x01)
         mem.subscribe_to_write(range(0xD02F, 0xD040), self._register)
         mem.subscribe_to_write([REU.COMMAND], self._reu_command)
+        mem.subscribe_to_read([REU.REU_ADDR_HI], lambda a: ultimate_bank_readback(self.ram[a]))
         mpu = MPU(memory=mem)
         mpu.pc = BANK_SWAP_IRQ_HANDLER_ADDR
         for _ in range(100_000):
@@ -584,6 +586,7 @@ class _Ultimate(_Machine):
         reu = ram[REU.REU_ADDR_LO] | ram[REU.REU_ADDR_MI] << 8 | ram[REU.REU_ADDR_HI] << 16
         length = ram[REU.LENGTH_LO] | ram[REU.LENGTH_HI] << 8
         start = reu - KAWARI_REU_BASE
+        assert 0 <= start <= len(self.reu) - length, f"a fetch from ${reu:06X}"
         ram[c64 : c64 + length] = self.reu[start : start + length]
         c64, reu = c64 + length, reu + length
         ram[REU.C64_ADDR_LO], ram[REU.C64_ADDR_HI] = c64 & 0xFF, c64 >> 8

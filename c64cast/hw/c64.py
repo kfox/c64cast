@@ -205,7 +205,7 @@ class REU:
     C64_ADDR_HI: Final = 0xDF03  # main RAM dest/src HI
     REU_ADDR_LO: Final = 0xDF04  # REU offset LO (24-bit)
     REU_ADDR_MI: Final = 0xDF05  # REU offset MI
-    REU_ADDR_HI: Final = 0xDF06  # REU offset HI
+    REU_ADDR_HI: Final = 0xDF06  # REU offset HI; an Ultimate reads it back as (bank & 7) | $F8
     LENGTH_LO: Final = 0xDF07  # transfer length LO (decremented in flight!)
     LENGTH_HI: Final = 0xDF08  # transfer length HI
     IRQ_MASK: Final = 0xDF09

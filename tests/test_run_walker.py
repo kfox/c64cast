@@ -40,8 +40,15 @@ _STATE = FRAME_TRACKER_ADDR + KAWARI_DELTA_OFF_STATE
 _VBLANK = 251
 # The REU links: an Ultimate's, a TeensyROM+'s, whose short chunks and
 # register read-backs the walker is built with there, and an Ultimate's with
-# no NMI audio to keep its halts short.
-LINKS = ((40, False), (20, True), (REU_CHUNK_BYTES_MAX, False))
+# no NMI audio to keep its halts short. Only the TeensyROM+ reads the REU's
+# bank back as written.
+LINKS = ((40, False, True), (20, True, False), (REU_CHUNK_BYTES_MAX, False, True))
+
+
+def ultimate_bank_readback(bank: int) -> int:
+    """What an Ultimate's REU returns for $DF06, measured on an Ultimate II+
+    with a 16 MB REU."""
+    return bank & 0x07 | 0xF8
 
 
 class _C64:
@@ -52,11 +59,18 @@ class _C64:
     in the picture. It finishes after `copy_reads` reads of the count, and
     `copy_cycles_per_byte` cycles a byte after it started, or between fields.
     `irq_cycles` lists each field's 6502 cycles plus the cycles its REU
-    transfers halted the CPU."""
+    transfers halted the CPU. An `ultimate` REU reads its bank register back
+    as an Ultimate's does."""
 
     def __init__(
-        self, *, chunk_bytes: int = 40, verify: bool = False, copy_cycles_per_byte: float = 0.0
+        self,
+        *,
+        chunk_bytes: int = 40,
+        verify: bool = False,
+        ultimate: bool = True,
+        copy_cycles_per_byte: float = 0.0,
     ):
+        self.ultimate = ultimate
         self.ram = bytearray(0x10000)
         self.reu = bytearray(KAWARI_REU_SLOTS * KAWARI_REU_SLOT_STRIDE)
         self.vram = bytearray(0x10000)
@@ -101,6 +115,8 @@ class _C64:
         mem.subscribe_to_read([kawari.DMA_COUNT, kawari.DMA_COUNT + 1], self._count)
         mem.subscribe_to_write(range(0xD02F, 0xD040), self._register)
         mem.subscribe_to_write([REU.COMMAND], self._reu_command)
+        if self.ultimate:
+            mem.subscribe_to_read([REU.REU_ADDR_HI], lambda a: ultimate_bank_readback(self.ram[a]))
         self._halted = 0
         mpu = self._mpu = MPU(memory=mem)
         mpu.pc = BANK_SWAP_IRQ_HANDLER_ADDR
@@ -178,6 +194,7 @@ class _C64:
         length = ram[REU.LENGTH_LO] | ram[REU.LENGTH_HI] << 8
         assert 0 < length <= 0xFF, "a transfer longer than one chunk"
         start = reu - KAWARI_REU_BASE
+        assert 0 <= start <= len(self.reu) - length, f"a fetch from ${reu:06X}"
         ram[c64 : c64 + length] = self.reu[start : start + length]
         self._halted += length
         c64, reu = c64 + length, reu + length
@@ -227,10 +244,10 @@ def _video(seed: int, frames: int, *, changes: int) -> list[bytes]:
 
 class ApplyTest(unittest.TestCase):
     def test_every_frame_shows_as_frame_delta_applies_it(self):
-        for chunk_bytes, verify in LINKS:
+        for chunk_bytes, verify, ultimate in LINKS:
             for seed, changes in ((1, 3), (2, 400), (3, 3000), (4, 12000)):
                 with self.subTest(chunk_bytes=chunk_bytes, seed=seed, changes=changes):
-                    machine = _C64(chunk_bytes=chunk_bytes, verify=verify)
+                    machine = _C64(chunk_bytes=chunk_bytes, verify=verify, ultimate=ultimate)
                     machine.copy_reads = 30
                     host = _Host(machine)
                     for frame in _video(seed, 8, changes=changes):
@@ -350,6 +367,18 @@ class ResumeTest(unittest.TestCase):
         self.assertGreater(fields, 2)
         self.assertEqual(machine.shown(), frames[2])
 
+    def test_walks_resumed_in_every_slot_stay_in_the_slots_bank(self):
+        """An Ultimate's REU reads its bank back wrong once the bank is past
+        7, and every slot's is."""
+        machine = _C64()
+        host = _Host(machine, max_runs=300)
+        frames = _video(17, KAWARI_REU_SLOTS + 2, changes=4000)
+        self.assertGreater(kawari_reu_slot(0) >> 16, 0x07)
+        for frame in frames:
+            host.send(frame)
+            self.assertGreater(machine.until_idle(), 2)
+            self.assertEqual(machine.shown(), frame)
+
     def test_a_copy_still_running_stops_the_walk_until_a_later_field(self):
         machine = _C64()
         machine.copy_reads = 10_000
@@ -389,11 +418,12 @@ class BudgetTest(unittest.TestCase):
         """Scattered small runs spend the budget, and the longest runs
         follow, so some IRQ ends on a longest run begun just short of it.
         The Kawari copies at its own pace, which the longest chunks outrun."""
-        for chunk_bytes, verify in LINKS:
+        for chunk_bytes, verify, ultimate in LINKS:
             with self.subTest(chunk_bytes=chunk_bytes):
                 machine = _C64(
                     chunk_bytes=chunk_bytes,
                     verify=verify,
+                    ultimate=ultimate,
                     copy_cycles_per_byte=KAWARI_COPY_CYCLES_PER_BYTE,
                 )
                 host = _Host(machine)

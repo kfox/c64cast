@@ -23,7 +23,8 @@ from c64cast.video import frame_delta
 
 # The walker's own bytes, from the address it is given.
 RUNS_LEFT = 0  # u16: the caller fetches the payload header's RUN_COUNT here
-REU_POINTER = 2  # 3 bytes: the next payload byte to fetch
+REU_POINTER = 2  # u16: the next payload byte to fetch, within its bank
+REU_BANK = 4  # the payload's REU bank, which the caller stores
 RUN = 5  # the run being applied: its frame_delta run header
 STAGED = RUN + frame_delta.RUN_HEADER_BYTES  # u16: where its bytes were staged
 PENDING = STAGED + 2  # nonzero while a staged run waits for the sink
@@ -68,7 +69,11 @@ class RunWalker:
     of up to `max_run_bytes` in `areas`, and fetching them from the REU in
     `chunk_bytes` pieces. A call stops once it has fetched `budget_bytes`,
     each run counting `run_cost_bytes` more than its length for the work
-    around it."""
+    around it.
+
+    A payload lies within one 64 KiB REU bank, whose number the caller
+    stores at `bank` before `begin`: an Ultimate's REU reads $DF06 back as
+    `(bank & 7) | $F8`, so the walk never takes its bank from the REU."""
 
     state: int
     areas: tuple[int, int]
@@ -101,17 +106,19 @@ class RunWalker:
     def staged(self) -> int:
         return self.state + STAGED
 
+    @property
+    def bank(self) -> int:
+        return self.state + REU_BANK
+
     def begin(self) -> str:
         """Source that starts a walk at the run the REU's address register
-        names, with `runs_left` already set."""
+        names within `bank`, with `runs_left` and `bank` already set."""
         s = self.state
         return f"""
             LDA ${REU.REU_ADDR_LO:04X}
             STA ${s + REU_POINTER:04X}
             LDA ${REU.REU_ADDR_MI:04X}
             STA ${s + REU_POINTER + 1:04X}
-            LDA ${REU.REU_ADDR_HI:04X}
-            STA ${s + REU_POINTER + 2:04X}
             LDA #$00
             STA ${s + PENDING:04X}
             STA ${s + STAGED:04X}
@@ -137,8 +144,8 @@ class RunWalker:
             {held(REU.REU_ADDR_LO, "ptr_lo")}
             LDA ${s + REU_POINTER + 1:04X}
             {held(REU.REU_ADDR_MI, "ptr_mi")}
-            LDA ${s + REU_POINTER + 2:04X}
-            {held(REU.REU_ADDR_HI, "ptr_hi")}
+            LDA ${self.bank:04X}
+            {held(REU.REU_ADDR_HI, "bank")}
             LDA #$00
             {held(REU.LENGTH_HI, "len_hi")}
             LDA #${budget & 0xFF:02X}
@@ -228,7 +235,5 @@ class RunWalker:
             STA ${s + REU_POINTER:04X}
             LDA ${REU.REU_ADDR_MI:04X}
             STA ${s + REU_POINTER + 1:04X}
-            LDA ${REU.REU_ADDR_HI:04X}
-            STA ${s + REU_POINTER + 2:04X}
             JMP {out}
         """
