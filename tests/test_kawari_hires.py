@@ -891,7 +891,24 @@ class UltimatePushTest(unittest.TestCase):
         self.assertIn(f"{frame_delta.header(payload).runs} runs", line)
         self.assertIn(f"{pace.fields} fields", line)
         self.assertIn(f"{pace.interval_s * 1e3:.1f} ms", line)
-        self.assertTrue(logs.records[0].levelname == "DEBUG")
+        self.assertIn("(keyframe)", line)
+        self.assertEqual(logs.records[0].levelname, "DEBUG")
+
+    def test_a_delta_frame_is_logged_without_the_keyframe_mark(self):
+        self._set_up()
+        base = _picture(self.mode, 68)
+        for picture in (base, _picture(self.mode, 69)):
+            self.mode.push(self.api, picture)
+            self._until_shown(picture)
+        self.clock.now += 60.0
+        self.clock.step = 0.0
+        changed = base["pixels"].copy()
+        changed[:40] ^= 0xFF
+        with self.assertLogs("c64cast.video.modes.kawari_hires", "DEBUG") as logs:
+            self.mode.push(self.api, {"pixels": changed})
+        self.assertFalse(frame_delta.header(self.machine.payloads[-1]).keyframe)
+        (line,) = logs.output
+        self.assertNotIn("keyframe", line)
 
     def test_the_c64_never_writes_the_armed_number(self):
         self._set_up()
