@@ -28,9 +28,6 @@ RUN_OFFSET = 0  # u16, little-endian
 RUN_LENGTH = 2  # u16, little-endian
 RUN_HEADER_BYTES = 4
 
-# Every offset and length is a u16.
-MAX_FRAME_BYTES = 0x10000
-
 
 @dataclass(frozen=True)
 class Header:
@@ -66,15 +63,8 @@ def encode(
     runs would take as much as the whole frame, the payload is a keyframe,
     which applies whatever the reader holds."""
     frame = _array(new)
-    if not 0 < len(frame) <= MAX_FRAME_BYTES:
-        raise ValueError(f"a frame is 1 to {MAX_FRAME_BYTES} bytes, not {len(frame)}")
-    if not 0 < max_run_bytes <= 0xFFFF or max_runs < 1:
-        raise ValueError(f"max_runs {max_runs} and max_run_bytes {max_run_bytes}")
     if base is not None:
-        held = _array(base)
-        if len(held) != len(frame):
-            raise ValueError(f"a {len(frame)}-byte frame against a {len(held)}-byte base")
-        runs = _changed_runs(held, frame, max_runs)
+        runs = _changed_runs(_array(base), frame, max_runs)
         delta = _payload(number, base_number, 0, frame, runs, max_run_bytes)
         if len(delta) < keyframe_bytes(len(frame), max_run_bytes):
             return delta

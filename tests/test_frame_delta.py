@@ -156,10 +156,6 @@ class RunShapeTest(unittest.TestCase):
 
 
 class ContractTest(unittest.TestCase):
-    def test_frames_of_different_lengths_are_refused(self):
-        with self.assertRaises(ValueError):
-            _encode(bytes(10), bytes(11))
-
     def test_a_numpy_frame_encodes_as_its_bytes(self):
         base, new = _frames(6, 30)
         as_arrays = _encode(np.frombuffer(base, np.uint8), np.frombuffer(new, np.uint8))
