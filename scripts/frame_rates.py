@@ -48,7 +48,7 @@ _OPTIONAL = ("format", "fps", "firmware", "source")
 
 # The dataviz reference palette's first three categorical slots, which pass
 # its color-vision checks together on the site's light and dark surfaces.
-# docs/shared/site.css carries the dark-mode steps.
+# docs/shared/site.css repeats them and carries the dark-mode steps.
 SERIES = {"none": "#257de0", "dac": "#f47230", "sampler": "#00b894"}
 INK = "#111111"
 MUTED = "#56606a"

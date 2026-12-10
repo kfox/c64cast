@@ -380,8 +380,8 @@ What the budget above comes to on real hardware: the frames a second each
 platform has shown for a display mode and an audio path. Every number was
 taken on a machine, not computed, and carries the date it was written down;
 the online edition of this guide shows the conditions behind each one. A
-range runs from a clip where nearly every byte of the picture changes to one
-where little does. A clip never plays faster than its own frame rate.
+range spans the clips measured. A clip never plays faster than its own frame
+rate.
 
 ![Figure 5-2. Video frame rates measured on each platform, by display mode and audio. A pale extension marks a range.](img/fig-5-2-frame-rates.svg)
 

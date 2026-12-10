@@ -587,7 +587,8 @@ figcaption {
 
 /* An inlined SVG chart (scripts/frame_rates.py) and the filters and tooltip
  * chart.js adds. The SVG's own fills are the light steps, for the PDF; the
- * series colors here are the dark steps of the same palette. */
+ * site recolors by class, so the light steps here must match SERIES in
+ * scripts/frame_rates.py. */
 figure.chart {
   --series-none: #257de0;
   --series-dac: #f47230;

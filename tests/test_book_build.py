@@ -333,6 +333,13 @@ class BlockConversionTest(unittest.TestCase):
         out = convert("![A caption.](img/logo-cover.png)").strip()
         self.assertIn('#screenshot("/docs/guide/img/logo-cover.png"', out)
 
+    def test_an_svg_figure_is_set_as_a_chart(self):
+        out = convert(
+            "![A caption.](img/fig-5-2-frame-rates.svg)",
+            path=_DOCS / "reference" / "99-test.md",
+        )
+        self.assertIn('#chart("/docs/reference/img/fig-5-2-frame-rates.svg"', out)
+
     def test_missing_figure_is_rejected(self):
         with self.assertRaises(bd.BookError) as ctx:
             convert("![A caption.](img/does-not-exist.png)")
