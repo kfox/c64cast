@@ -11,8 +11,9 @@ from typing import Any, ClassVar, NamedTuple
 
 import numpy as np
 
-from c64cast.hw.backend import C64Backend
-from c64cast.hw.c64 import VIC
+from c64cast.audio.sampler import SAMPLER_LINK_BUDGET
+from c64cast.hw.backend import C64Backend, HardwareProfile
+from c64cast.hw.c64 import VIC, cpu_clock, cycles_per_frame
 from c64cast.hw.kawari import (
     DMA_COUNT,
     DMA_WAIT_S,
@@ -22,20 +23,26 @@ from c64cast.hw.kawari import (
     dram_copy_spans,
 )
 from c64cast.hw.spans import Span, changed_spans
+from c64cast.video import frame_delta
 from c64cast.video.modes_irq import (
     FRAME_TRACKER_ADDR,
+    KAWARI_DELTA_OFF_ARMED,
+    KAWARI_DELTA_OFF_HOLD,
+    KAWARI_DELTA_TRACKER_LEN,
+    KAWARI_DELTA_WALKER_ADDR,
     KAWARI_HIRES_FLIP_IRQ_HANDLER,
     KAWARI_HIRES_TRACKER_LEN,
     KAWARI_HIRES_TRACKER_OFF_READY,
-    KAWARI_PART_BYTES,
-    KAWARI_SEQ_OFF_ARMED,
-    KAWARI_SEQ_OFF_HOLD,
-    KAWARI_SEQ_TRACKER_LEN,
+    KAWARI_MAX_RUN_BYTES,
+    KAWARI_RUN_COST_BYTES,
     arming_span,
+    bank_swap_chunk_size,
     install_bank_swap_irq,
+    kawari_delta_code,
+    kawari_delta_tracker,
+    kawari_irq_budget_bytes,
+    kawari_reu_fits,
     kawari_reu_slot,
-    kawari_sequencer_irq_handler,
-    kawari_sequencer_tracker,
     mask_irq_sources,
     uninstall_bank_swap_irq,
 )
@@ -55,13 +62,25 @@ PART_COPY_S = 0.0125
 _READY_ADDR = FRAME_TRACKER_ADDR + KAWARI_HIRES_TRACKER_OFF_READY
 # Display on, 25 rows, the kernal's text-mode default.
 _D011_TEXT = 0x1B
-_ARMED_ADDR = FRAME_TRACKER_ADDR + KAWARI_SEQ_OFF_ARMED
-_HOLD_ADDR = FRAME_TRACKER_ADDR + KAWARI_SEQ_OFF_HOLD
-# How long a field's step that started before the hold landed can still use
-# the Kawari's registers: a part's REU fetch and its copy take most of two
-# fields at 50 Hz, and the flush ahead of this wait has seen the hold land.
+_ARMED_ADDR = FRAME_TRACKER_ADDR + KAWARI_DELTA_OFF_ARMED
+_HOLD_ADDR = FRAME_TRACKER_ADDR + KAWARI_DELTA_OFF_HOLD
+# How long an IRQ that started before the hold landed can still use the
+# Kawari's registers: the walk and the copy it starts last fit in a field at
+# 50 Hz, and the flush ahead of this wait has seen the hold land.
 HOLD_SETTLE_S = 0.06
-assert PART_BYTES == KAWARI_PART_BYTES
+# A TeensyROM+ drives a Kawari's copies from the host at about 20 kawari160
+# frames a second, and nothing has yet measured the REU path there against
+# that. True sends its frames through the REU, where the REU fits them.
+REU_TRANSPORT_ON_TEENSYROM = False
+# Through the REU a delta applies to the frame two before it, so a block that
+# missed a frame stays wrong until a keyframe reaches it. Every this many
+# frames, each block gets one.
+KEYFRAME_INTERVAL = 16
+# Each run costs the C64 what about KAWARI_RUN_COST_BYTES more bytes do, so
+# past this many the narrowest gaps between runs are sent instead.
+KAWARI_MAX_RUNS = 128
+# What the sampler's audio may take of the link.
+VIDEO_LINK_SHARE = 1 - SAMPLER_LINK_BUDGET
 
 
 class FramePart(NamedTuple):
@@ -77,13 +96,15 @@ class FramePart(NamedTuple):
 class KawariHiresDisplayMode(PackedPixelDisplayMode):
     """Each pixel any of the 16 colors, from a Kawari's video memory.
 
-    A frame crosses C64 RAM in parts of up to `PART_BYTES`, and the Kawari copies each
-    into whichever of two video memory blocks is off screen; a raster IRQ then
-    flips to it. A frame the same as the last one is not sent again.
+    A frame goes into whichever of two video memory blocks is off screen, and
+    a raster IRQ then flips to it. A frame the same as the last one is not
+    sent again.
 
-    Over a TeensyROM+ the host stages each part and waits on its copy. Over an
-    Ultimate, which cannot read the C64 while a picture plays, the host only
-    writes whole frames into the REU, and the C64 copies and flips them itself."""
+    Over a TeensyROM+ a frame crosses C64 RAM in parts of up to `PART_BYTES`,
+    and the host stages each part and waits on its copy. Over an Ultimate,
+    which cannot read the C64 while a picture plays, the host writes the runs
+    a frame changed into the REU (`frame_delta`), and the C64 copies and flips
+    them itself (`modes_irq.kawari_delta_code`)."""
 
     hires_mode: ClassVar[int]
     # The two values of $D038 the picture flips between, and how much video
@@ -105,6 +126,13 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
         self._api: C64Backend | None = None
         self._c64_copies = False
         self._frame_number = 0
+        # Through the REU: the frames armed last, by number, while a delta
+        # can still be based on them.
+        self._armed_frames: dict[int, np.ndarray] = {}
+        self._keyframes_due = 0
+        self._since_keyframes = 0
+        self._link_free_at = 0.0
+        self._irq_budget_bytes = 0
 
     @property
     def frame_bytes(self) -> int:
@@ -123,8 +151,8 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
                 f"display = '{self.name}' needs a VIC-II Kawari with its hires modes, "
                 "and none was found on this machine"
             )
-        c64_copies = api.profile.family == "ultimate"
-        if c64_copies:
+        c64_copies = reu_transport(api.profile)
+        if api.profile.family == "ultimate":
             _require_an_enabled_reu(api, self.name)
         elif api.profile.family != "tr":
             raise RuntimeError(
@@ -136,6 +164,7 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
         self._hooked = True
         self._shown = 0
         self._frame_number = 0
+        self._link_free_at = 0.0
         self._forget_frames()
         self._armed = False
         self._palette_cue = 0
@@ -157,14 +186,21 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
                 audio_pump_active=False,
             )
             return
+        chunk_bytes = bank_swap_chunk_size(api.profile)
+        code = kawari_delta_code(
+            self.blocks,
+            self.block_bytes,
+            chunk_bytes=chunk_bytes,
+            verify=api.profile.reu_register_writes_unreliable,
+        )
+        self._irq_budget_bytes = kawari_irq_budget_bytes(chunk_bytes)
+        api.write_memory_file(f"{KAWARI_DELTA_WALKER_ADDR:04X}", code.walker)
         install_bank_swap_irq(
             api,
-            kawari_sequencer_irq_handler(
-                self.frame_bytes // PART_BYTES, self.blocks, self.block_bytes
-            ),
-            KAWARI_SEQ_TRACKER_LEN,
+            code.handler,
+            KAWARI_DELTA_TRACKER_LEN,
             audio_pump_active=False,
-            tracker_init=kawari_sequencer_tracker(self.blocks[self._shown]),
+            tracker_init=kawari_delta_tracker(self.blocks[self._shown]),
         )
         found.copies_driven_by_the_c64(self._copies_held)
 
@@ -218,21 +254,53 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
         self._shown = hidden
 
     def _push_through_the_reu(self, api: C64Backend, pixels: np.ndarray) -> None:
-        """Write the frame into the next REU slot and arm its number. The
-        C64 takes the newest number whenever it has shown the last frame it
-        took, so a frame the host outran is dropped there, never torn."""
+        """Write the runs that turn the frame two before into this one into
+        the next REU slot, in one write, and arm its number. A frame that
+        comes before the link and the C64 are done with the last is dropped."""
         assert self._kawari is not None
-        if self._sent is not None and np.array_equal(self._sent, pixels):
+        newest = self._armed_frames.get(self._frame_number)
+        if newest is not None and np.array_equal(newest, pixels):
             return
-        self._sent = None
+        now = time.monotonic()
+        if now < self._link_free_at:
+            return
+        if self._since_keyframes >= KEYFRAME_INTERVAL:
+            self._keyframes_due = len(self.blocks)
+            self._since_keyframes = 0
         number = (self._frame_number + 1) & 0xFF
+        base_number = (number - 2) & 0xFF
+        base = None if self._keyframes_due else self._armed_frames.get(base_number)
+        payload = frame_delta.encode(
+            base,
+            pixels,
+            number=number,
+            base_number=base_number,
+            max_runs=KAWARI_MAX_RUNS,
+            max_run_bytes=KAWARI_MAX_RUN_BYTES,
+        )
         mark = api.write_loss_mark()
         with self._kawari.frame_copies():
-            api.reu_write(kawari_reu_slot(number), pixels.tobytes())
+            api.reu_write(kawari_reu_slot(number), payload)
             api.write_memory(f"{_ARMED_ADDR:04X}", f"{number:02X}")
         self._frame_number = number
-        if not api.writes_lost_since(mark):
-            self._sent = pixels.copy()
+        self._link_free_at = now + self._frame_interval_s(api.profile, payload)
+        if api.writes_lost_since(mark):
+            self._forget_frames()
+            return
+        previous = (number - 1) & 0xFF
+        self._armed_frames = {n: f for n, f in self._armed_frames.items() if n == previous}
+        self._armed_frames[number] = pixels.copy()
+        self._since_keyframes += 1
+        self._keyframes_due = max(0, self._keyframes_due - 1)
+
+    def _frame_interval_s(self, profile: HardwareProfile, payload: bytes) -> float:
+        """How long the link takes to carry `payload` and its arming within
+        its share, or the C64 to apply it and flip, whichever is longer."""
+        link_s = (profile.write_cost_s(len(payload)) + profile.write_cost_s(1)) / VIDEO_LINK_SHARE
+        work = len(payload) + frame_delta.header(payload).runs * KAWARI_RUN_COST_BYTES
+        fields = -(-work // self._irq_budget_bytes) + 1
+        c64_s = fields * cycles_per_frame(profile.system) / cpu_clock(profile.system)
+        return max(link_s, c64_s)
 
     @contextmanager
     def _copies_held(self) -> Iterator[None]:
@@ -255,6 +323,8 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
 
     def _forget_frames(self) -> None:
         self._sent = self._hidden_frame = None
+        self._armed_frames = {}
+        self._since_keyframes = 0
 
     def _parts(self, api: C64Backend, pixels: np.ndarray) -> list[FramePart]:
         """What has to be staged and copied to turn the hidden block into
@@ -298,6 +368,20 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
             return
         self._failure_logged = True
         log.warning("%s: a copy into the Kawari's video memory did not finish", self.name)
+
+
+def reu_transport(profile: HardwareProfile) -> bool:
+    """Whether frames cross as runs written to the REU, which the C64 applies
+    itself, rather than as parts the host stages and copies."""
+    if profile.family == "ultimate":
+        return True
+    return (
+        REU_TRANSPORT_ON_TEENSYROM
+        and profile.family == "tr"
+        and profile.supports_reu
+        and profile.reu_size_bytes is not None
+        and kawari_reu_fits(profile.reu_size_bytes)
+    )
 
 
 def _require_an_enabled_reu(api: C64Backend, name: str) -> None:

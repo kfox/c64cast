@@ -58,7 +58,8 @@ first eight. If gradients look banded, try `dither_strength = 0.5` under
 is a Kawari. The Kawari draws a 160×200 picture of its own in which every
 pixel may be any of the sixteen colors, with no cells at all, and the
 sixteen themselves are fitted to each shot of a video. It is a
-choice you make by name, connected through a TeensyROM+; `random` and
+choice you make by name, connected through a TeensyROM+ or an
+Ultimate II+; `random` and
 quick playback never pick it, and a scene that asks for it on any other
 machine is skipped with a message saying why. The Kawari's own picture
 hides the ordinary screen, so text overlays are not available on it.

@@ -184,10 +184,12 @@ from the Kawari's own 64K of video memory. The frame is staged in C64
 memory, where only the bytes that changed are sent, and copied into the
 Kawari; the picture flips between two copies in the border, so it never
 tears. Video runs at 14 to 20 frames a second with audio. Each shot gets
-sixteen colors of its own unless `hardware_palette` is `"off"`. It
-runs only through a TeensyROM+ — every copy is waited on by reading the
-machine — and only when chosen by name. Without a Kawari, or on another
-connection, the scene is skipped at setup with the reason. The Kawari's
+sixteen colors of its own unless `hardware_palette` is `"off"`. It runs
+through a TeensyROM+, where every copy is waited on by reading the
+machine, or through an Ultimate II+ with its REU on, where the changed
+bytes go into the REU and the C64 copies them in on its own, and only
+when chosen by name. Without a Kawari, or on another connection, the
+scene is skipped at setup with the reason. The Kawari's
 picture hides the character screen, so text overlays refuse it, and it
 takes `dither`, `dither_strength`, `color_match` and the `[color]`
 shaping keys but has no cells for `palette_mode` or `cell_strategy` to

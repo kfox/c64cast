@@ -589,25 +589,6 @@ class CommitBudgetTest(unittest.TestCase):
         last = max(own)
         self.assertLessEqual(last, latest_safe_read_line(worst_case_cycles(own[last])))
 
-    def test_a_kawari_sequencer_flips_before_the_picture(self):
-        """The flip after a frame's last part, over an Ultimate. The fetch it
-        starts next writes only to the hidden block."""
-        for parts, blocks, block_bytes in ((2, (1, 2), 0x4000), (4, (0, 1), 0x8000)):
-            handler = modes_irq.kawari_sequencer_irq_handler(parts, blocks, block_bytes)
-
-            def prime(mem, parts=parts):
-                mem[FRAME_TRACKER_ADDR + modes_irq._KAWARI_SEQ_OFF_STEP] = parts + 1
-
-            flips = {}
-            for line in range(FIRST_BADLINE):
-                stamps = [t for n, t in run_commit(handler, prime=prime, line=line) if n == "d038"]
-                if stamps:
-                    flips[line] = stamps[0]
-            with self.subTest(parts=parts):
-                last = max(flips)
-                self.assertEqual(sorted(flips), list(range(last + 1)))
-                self.assertLessEqual(last, latest_safe_read_line(worst_case_cycles(flips[last])))
-
     def test_a_kawari_delta_sequencer_flips_before_the_picture(self):
         """The flip after a frame's runs are applied. The walk it starts next
         writes only to the hidden block."""
