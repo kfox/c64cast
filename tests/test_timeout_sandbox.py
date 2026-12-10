@@ -174,6 +174,20 @@ class WatchdogTest(unittest.TestCase):
 
         self.assertTrue(free, "the watchdog held the registry lock across the stderr write")
 
+    def test_a_test_that_fakes_the_clock_moves_no_deadline(self):
+        """A test patching `time.monotonic` with a clock a minute ahead on every
+        read set off the watchdog in the middle of an ordinary run."""
+        watched = _timeout_sandbox._Watched(self.id(), time.monotonic() + 30.0)
+        with _timeout_sandbox._lock:
+            _timeout_sandbox._running[_UNUSED_IDENT] = watched
+        self.addCleanup(_timeout_sandbox._running.pop, _UNUSED_IDENT, None)
+        with (
+            patch.object(time, "monotonic", return_value=time.monotonic() + 3600.0),
+            patch.object(_timeout_sandbox, "_DUMP_STREAM", None),
+        ):
+            _timeout_sandbox.tick()
+        self.assertFalse(watched.fired)
+
 
 class ArmedTest(unittest.TestCase):
     """The guard is only worth anything if every test in the run is wearing

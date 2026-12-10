@@ -115,6 +115,11 @@ _RETRY_S = 5.0
 #: deliberate timeout it drives out of the run's output.
 _DUMP_STREAM: TextIO | None = sys.__stderr__
 
+# Bound once: a test that patches the `time` module's clock or sleep for the
+# code under test would otherwise move every deadline the watchdog keeps.
+_monotonic = time.monotonic
+_sleep = time.sleep
+
 _lock = threading.Lock()
 _running: dict[int, _Watched] = {}
 _cap_s = 0.0
@@ -269,7 +274,7 @@ def tick() -> None:
     than waiting on the thread.
     """
     try:
-        for test_id, stream in _fire_overdue(time.monotonic()):
+        for test_id, stream in _fire_overdue(_monotonic()):
             report(test_id, stream)
     except Exception:
         return
@@ -277,7 +282,7 @@ def tick() -> None:
 
 def _watch() -> None:
     while True:
-        time.sleep(_TICK_S)
+        _sleep(_TICK_S)
         tick()
 
 
@@ -320,7 +325,7 @@ def arm() -> None:
 
     def run(self: unittest.TestCase, result: Any = None) -> Any:
         ident = threading.get_ident()
-        watched = _Watched(self.id(), time.monotonic() + _cap_s)
+        watched = _Watched(self.id(), _monotonic() + _cap_s)
         with _lock:
             # A TestCase driven from inside another test — how the sandbox
             # tests exercise the armed machinery — is part of the outer test's
