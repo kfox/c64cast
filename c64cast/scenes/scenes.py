@@ -494,6 +494,7 @@ class Scene:
                 self.audio.set_scene_rate(self.dac_pacing.sample_rate, display)
             self.audio.set_pre_emphasis(self.pre_emphasis)
         if self.display_mode is not None:
+            self.display_mode.nmi_audio = isinstance(self.audio, AudioStreamer)
             self.display_mode.setup(self.api)
         mode_name = type(self.display_mode).__name__ if self.display_mode is not None else "none"
         fps_str = f"{self.target_fps:.0f}fps" if self.target_fps else "auto-fps"

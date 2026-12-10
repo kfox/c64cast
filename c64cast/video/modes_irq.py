@@ -19,6 +19,7 @@ See docs/architecture/video-color.md#modes_irqpy--c64-side-irq-handlers--reu-pus
 from __future__ import annotations
 
 import logging
+import math
 import time
 from functools import cache
 from typing import NamedTuple
@@ -34,6 +35,7 @@ from c64cast.hw.c64 import (
     CIA1,
     CIA2,
     CYCLES_PER_FRAME_NTSC,
+    CYCLES_PER_FRAME_PAL,
     KERNAL,
     NMI_SAFE_MIN_PERIOD_CYCLES,
     RASTER_COMMIT_LAST_SAFE_LINE,
@@ -477,11 +479,24 @@ assert halt_quantum_bytes(NMI_SAFE_MIN_PERIOD_CYCLES) >= BANK_SWAP_CHUNK_SIZE, (
 )
 
 
+# The longest REC a one-byte length can name.
+REU_CHUNK_BYTES_MAX = 0xFF
+
+
 def bank_swap_chunk_size(profile: HardwareProfile) -> int:
     """The REC chunk the bank-swap dispatchers copy in over `profile`'s link."""
     if profile.reu_short_chunks:
         return BANK_SWAP_CHUNK_SIZE_SHORT
     return BANK_SWAP_CHUNK_SIZE
+
+
+def reu_chunk_bytes(profile: HardwareProfile, *, nmi_audio: bool) -> int:
+    """The REC chunk a C64-driven REU copy uses over `profile`'s link: one
+    whose halt an NMI audio player can sit out when `nmi_audio`, and
+    otherwise the longest."""
+    if nmi_audio:
+        return bank_swap_chunk_size(profile)
+    return REU_CHUNK_BYTES_MAX
 
 
 def _chunk_loops(name: str, chunks: int, chunk_bytes: int, *, verify: bool) -> str:
@@ -1233,16 +1248,31 @@ assert all(area >> 14 == 1 for area in KAWARI_STAGING_AREAS)
 KAWARI_IRQ_CYCLES = CYCLES_PER_FRAME_NTSC * 3 // 4
 # Measured in py65 (tests/test_run_walker.py): each REU chunk's register
 # writes, beyond the cycle per byte the transfer halts the CPU, and a run's
-# fetch and copy setup in the bytes staging would take the same time.
+# fetch and copy setup.
 _KAWARI_CHUNK_CYCLES = 49
-KAWARI_RUN_COST_BYTES = 112
+_KAWARI_RUN_CYCLES = 250
+# The Kawari copies about 11.5 KB a frame (docs/architecture/hardware-io.md).
+# Counted against the longer PAL frame, it holds on either system.
+KAWARI_COPY_CYCLES_PER_BYTE = CYCLES_PER_FRAME_PAL / 11_500
+
+
+def _kawari_cycles_per_byte(chunk_bytes: int) -> float:
+    """A walk fetches a run while the Kawari copies the one before, so a byte
+    takes whichever of the two is slower."""
+    return max(1 + _KAWARI_CHUNK_CYCLES / chunk_bytes, KAWARI_COPY_CYCLES_PER_BYTE)
+
+
+def kawari_run_cost_bytes(chunk_bytes: int) -> int:
+    """What a run costs the C64 beyond its bytes, as the bytes it could have
+    walked in that time."""
+    return math.ceil(_KAWARI_RUN_CYCLES / _kawari_cycles_per_byte(chunk_bytes))
 
 
 def kawari_irq_budget_bytes(chunk_bytes: int) -> int:
     """The bytes a walk stages before it stops, so that it stops within
     KAWARI_IRQ_CYCLES though its last run is the longest."""
-    per_byte = 1 + _KAWARI_CHUNK_CYCLES / chunk_bytes
-    return int(KAWARI_IRQ_CYCLES / per_byte) - KAWARI_MAX_RUN_BYTES - KAWARI_RUN_COST_BYTES
+    walked = int(KAWARI_IRQ_CYCLES / _kawari_cycles_per_byte(chunk_bytes))
+    return walked - KAWARI_MAX_RUN_BYTES - kawari_run_cost_bytes(chunk_bytes)
 
 
 # The C64's: the number it took last, what it is doing with it, the block on
@@ -1276,7 +1306,7 @@ def kawari_run_walker(*, chunk_bytes: int, verify: bool) -> RunWalker:
         max_run_bytes=KAWARI_MAX_RUN_BYTES,
         chunk_bytes=chunk_bytes,
         budget_bytes=kawari_irq_budget_bytes(chunk_bytes),
-        run_cost_bytes=KAWARI_RUN_COST_BYTES,
+        run_cost_bytes=kawari_run_cost_bytes(chunk_bytes),
         verify=verify,
     )
 

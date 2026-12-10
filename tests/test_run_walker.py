@@ -4,6 +4,7 @@ payloads applied by a 6502, checked against frame_delta.apply."""
 from __future__ import annotations
 
 import unittest
+from typing import Any
 
 import numpy as np
 
@@ -13,6 +14,7 @@ from c64cast.video import frame_delta
 from c64cast.video.modes_irq import (
     BANK_SWAP_IRQ_HANDLER_ADDR,
     FRAME_TRACKER_ADDR,
+    KAWARI_COPY_CYCLES_PER_BYTE,
     KAWARI_DELTA_MAX_LAG,
     KAWARI_DELTA_OFF_ARMED,
     KAWARI_DELTA_OFF_HOLD,
@@ -23,6 +25,7 @@ from c64cast.video.modes_irq import (
     KAWARI_REU_BASE,
     KAWARI_REU_SLOT_STRIDE,
     KAWARI_REU_SLOTS,
+    REU_CHUNK_BYTES_MAX,
     kawari_delta_code,
     kawari_delta_tracker,
     kawari_reu_slot,
@@ -35,9 +38,10 @@ _ARMED = FRAME_TRACKER_ADDR + KAWARI_DELTA_OFF_ARMED
 _HOLD = FRAME_TRACKER_ADDR + KAWARI_DELTA_OFF_HOLD
 _STATE = FRAME_TRACKER_ADDR + KAWARI_DELTA_OFF_STATE
 _VBLANK = 251
-# The REU links: an Ultimate's, and a TeensyROM+'s, whose short chunks and
-# register read-backs the walker is built with there.
-LINKS = ((40, False), (20, True))
+# The REU links: an Ultimate's, a TeensyROM+'s, whose short chunks and
+# register read-backs the walker is built with there, and an Ultimate's with
+# no NMI audio to keep its halts short.
+LINKS = ((40, False), (20, True), (REU_CHUNK_BYTES_MAX, False))
 
 
 class _C64:
@@ -45,17 +49,24 @@ class _C64:
 
     A Kawari copy reads its staging area when it finishes, not when it
     starts, so a walker that overwrote an area under a running copy shows
-    in the picture. It finishes after `copy_reads` reads of the count, or
-    between fields. `irq_cycles` lists each field's 6502 cycles plus the
-    cycles its REU transfers halted the CPU."""
+    in the picture. It finishes after `copy_reads` reads of the count, and
+    `copy_cycles_per_byte` cycles a byte after it started, or between fields.
+    `irq_cycles` lists each field's 6502 cycles plus the cycles its REU
+    transfers halted the CPU."""
 
-    def __init__(self, *, chunk_bytes: int = 40, verify: bool = False):
+    def __init__(
+        self, *, chunk_bytes: int = 40, verify: bool = False, copy_cycles_per_byte: float = 0.0
+    ):
         self.ram = bytearray(0x10000)
         self.reu = bytearray(KAWARI_REU_SLOTS * KAWARI_REU_SLOT_STRIDE)
         self.vram = bytearray(0x10000)
         self.block = BLOCKS[0]
         self.copy_reads = 0
+        self.copy_cycles_per_byte = copy_cycles_per_byte
         self._copy: tuple[int, int, int] | None = None
+        self._copy_done_at = 0.0
+        self._mpu: Any = None
+        self._halted = 0
         self._busy = 0
         self._regs = {"flags": 0, "a": 0, "b": 0, "count": 0}
         self.irq_cycles: list[int] = []
@@ -91,7 +102,7 @@ class _C64:
         mem.subscribe_to_write(range(0xD02F, 0xD040), self._register)
         mem.subscribe_to_write([REU.COMMAND], self._reu_command)
         self._halted = 0
-        mpu = MPU(memory=mem)
+        mpu = self._mpu = MPU(memory=mem)
         mpu.pc = BANK_SWAP_IRQ_HANDLER_ADDR
         for _ in range(1_000_000):
             if mpu.pc == KERNAL.IRQ_HANDLER:
@@ -116,11 +127,14 @@ class _C64:
         if self._copy is None:
             return 0
         if addr == kawari.DMA_COUNT:
-            if self._busy <= 0:
+            if self._busy <= 0 and self._cycles() >= self._copy_done_at:
                 self._finish()
                 return 0
             self._busy -= 1
         return 1
+
+    def _cycles(self) -> int:
+        return self._mpu.processorCycles + self._halted
 
     def _finish(self) -> None:
         if self._copy is None:
@@ -150,6 +164,7 @@ class _C64:
             assert regs["count"] > 0
             self._copy = (regs["b"], regs["a"], regs["count"])
             self._busy = self.copy_reads
+            self._copy_done_at = self._cycles() + regs["count"] * self.copy_cycles_per_byte
             self.copies += 1
         elif addr == kawari.HIRES_BLOCK:
             self.block = value
@@ -372,10 +387,15 @@ class ResumeTest(unittest.TestCase):
 class BudgetTest(unittest.TestCase):
     def test_no_irq_runs_past_its_cycles(self):
         """Scattered small runs spend the budget, and the longest runs
-        follow, so some IRQ ends on a longest run begun just short of it."""
+        follow, so some IRQ ends on a longest run begun just short of it.
+        The Kawari copies at its own pace, which the longest chunks outrun."""
         for chunk_bytes, verify in LINKS:
             with self.subTest(chunk_bytes=chunk_bytes):
-                machine = _C64(chunk_bytes=chunk_bytes, verify=verify)
+                machine = _C64(
+                    chunk_bytes=chunk_bytes,
+                    verify=verify,
+                    copy_cycles_per_byte=KAWARI_COPY_CYCLES_PER_BYTE,
+                )
                 host = _Host(machine)
                 base = _video(16, 1, changes=0)[0]
                 for _ in range(2):

@@ -594,6 +594,11 @@ class DisplayMode:
 
     _palette_cue: int = 0
 
+    # Whether an NMI plays the scene's audio while this mode draws, which the
+    # scene sets before `setup`. A REU transfer halts the CPU, and a halt
+    # spanning two of those NMIs loses one.
+    nmi_audio: bool = True
+
     @property
     def cues_palette_changes(self) -> bool:
         """Whether a palette change can ride a frame: only a flip IRQ commits

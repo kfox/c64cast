@@ -34,16 +34,16 @@ from c64cast.video.modes_irq import (
     KAWARI_HIRES_TRACKER_LEN,
     KAWARI_HIRES_TRACKER_OFF_READY,
     KAWARI_MAX_RUN_BYTES,
-    KAWARI_RUN_COST_BYTES,
     arming_span,
-    bank_swap_chunk_size,
     install_bank_swap_irq,
     kawari_delta_code,
     kawari_delta_tracker,
     kawari_irq_budget_bytes,
     kawari_reu_fits,
     kawari_reu_slot,
+    kawari_run_cost_bytes,
     mask_irq_sources,
+    reu_chunk_bytes,
     uninstall_bank_swap_irq,
 )
 
@@ -76,8 +76,9 @@ REU_TRANSPORT_ON_TEENSYROM = False
 # missed a frame stays wrong until a keyframe reaches it. Every this many
 # frames, each block gets one.
 KEYFRAME_INTERVAL = 16
-# Each run costs the C64 what about KAWARI_RUN_COST_BYTES more bytes do, so
-# past this many the narrowest gaps between runs are sent instead.
+# Each run costs the C64 as much as dozens of bytes do
+# (kawari_run_cost_bytes), so past this many the narrowest gaps between runs
+# are sent instead.
 KAWARI_MAX_RUNS = 128
 # What the sampler's audio may take of the link.
 VIDEO_LINK_SHARE = 1 - SAMPLER_LINK_BUDGET
@@ -133,6 +134,7 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
         self._since_keyframes = 0
         self._link_free_at = 0.0
         self._irq_budget_bytes = 0
+        self._run_cost_bytes = 0
 
     @property
     def frame_bytes(self) -> int:
@@ -186,7 +188,7 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
                 audio_pump_active=False,
             )
             return
-        chunk_bytes = bank_swap_chunk_size(api.profile)
+        chunk_bytes = reu_chunk_bytes(api.profile, nmi_audio=self.nmi_audio)
         code = kawari_delta_code(
             self.blocks,
             self.block_bytes,
@@ -194,6 +196,7 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
             verify=api.profile.reu_register_writes_unreliable,
         )
         self._irq_budget_bytes = kawari_irq_budget_bytes(chunk_bytes)
+        self._run_cost_bytes = kawari_run_cost_bytes(chunk_bytes)
         api.write_memory_file(f"{KAWARI_DELTA_WALKER_ADDR:04X}", code.walker)
         install_bank_swap_irq(
             api,
@@ -297,7 +300,7 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
         """How long the link takes to carry `payload` and its arming within
         its share, or the C64 to apply it and flip, whichever is longer."""
         link_s = (profile.write_cost_s(len(payload)) + profile.write_cost_s(1)) / VIDEO_LINK_SHARE
-        work = len(payload) + frame_delta.header(payload).runs * KAWARI_RUN_COST_BYTES
+        work = len(payload) + frame_delta.header(payload).runs * self._run_cost_bytes
         fields = -(-work // self._irq_budget_bytes) + 1
         c64_s = fields * cycles_per_frame(profile.system) / cpu_clock(profile.system)
         return max(link_s, c64_s)

@@ -12,10 +12,13 @@ from typing import cast
 from unittest import mock
 
 import numpy as np
+from _fakes import quiet_logging
 from test_kawari import FakeKawari
 
 from c64cast.app import scene_factory
 from c64cast.app.config import Config, SceneCfg
+from c64cast.audio.audio import AudioStreamer
+from c64cast.audio.sampler import UltimateAudioSampler
 from c64cast.hw import hardware_palette as hp
 from c64cast.hw import hw_provision, kawari
 from c64cast.hw.backend import (
@@ -25,6 +28,7 @@ from c64cast.hw.backend import (
     C64Backend,
 )
 from c64cast.hw.c64 import KERNAL, REU
+from c64cast.scenes import scenes
 from c64cast.video import frame_delta, modes_irq
 from c64cast.video.modes import kawari_hires as hires
 from c64cast.video.modes import packed
@@ -98,11 +102,14 @@ def _api(machine: _Machine) -> C64Backend:
 def _set_up(
     machine: _Machine,
     mode_class: type[hires.KawariHiresDisplayMode] = hires.Kawari160DisplayMode,
+    *,
+    nmi_audio: bool = True,
 ) -> hires.KawariHiresDisplayMode:
     found = kawari.probe(machine)
     assert found is not None
     machine.kawari = found
     mode = mode_class()
+    mode.nmi_audio = nmi_audio
     mode.setup(_api(machine))
     return mode
 
@@ -586,12 +593,14 @@ class _Ultimate(_Machine):
 def _set_up_ultimate(
     machine: _Ultimate,
     mode_class: type[hires.KawariHiresDisplayMode] = hires.Kawari160DisplayMode,
+    *,
+    nmi_audio: bool = True,
 ) -> hires.KawariHiresDisplayMode:
     with (
         mock.patch.object(hw_provision, "reu_is_enabled", return_value=True),
         mock.patch.object(modes_irq, "wait_out_reu_copy"),
     ):
-        return _set_up(machine, mode_class)
+        return _set_up(machine, mode_class, nmi_audio=nmi_audio)
 
 
 class _Clock:
@@ -660,10 +669,13 @@ class UltimatePushTest(unittest.TestCase):
     REU, and the C64 does the rest a field at a time."""
 
     def _set_up(
-        self, mode_class: type[hires.KawariHiresDisplayMode] = hires.Kawari160DisplayMode
+        self,
+        mode_class: type[hires.KawariHiresDisplayMode] = hires.Kawari160DisplayMode,
+        *,
+        nmi_audio: bool = True,
     ) -> None:
         self.machine = _Ultimate()
-        self.mode = _set_up_ultimate(self.machine, mode_class)
+        self.mode = _set_up_ultimate(self.machine, mode_class, nmi_audio=nmi_audio)
         self.api = _api(self.machine)
         self.blocks = mode_class.blocks
         self.clock = _Clock()
@@ -788,21 +800,28 @@ class UltimatePushTest(unittest.TestCase):
     def test_the_c64_paces_the_frames_where_it_is_the_slower(self):
         """A keyframe's runs take the C64 more fields than the link takes
         to carry them on an Ultimate 64."""
-        self._set_up()
-        self.clock.step = 0.0
-        self.mode.push(self.api, _picture(self.mode, 63))
-        free_at = self.mode._link_free_at - self.clock.now
-        fields = 0
-        while self.machine.ram[_STATE] != KAWARI_DELTA_APPLIED:
-            self.machine.field()
-            fields += 1
-        field_s = 1 / 59.826
-        self.assertAlmostEqual(free_at, (fields + 1) * field_s, places=3)
+        for nmi_audio in (True, False):
+            with self.subTest(nmi_audio=nmi_audio):
+                self._set_up(nmi_audio=nmi_audio)
+                self.clock.step = 0.0
+                self.mode.push(self.api, _picture(self.mode, 63))
+                free_at = self.mode._link_free_at - self.clock.now
+                fields = 0
+                while self.machine.ram[_STATE] != KAWARI_DELTA_APPLIED:
+                    self.machine.field()
+                    fields += 1
+                field_s = 1 / 59.826
+                self.assertAlmostEqual(free_at, (fields + 1) * field_s, places=3)
 
     def test_the_c64_pays_for_each_run_it_walks(self):
         """A delta of many one-byte runs is small, but its runs alone take
         the C64 several fields."""
-        self._set_up()
+        for nmi_audio in (True, False):
+            with self.subTest(nmi_audio=nmi_audio):
+                self._pays_for_each_run(nmi_audio=nmi_audio)
+
+    def _pays_for_each_run(self, *, nmi_audio: bool) -> None:
+        self._set_up(nmi_audio=nmi_audio)
         base = _picture(self.mode, 64)
         for picture in (base, _picture(self.mode, 65)):
             self.mode.push(self.api, picture)
@@ -819,7 +838,11 @@ class UltimatePushTest(unittest.TestCase):
             self.machine.field()
             fields += 1
         self.assertGreater(fields, 1)
-        self.assertAlmostEqual(free_at, (fields + 1) / 59.826, places=3)
+        # A walk takes one more run once its budget is spent, so it can
+        # finish a field before the host's count of whole budgets.
+        field_s = 1 / 59.826
+        self.assertGreaterEqual(free_at, (fields + 1) * field_s - 1e-3)
+        self.assertLess(free_at, (fields + 2) * field_s)
 
     def test_the_c64_never_writes_the_armed_number(self):
         self._set_up()
@@ -933,6 +956,20 @@ class TransportTest(unittest.TestCase):
 
     def test_an_ultimate_is_sent_through_its_reu(self):
         self.assertTrue(hires.reu_transport(ULTIMATE_PROFILE))
+
+    def test_with_no_nmi_audio_the_reu_is_read_in_its_longest_chunks(self):
+        mode = hires.Kawari160DisplayMode
+        for nmi_audio, chunk_bytes in ((True, 40), (False, modes_irq.REU_CHUNK_BYTES_MAX)):
+            with self.subTest(nmi_audio=nmi_audio):
+                machine = _Ultimate()
+                _set_up_ultimate(machine, nmi_audio=nmi_audio)
+                code = modes_irq.kawari_delta_code(
+                    mode.blocks, mode.block_bytes, chunk_bytes=chunk_bytes, verify=False
+                )
+                walker = modes_irq.KAWARI_DELTA_WALKER_ADDR
+                self.assertEqual(
+                    bytes(machine.ram[walker : walker + len(code.walker)]), code.walker
+                )
 
     def test_a_teensyrom_reu_path_reads_back_its_short_chunks(self):
         self.addCleanup(setattr, hires, "REU_TRANSPORT_ON_TEENSYROM", False)
@@ -1052,6 +1089,29 @@ class UltimateHoldTest(unittest.TestCase):
         self.machine.holds.clear()
         self._write_palette()
         self.assertEqual(self.machine.holds, [])
+
+
+class NmiAudioTest(unittest.TestCase):
+    """A scene tells its mode whether an NMI plays its audio before the
+    mode sets up."""
+
+    def _nmi_audio_at_setup(self, audio: object) -> bool:
+        mode = hires.Kawari160DisplayMode()
+        seen = []
+        mode.setup = lambda _api: seen.append(mode.nmi_audio)  # type: ignore[method-assign]
+        api = mock.Mock()
+        scene = scenes.Scene(api, cast(scenes.SceneAudio, audio), mode, "scene")
+        scene.setup()
+        return seen[0]
+
+    def test_only_the_dac_streamer_plays_by_nmi(self):
+        for audio, expected in (
+            (mock.Mock(spec=AudioStreamer), True),
+            (mock.Mock(spec=UltimateAudioSampler), False),
+            (None, False),
+        ):
+            with self.subTest(audio=type(audio).__name__), quiet_logging():
+                self.assertEqual(self._nmi_audio_at_setup(audio), expected)
 
 
 class WantsReuTest(unittest.TestCase):
