@@ -140,6 +140,13 @@ commits that only make sense together, reviewed as one `BASE..TIP` range.
 | Touches a pinned path ([CLAUDE.md](../../../CLAUDE.md) → Workflow) | `high` |
 | Eligible for a panel by the thresholds in `/panel-review`'s "When a panel is an option" (50+ changed code lines plus a trust boundary, contract, concurrency or pinned-path behavior change; or an unsplittable 400+) | optionally `/panel-review <sha>` *instead of* the reviewer at `high`, never in addition |
 
+**A change that turns a feature on by default is reviewed one level above what
+the table gives it**: none becomes `low`, `low` becomes `medium`, and `medium`
+becomes `high`. Its target is the whole path the feature takes once it is on,
+not only the diff of the flip, so name that path in the prompt. A flip is small,
+but it sends every run through code that until then ran only when someone asked
+for it.
+
 Run it with the project's `reviewer` agent, which works directly in the
 worktree you give it:
 
