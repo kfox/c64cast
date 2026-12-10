@@ -799,6 +799,28 @@ class UltimatePushTest(unittest.TestCase):
         field_s = 1 / 59.826
         self.assertAlmostEqual(free_at, (fields + 1) * field_s, places=3)
 
+    def test_the_c64_pays_for_each_run_it_walks(self):
+        """A delta of many one-byte runs is small, but its runs alone take
+        the C64 several fields."""
+        self._set_up()
+        base = _picture(self.mode, 64)
+        for picture in (base, _picture(self.mode, 65)):
+            self.mode.push(self.api, picture)
+            self._until_shown(picture)
+        scattered = base["pixels"].copy()
+        scattered[:: self.mode.frame_bytes // hires.KAWARI_MAX_RUNS] ^= 0xFF
+        self.clock.now += 60.0
+        self.clock.step = 0.0
+        self.mode.push(self.api, {"pixels": scattered})
+        self.assertEqual(frame_delta.header(self.machine.payloads[-1]).runs, hires.KAWARI_MAX_RUNS)
+        free_at = self.mode._link_free_at - self.clock.now
+        fields = 0
+        while self.machine.ram[_STATE] != KAWARI_DELTA_APPLIED:
+            self.machine.field()
+            fields += 1
+        self.assertGreater(fields, 1)
+        self.assertAlmostEqual(free_at, (fields + 1) / 59.826, places=3)
+
     def test_the_c64_never_writes_the_armed_number(self):
         self._set_up()
         self.mode.push(self.api, _picture(self.mode, 5))
@@ -872,11 +894,15 @@ class TransportTest(unittest.TestCase):
     """Which way frames cross: as runs through the REU, which the C64
     applies, or as parts the host stages and copies."""
 
-    def _installed_handler(self, profile) -> bytes:
+    def _set_up_on(self, profile) -> _Machine:
         machine = _Machine()
         machine.profile = profile
         with mock.patch.object(modes_irq, "wait_out_reu_copy"):
             _set_up(machine)
+        return machine
+
+    def _installed_handler(self, profile) -> bytes:
+        machine = self._set_up_on(profile)
         start = modes_irq.BANK_SWAP_IRQ_HANDLER_ADDR
         return bytes(machine.ram[start : start + len(modes_irq.KAWARI_HIRES_FLIP_IRQ_HANDLER)])
 
@@ -909,9 +935,19 @@ class TransportTest(unittest.TestCase):
         self.assertTrue(hires.reu_transport(ULTIMATE_PROFILE))
 
     def test_a_teensyrom_reu_path_reads_back_its_short_chunks(self):
-        profile = replace(TEENSYROM_PROFILE, supports_reu=True)
-        self.assertEqual(modes_irq.bank_swap_chunk_size(profile), 20)
-        self.assertTrue(profile.reu_register_writes_unreliable)
+        self.addCleanup(setattr, hires, "REU_TRANSPORT_ON_TEENSYROM", False)
+        hires.REU_TRANSPORT_ON_TEENSYROM = True
+        machine = self._set_up_on(
+            replace(TEENSYROM_PROFILE, supports_reu=True, reu_size_bytes=512 << 10)
+        )
+        mode = hires.Kawari160DisplayMode
+        code = modes_irq.kawari_delta_code(
+            mode.blocks, mode.block_bytes, chunk_bytes=20, verify=True
+        )
+        walker = modes_irq.KAWARI_DELTA_WALKER_ADDR
+        self.assertEqual(bytes(machine.ram[walker : walker + len(code.walker)]), code.walker)
+        handler = bytes(machine.ram[BANK_SWAP_IRQ_HANDLER_ADDR:][: len(code.handler)])
+        self.assertEqual(handler, code.handler)
 
     def test_the_slots_fold_into_a_512k_reu(self):
         size = 512 << 10
