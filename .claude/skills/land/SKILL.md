@@ -240,7 +240,30 @@ labeled issue by now, which the body links rather than recounts.
 
 ## 6. Watch until green
 
-Watch the checks and fix what breaks:
+Watch the PR's event stream and fix what breaks. Arm it under the `Monitor`
+tool once the PR exists, at its 30-minute maximum, and re-arm it when it
+expires:
+
+```bash
+gh event listen --resource <PR url> --follow \
+  --event com.github.pull_request.check_suite.status.changed.v1,com.github.pull_request.merge_conflict.v1,com.github.pull_request.review.submitted.v1,com.github.pull_request.state.changed.v1 \
+  --jq '"\(.type) \(.data.conclusion // "") \(.data.api_url)"' 2>&1
+```
+
+`2>&1` is what makes the stream complete. The stream replays nothing — events
+before it attaches, and while it reconnects, are lost — and gh prints
+`Listening for events.` to stderr each time it attaches. Merged into stdout,
+that line becomes an event too. **On every event, read the current state
+rather than trusting the event:** `gh pr checks` (without `--watch`) after a
+`Listening` line or a check-suite event, the review or PR at `api_url` after the
+others. A check suite sends one event when it completes and none says "all
+checks are done", so `gh pr checks` decides that; events can also arrive twice
+or out of order, which reading the state makes harmless. The session is free
+for other work while it waits.
+
+Event streams are a GitHub preview. If `gh event listen` is missing or refused
+(a `403` "not enabled" or an unknown command), fall back to the polling
+watch, which blocks the session until the checks finish:
 
 ```bash
 gh pr checks --watch
@@ -273,7 +296,7 @@ gh pr ready
 Ready for review tells Kelly the next step is the merge. If more work turns up
 after that, `gh pr ready --undo` puts it back to a draft until it is done.
 
-## 7. Stop
+## 7. Stop, and stay reachable
 
 Report to the user:
 
@@ -285,4 +308,30 @@ Report to the user:
 - The issues filed for "Outside this change" findings.
 - Anything still open, stated plainly.
 
-Then stop. The merge is the user's, and they squash-merge from the GitHub UI.
+Then stop working, and leave step 6's monitor armed, re-arming it when it
+expires, for as long as the session is open. The merge is the user's, and they
+squash-merge from the GitHub UI. What wakes the session then:
+
+- **A review** — read it at the event's `api_url`, with its comments. Anything
+  it asks for is handled as a finding under CLAUDE.md → "Findings": run
+  `gh pr ready --undo`, fix and review it by step 3's table, push, and go
+  back to step 6. Comments on the PR's Conversation tab send no event; only a
+  review, or a comment made in a review, reaches the session.
+- **A merge conflict** — `gh pr ready --undo`, merge `origin/main` into the
+  branch (a merge is a `low` review by step 3's table), push, and go back to
+  step 6.
+- **A state change** — read the PR. Merged or closed ends the watch: stop the
+  monitor, then delete the subscription and tell the user in one line.
+  Converted to a draft by someone else means more work is wanted; ask the user
+  what.
+
+Delete the subscription after the stream is closed, since deleting it does not
+close a stream already open, and because `gh event listen` never deletes one
+itself. An account holds at most 100 at a time; one left behind by a session
+that ended expires 24 hours after it was made:
+
+```bash
+gh event subscription list --json id,resourceUrl \
+  --jq '.[] | select(.resourceUrl == "<PR url>") | .id' \
+  | xargs -n1 gh event subscription delete
+```
