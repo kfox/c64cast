@@ -65,7 +65,9 @@ sound card instead of a digi-player.
 U64 and falls back to the 4-bit DAC otherwise; `"dac"` forces the lo-fi DAC
 (the only path on the TeensyROM, which has no FPGA sampler); `"sampler"` forces
 it and warns + falls back to the DAC if it isn't available. `sampler_sample_rate`
-(default 44100) and `sampler_bits` (8 or 16, default 16) tune quality. Mic and
+(1000..48000) and `sampler_bits` (8 or 16) tune quality; both default to
+`"auto"`, the best format the link carries beside video (16-bit 44100 Hz on a
+U64, 16-bit 22050 Hz on a U2+). Mic and
 webcam audio always use the 4-bit DAC.
 
 Implementation (`c64cast/audio/sampler.py`): a **streaming REU ring**. Channel 0 is

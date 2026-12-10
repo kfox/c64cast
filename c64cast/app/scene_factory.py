@@ -43,7 +43,11 @@ from c64cast.audio.audio_source import (
     SidFileAudioSource,
 )
 from c64cast.audio.dac_curves import DAC_CURVE_CHOICES
-from c64cast.audio.sampler import UltimateAudioSampler
+from c64cast.audio.sampler import (
+    SAMPLER_FORMAT_AUTO,
+    UltimateAudioSampler,
+    resolve_sampler_format,
+)
 from c64cast.hw.backend import BASE_PROFILES
 from c64cast.hw.c64 import SCREEN, VIC_BANK_0, nmi_rate_safety
 from c64cast.hw.machine_input import JOYSTICK_INPUTS, MOUSE_BUTTONS, is_joystick_port
@@ -1432,12 +1436,13 @@ def validate_sampler_cfg(cfg: Config) -> None:
     there is no per-clip overflow check — see sampler.py."""
     if not cfg.audio.enabled:
         return
-    if cfg.audio.sampler_bits not in (8, 16):
-        raise ConfigError(f"[audio].sampler_bits must be 8 or 16, got {cfg.audio.sampler_bits}")
-    if not 1000 <= cfg.audio.sampler_sample_rate <= 48000:
+    bits = cfg.audio.sampler_bits
+    if bits != SAMPLER_FORMAT_AUTO and bits not in (8, 16):
+        raise ConfigError(f'[audio].sampler_bits must be 8, 16 or "auto", got {bits!r}')
+    rate = cfg.audio.sampler_sample_rate
+    if rate != SAMPLER_FORMAT_AUTO and not (isinstance(rate, int) and 1000 <= rate <= 48000):
         raise ConfigError(
-            "[audio].sampler_sample_rate must be 1000..48000 Hz, got "
-            f"{cfg.audio.sampler_sample_rate}"
+            f'[audio].sampler_sample_rate must be 1000..48000 Hz or "auto", got {rate!r}'
         )
     lo, hi = SAMPLER_CLOCK_HZ_RANGE
     if not lo <= cfg.audio.sampler_clock_hz <= hi:
@@ -2549,10 +2554,17 @@ def _resolve_sampler_audio(ctx: _SceneBuildContext) -> UltimateAudioSampler | No
     )
     if backend != "sampler":
         return None
+    fmt = resolve_sampler_format(
+        ctx.api.profile,
+        bits=ctx.cfg.audio.sampler_bits,
+        sample_rate=ctx.cfg.audio.sampler_sample_rate,
+        ref_clock_hz=ctx.cfg.audio.sampler_clock_hz,
+    )
+    log.info("Ultimate Audio sampler: %s", fmt.describe())
     return UltimateAudioSampler(
         ctx.api,
-        sample_rate=ctx.cfg.audio.sampler_sample_rate,
-        bits=ctx.cfg.audio.sampler_bits,
+        sample_rate=fmt.sample_rate,
+        bits=fmt.bits,
         ref_clock_hz=ctx.cfg.audio.sampler_clock_hz,
     )
 

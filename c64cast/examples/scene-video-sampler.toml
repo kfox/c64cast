@@ -28,8 +28,8 @@ url = "http://192.168.2.64"
 enabled = true                # required for the soundtrack to be heard
 backend = "sampler"           # force the FPGA PCM sampler (default "auto" picks
                               #   it automatically on a capable U64)
-sampler_sample_rate = 44100   # CD quality
-sampler_bits = 16             # 16-bit signed PCM (or 8 for signed 8-bit)
+sampler_sample_rate = "auto"  # the best the link carries: CD quality (44100)
+sampler_bits = "auto"         #   in 16 bits on a U64; set numbers to pin them
 
 [playlist]
 interleave_videos = false     # the single scene IS the video

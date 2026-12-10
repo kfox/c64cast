@@ -24,6 +24,7 @@ import queue
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -185,6 +186,25 @@ MIN_WRITE_INTERVAL_S = 0.02
 # the clock is read just before the gate-on goes out, so the gate-on itself
 # never puts it ahead.
 DEADLINE_GUARD_S = 0.05
+
+SAMPLER_FORMAT_AUTO = "auto"
+
+# (bits, rate), best first.
+SAMPLER_FORMAT_LADDER: tuple[tuple[int, int], ...] = (
+    (16, 44100),
+    (16, 32000),
+    (16, 22050),
+    (8, 22050),
+    (8, 16000),
+    (8, 11025),
+)
+SAMPLER_BITS_LADDER = tuple(dict.fromkeys(bits for bits, _ in SAMPLER_FORMAT_LADDER))
+SAMPLER_RATE_LADDER = tuple(dict.fromkeys(rate for _, rate in SAMPLER_FORMAT_LADDER))
+
+# Of the link, what an "auto" format's ring writes may take; the picture
+# shares the rest. CD audio takes 0.22 of an Ultimate 64's and 0.47 of an
+# Ultimate II+'s, beside which kawari video fell to about 5 fps.
+SAMPLER_LINK_BUDGET = 0.30
 
 
 class _WritesLost(ConnectionError):
@@ -373,6 +393,90 @@ def gate_off(api: C64Backend, channel: int = 0) -> None:
     api.flush()
 
 
+def _lead_target_bytes(actual_rate: float, bps: int, lead_seconds: float, ring_bytes: int) -> int:
+    lead_bytes = int(actual_rate * lead_seconds) * bps
+    # Keep the lead under half the ring so write-ahead can't lap the reader.
+    target = max(bps, min(lead_bytes, ring_bytes // 2))
+    return target - target % bps
+
+
+def _ring_write_quantum(profile: HardwareProfile, lead_target: int, bps: int) -> int:
+    quantum = min(profile.free_payload_bytes(), lead_target // 2, REU_WRITE_SLICE)
+    return max(bps, quantum - quantum % bps)
+
+
+def _link_profile(api: C64Backend) -> HardwareProfile:
+    profile = getattr(api, "profile", None)
+    return profile if isinstance(profile, HardwareProfile) else ULTIMATE_PROFILE
+
+
+@dataclass(frozen=True)
+class SamplerFormat:
+    bits: int
+    sample_rate: int
+    link_share: float  # of the link's time, under its profile's write costs
+    auto: bool  # chosen from the ladder rather than set in full
+
+    def describe(self) -> str:
+        how = "auto" if self.auto else "set"
+        return f"{self.bits}-bit {self.sample_rate} Hz ({how}), {self.link_share:.0%} of the link"
+
+
+def sampler_link_share(
+    profile: HardwareProfile,
+    *,
+    bits: int,
+    sample_rate: int,
+    ref_clock_hz: int = SAMPLER_REF_CLOCK,
+    lead_seconds: float = DEFAULT_LEAD_SECONDS,
+    ring_size: int = DEFAULT_RING_SIZE,
+) -> float:
+    """The share of `profile`'s link that a sampler streaming `bits`-bit audio
+    at `sample_rate` costs, in the ring writes its writer issues."""
+    bps = bytes_per_sample(bits)
+    actual_rate = actual_rate_for_divider(divider_for_rate(sample_rate, ref_clock_hz), ref_clock_hz)
+    lead_target = _lead_target_bytes(actual_rate, bps, lead_seconds, ring_size - ring_size % bps)
+    bytes_per_s = actual_rate * bps
+    writes_per_s = bytes_per_s / _ring_write_quantum(profile, lead_target, bps)
+    return profile.link_share(bytes_per_s, writes_per_s)
+
+
+def resolve_sampler_format(
+    profile: HardwareProfile,
+    *,
+    bits: int | str,
+    sample_rate: int | str,
+    ref_clock_hz: int = SAMPLER_REF_CLOCK,
+) -> SamplerFormat:
+    """The sampler format to play: `bits` and `sample_rate` as set, with an
+    ``"auto"`` one filled in by the best candidate whose link share fits
+    SAMPLER_LINK_BUDGET, or the cheapest candidate where none does.
+
+    Both auto walks SAMPLER_FORMAT_LADDER. With one set, the other walks its
+    own ladder beside it: a set rate takes 16 bits if they fit and 8 if not,
+    and set bits take the fastest of SAMPLER_RATE_LADDER that fits."""
+    if bits == SAMPLER_FORMAT_AUTO and sample_rate == SAMPLER_FORMAT_AUTO:
+        candidates = SAMPLER_FORMAT_LADDER
+    elif bits == SAMPLER_FORMAT_AUTO:
+        candidates = tuple((b, int(sample_rate)) for b in SAMPLER_BITS_LADDER)
+    elif sample_rate == SAMPLER_FORMAT_AUTO:
+        candidates = tuple((int(bits), r) for r in SAMPLER_RATE_LADDER)
+    else:
+        candidates = ((int(bits), int(sample_rate)),)
+
+    def share(candidate: tuple[int, int]) -> float:
+        b, r = candidate
+        return sampler_link_share(profile, bits=b, sample_rate=r, ref_clock_hz=ref_clock_hz)
+
+    chosen = next((c for c in candidates if share(c) <= SAMPLER_LINK_BUDGET), candidates[-1])
+    return SamplerFormat(
+        bits=chosen[0],
+        sample_rate=chosen[1],
+        link_share=share(chosen),
+        auto=len(candidates) > 1,
+    )
+
+
 class UltimateAudioSampler:
     """Plays arbitrary-length PCM through a streaming REU ring on sampler
     channel 0.
@@ -439,10 +543,9 @@ class UltimateAudioSampler:
         self.ring_size = (ring_size // self.bps) * self.bps
         self._neutral_unit = b"\x00" * self.bps  # signed PCM silence is zero
 
-        lead_bytes = int(self._actual_rate * lead_seconds) * self.bps
-        # Keep the lead under half the ring so write-ahead can't lap the reader.
-        self._lead_target = max(self.bps, min(lead_bytes, self.ring_size // 2))
-        self._lead_target -= self._lead_target % self.bps
+        self._lead_target = _lead_target_bytes(
+            self._actual_rate, self.bps, lead_seconds, self.ring_size
+        )
         # Clamped to the lead target so a misconfigured prebuffer can't exceed
         # the runtime depth.
         # What flush() leaves between the read head and the first post-splice
@@ -464,11 +567,7 @@ class UltimateAudioSampler:
         # bytes cost nothing, so write count is the lever: a decoder that
         # emits 2.5 ms frames must not become 400 REU writes a second. Half
         # the lead target caps it for a lead too shallow to hold two.
-        profile = getattr(api, "profile", None)
-        if not isinstance(profile, HardwareProfile):
-            profile = ULTIMATE_PROFILE
-        quantum = min(profile.free_payload_bytes(), self._lead_target // 2, REU_WRITE_SLICE)
-        self._write_quantum = max(self.bps, quantum - quantum % self.bps)
+        self._write_quantum = _ring_write_quantum(_link_profile(api), self._lead_target, self.bps)
         self._hold_guard = int(HOLD_GUARD_S * self._actual_rate) * self.bps
         self._write_interval = int(MIN_WRITE_INTERVAL_S * self._actual_rate) * self.bps
         # The hold's deadline: a partial gather is carried while the lead is

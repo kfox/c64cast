@@ -173,6 +173,7 @@ def mirrored_choices() -> dict[str, tuple[str, object]]:
     """`name -> (source label, expected value)` for every choices tuple
     config.py copies out of a runtime module to stay import-light. A `set`
     expectation is compared unordered; anything else is compared exactly."""
+    from c64cast.audio import sampler
     from c64cast.control import midi_control
     from c64cast.hw import backend, hw_provision
     from c64cast.scenes import backgrounds, effects, generators
@@ -185,6 +186,10 @@ def mirrored_choices() -> dict[str, tuple[str, object]]:
         "HDMI_SCAN_RESOLUTION_CHOICES": (
             "('auto', 'keep') + hw.hw_provision.HDMI_RESOLUTION_CHOICES",
             ("auto", "keep") + hw_provision.HDMI_RESOLUTION_CHOICES,
+        ),
+        "SAMPLER_FORMAT_CHOICES": (
+            "(audio.sampler.SAMPLER_FORMAT_AUTO,)",
+            (sampler.SAMPLER_FORMAT_AUTO,),
         ),
         "SCENE_TYPES": (
             "app.scene_factory._BUILDERS",
