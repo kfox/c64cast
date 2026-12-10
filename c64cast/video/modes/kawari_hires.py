@@ -34,12 +34,13 @@ from c64cast.video.modes_irq import (
     KAWARI_HIRES_TRACKER_LEN,
     KAWARI_HIRES_TRACKER_OFF_READY,
     KAWARI_MAX_RUN_BYTES,
+    KAWARI_REU_SLOTS_BYTES,
     arming_span,
     install_bank_swap_irq,
     kawari_delta_code,
     kawari_delta_tracker,
     kawari_irq_budget_bytes,
-    kawari_reu_fits,
+    kawari_reu_base,
     kawari_reu_slot,
     kawari_run_cost_bytes,
     mask_irq_sources,
@@ -148,6 +149,7 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
         self._link_free_at = 0.0
         self._irq_budget_bytes = 0
         self._run_cost_bytes = 0
+        self._reu_base = 0
 
     @property
     def frame_bytes(self) -> int:
@@ -167,12 +169,12 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
                 "and none was found on this machine"
             )
         c64_copies = reu_transport(api.profile)
-        if api.profile.family == "ultimate":
-            _require_an_enabled_reu(api, self.name)
-        elif api.profile.family != "tr":
+        if api.profile.family not in ("ultimate", "tr"):
             raise RuntimeError(
                 f"display = '{self.name}' needs a TeensyROM+ or an Ultimate II+ connection"
             )
+        if c64_copies:
+            self._reu_base = _slot_base(api, self.name)
         self._kawari = found
         self._api = api
         self._c64_copies = c64_copies
@@ -205,6 +207,7 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
         code = kawari_delta_code(
             self.blocks,
             self.block_bytes,
+            reu_base=self._reu_base,
             chunk_bytes=chunk_bytes,
             verify=api.profile.reu_register_writes_unreliable,
         )
@@ -297,7 +300,7 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
         )
         mark = api.write_loss_mark()
         with self._kawari.frame_copies():
-            api.reu_write(kawari_reu_slot(number), payload)
+            api.reu_write(kawari_reu_slot(self._reu_base, number), payload)
             api.write_memory(f"{_ARMED_ADDR:04X}", f"{number:02X}")
         self._frame_number = number
         head = frame_delta.header(payload)
@@ -412,19 +415,29 @@ def reu_transport(profile: HardwareProfile) -> bool:
         and profile.family == "tr"
         and profile.supports_reu
         and profile.reu_size_bytes is not None
-        and kawari_reu_fits(profile.reu_size_bytes)
+        and kawari_reu_base(profile.reu_size_bytes) is not None
     )
 
 
-def _require_an_enabled_reu(api: C64Backend, name: str) -> None:
-    from c64cast.hw.hw_provision import reu_is_enabled
+def _slot_base(api: C64Backend, name: str) -> int:
+    """Where the frame slots start in the REU the C64 has."""
+    from c64cast.hw.hw_provision import reu_bytes
 
-    if reu_is_enabled(api) is not True:
+    size = reu_bytes(api)
+    if size is None:
         raise RuntimeError(
-            f"display = '{name}' over an Ultimate II+ stages its frames in the REU, "
-            "and the REU is not enabled (F2 -> C64 and Cartridge Settings -> "
-            "RAM Expansion Unit)"
+            f"display = '{name}' stages its frames in the REU, and the REU is not "
+            "enabled or its size could not be read (F2 -> C64 and Cartridge "
+            "Settings -> RAM Expansion Unit)"
         )
+    base = kawari_reu_base(size)
+    if base is None:
+        raise RuntimeError(
+            f"display = '{name}' stages its frames in the REU, and a {size >> 10} KiB "
+            f"REU cannot hold its {KAWARI_REU_SLOTS_BYTES >> 10} KiB of frame slots "
+            "(F2 -> C64 and Cartridge Settings -> REU Size: 512 KB or more)"
+        )
+    return base
 
 
 class Kawari160DisplayMode(KawariHiresDisplayMode):

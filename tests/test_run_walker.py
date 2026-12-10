@@ -22,12 +22,11 @@ from c64cast.video.modes_irq import (
     KAWARI_DELTA_WALKER_ADDR,
     KAWARI_IRQ_CYCLES,
     KAWARI_MAX_RUN_BYTES,
-    KAWARI_REU_BASE,
-    KAWARI_REU_SLOT_STRIDE,
     KAWARI_REU_SLOTS,
     REU_CHUNK_BYTES_MAX,
     kawari_delta_code,
     kawari_delta_tracker,
+    kawari_reu_base,
     kawari_reu_slot,
 )
 
@@ -60,7 +59,8 @@ class _C64:
     `copy_cycles_per_byte` cycles a byte after it started, or between fields.
     `irq_cycles` lists each field's 6502 cycles plus the cycles its REU
     transfers halted the CPU. An `ultimate` REU reads its bank register back
-    as an Ultimate's does."""
+    as an Ultimate's does. The REU holds `reu_bytes`, and refuses any address
+    past its end."""
 
     def __init__(
         self,
@@ -68,11 +68,15 @@ class _C64:
         chunk_bytes: int = 40,
         verify: bool = False,
         ultimate: bool = True,
+        reu_bytes: int = 16 << 20,
         copy_cycles_per_byte: float = 0.0,
     ):
         self.ultimate = ultimate
         self.ram = bytearray(0x10000)
-        self.reu = bytearray(KAWARI_REU_SLOTS * KAWARI_REU_SLOT_STRIDE)
+        self.reu = bytearray(reu_bytes)
+        base = kawari_reu_base(reu_bytes)
+        assert base is not None
+        self.reu_base = base
         self.vram = bytearray(0x10000)
         self.block = BLOCKS[0]
         self.copy_reads = 0
@@ -85,7 +89,9 @@ class _C64:
         self._regs = {"flags": 0, "a": 0, "b": 0, "count": 0}
         self.irq_cycles: list[int] = []
         self.copies = 0
-        code = kawari_delta_code(BLOCKS, BLOCK_BYTES, chunk_bytes=chunk_bytes, verify=verify)
+        code = kawari_delta_code(
+            BLOCKS, BLOCK_BYTES, reu_base=base, chunk_bytes=chunk_bytes, verify=verify
+        )
         self.ram[BANK_SWAP_IRQ_HANDLER_ADDR : BANK_SWAP_IRQ_HANDLER_ADDR + len(code.handler)] = (
             code.handler
         )
@@ -100,7 +106,8 @@ class _C64:
         return bytes(self.vram[start : start + FRAME])
 
     def arm(self, number: int, payload: bytes) -> None:
-        start = kawari_reu_slot(number) - KAWARI_REU_BASE
+        start = kawari_reu_slot(self.reu_base, number)
+        assert start + len(payload) <= len(self.reu)
         self.reu[start : start + len(payload)] = payload
         self.ram[_ARMED] = number
 
@@ -193,9 +200,8 @@ class _C64:
         reu = ram[REU.REU_ADDR_LO] | ram[REU.REU_ADDR_MI] << 8 | ram[REU.REU_ADDR_HI] << 16
         length = ram[REU.LENGTH_LO] | ram[REU.LENGTH_HI] << 8
         assert 0 < length <= 0xFF, "a transfer longer than one chunk"
-        start = reu - KAWARI_REU_BASE
-        assert 0 <= start <= len(self.reu) - length, f"a fetch from ${reu:06X}"
-        ram[c64 : c64 + length] = self.reu[start : start + length]
+        assert reu + length <= len(self.reu), f"a fetch from ${reu:06X}"
+        ram[c64 : c64 + length] = self.reu[reu : reu + length]
         self._halted += length
         c64, reu = c64 + length, reu + length
         ram[REU.C64_ADDR_LO], ram[REU.C64_ADDR_HI] = c64 & 0xFF, c64 >> 8
@@ -373,11 +379,21 @@ class ResumeTest(unittest.TestCase):
         machine = _C64()
         host = _Host(machine, max_runs=300)
         frames = _video(17, KAWARI_REU_SLOTS + 2, changes=4000)
-        self.assertGreater(kawari_reu_slot(0) >> 16, 0x07)
+        self.assertGreater(machine.reu_base >> 16, 0x07)
         for frame in frames:
             host.send(frame)
             self.assertGreater(machine.until_idle(), 2)
             self.assertEqual(machine.shown(), frame)
+
+    def test_walks_resumed_in_every_slot_of_a_512k_reu(self):
+        for ultimate in (True, False):
+            with self.subTest(ultimate=ultimate):
+                machine = _C64(ultimate=ultimate, reu_bytes=512 << 10)
+                host = _Host(machine, max_runs=300)
+                for frame in _video(18, KAWARI_REU_SLOTS + 2, changes=4000):
+                    host.send(frame)
+                    machine.until_idle()
+                    self.assertEqual(machine.shown(), frame)
 
     def test_a_copy_still_running_stops_the_walk_until_a_later_field(self):
         machine = _C64()

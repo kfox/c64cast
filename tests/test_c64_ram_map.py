@@ -69,7 +69,13 @@ _AP = "c64cast.sid.asid_player"
 _SHORT_CHUNKS = HardwareProfile(name="Short", family="fake", reu_short_chunks=True)
 
 _KAWARI_DELTA_CODE = tuple(
-    mi.kawari_delta_code(blocks, block_bytes, chunk_bytes=chunk_bytes, verify=verify)
+    mi.kawari_delta_code(
+        blocks,
+        block_bytes,
+        reu_base=mi.KAWARI_REU_BASE,
+        chunk_bytes=chunk_bytes,
+        verify=verify,
+    )
     for blocks, block_bytes in (((1, 2), 0x4000), ((0, 1), 0x8000))
     for chunk_bytes, verify in ((40, False), (20, True))
 )

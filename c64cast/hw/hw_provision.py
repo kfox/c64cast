@@ -158,6 +158,22 @@ def read_reu_config(api: object) -> tuple[bool | None, str | None]:
     return enabled, size
 
 
+def reu_bytes(api: object) -> int | None:
+    """The size of the REU the C64 has: what the link reported (a
+    TeensyROM+'s REU emulation), else an Ultimate's "REU Size" while its REU
+    is enabled. None when there is no REU or its size cannot be told."""
+    profile = getattr(api, "profile", None)
+    reported = getattr(profile, "reu_size_bytes", None)
+    if reported is not None:
+        return int(reported)
+    if not getattr(profile, "supports_config", False):
+        return None
+    enabled, size = read_reu_config(api)
+    if not enabled:
+        return None
+    return _REU_SIZE_BYTES.get(size or "")
+
+
 def provision_reu(api: object, cfg: Config) -> dict[str, str] | None:
     """Auto-enable + size the U64 REU for a run that needs it — LIVE + VOLATILE.
 

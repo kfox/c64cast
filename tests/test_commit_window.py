@@ -595,7 +595,11 @@ class CommitBudgetTest(unittest.TestCase):
         for blocks, block_bytes in (((1, 2), 0x4000), ((0, 1), 0x8000)):
             for chunk_bytes, verify in ((40, False), (20, True)):
                 code = modes_irq.kawari_delta_code(
-                    blocks, block_bytes, chunk_bytes=chunk_bytes, verify=verify
+                    blocks,
+                    block_bytes,
+                    reu_base=modes_irq.KAWARI_REU_BASE,
+                    chunk_bytes=chunk_bytes,
+                    verify=verify,
                 )
 
                 def prime(mem):

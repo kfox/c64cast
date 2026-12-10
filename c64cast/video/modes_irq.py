@@ -1211,8 +1211,10 @@ KAWARI_HIRES_FLIP_IRQ_HANDLER = assemble(
 # number, and the C64 applies them itself.
 KAWARI_REU_SLOTS = 8
 KAWARI_REU_SLOT_STRIDE = 0x8000
+KAWARI_REU_SLOTS_BYTES = KAWARI_REU_SLOTS * KAWARI_REU_SLOT_STRIDE
 KAWARI_REU_BASE = REU_VIDEO_BITMAP_BASE
-# The handler builds a slot's address from its high two bytes.
+# The handler builds a slot's address from its high two bytes, which holds
+# in any REU too: every size is a power of two of at least 128 KiB.
 assert KAWARI_REU_BASE & 0xFFFF == 0
 assert KAWARI_REU_SLOT_STRIDE == 0x8000
 assert 0x100 % KAWARI_REU_SLOTS == 0
@@ -1225,15 +1227,16 @@ KAWARI_DELTA_OFF_ARMED = 0
 KAWARI_DELTA_OFF_HOLD = 1
 
 
-def kawari_reu_slot(number: int) -> int:
-    """Where frame `number` is written in the REU."""
-    return KAWARI_REU_BASE + (number % KAWARI_REU_SLOTS) * KAWARI_REU_SLOT_STRIDE
+def kawari_reu_base(reu_bytes: int) -> int | None:
+    """Where the slots start in a REU of `reu_bytes`: KAWARI_REU_BASE as
+    that REU folds it, or None when the slots do not fit above it."""
+    base = KAWARI_REU_BASE % reu_bytes
+    return base if base + KAWARI_REU_SLOTS_BYTES <= reu_bytes else None
 
 
-def kawari_reu_fits(reu_bytes: int) -> bool:
-    """Whether the slots stay apart in a REU of `reu_bytes`, which folds
-    every address by its size."""
-    return KAWARI_REU_BASE % reu_bytes + KAWARI_REU_SLOTS * KAWARI_REU_SLOT_STRIDE <= reu_bytes
+def kawari_reu_slot(base: int, number: int) -> int:
+    """Where frame `number` is written in the REU, for slots from `base`."""
+    return base + (number % KAWARI_REU_SLOTS) * KAWARI_REU_SLOT_STRIDE
 
 
 # Once the host is more than this many frames ahead, the slot the C64 would
@@ -1367,11 +1370,12 @@ class KawariDeltaCode(NamedTuple):
 
 @cache
 def kawari_delta_code(
-    blocks: tuple[int, int], block_bytes: int, *, chunk_bytes: int, verify: bool
+    blocks: tuple[int, int], block_bytes: int, *, reu_base: int, chunk_bytes: int, verify: bool
 ) -> KawariDeltaCode:
-    """The code that shows frames applied from payloads in the REU, flipping
-    between video memory `blocks` of `block_bytes` each. The REU is read in
-    `chunk_bytes` pieces, each register write read back if `verify`."""
+    """The code that shows frames applied from payloads in the REU slots
+    from `reu_base`, flipping between video memory `blocks` of `block_bytes`
+    each. The REU is read in `chunk_bytes` pieces, each register write read
+    back if `verify`."""
     walker = kawari_run_walker(chunk_bytes=chunk_bytes, verify=verify)
     walker_code, walk = _kawari_walker_code(walker)
     shift = (block_bytes >> 8).bit_length() - 1
@@ -1438,7 +1442,7 @@ def kawari_delta_code(
             AND #${KAWARI_REU_SLOTS - 2:02X}
             LSR A
             CLC
-            ADC #${KAWARI_REU_BASE >> 16:02X}
+            ADC #${reu_base >> 16:02X}
             STA ${walker.bank:04X}
             {held(REU.REU_ADDR_HI, "slot_hi")}
             TXA

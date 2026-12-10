@@ -43,11 +43,10 @@ from c64cast.video.modes_irq import (
     KAWARI_DELTA_OFF_STATE,
     KAWARI_HIRES_TRACKER_OFF_READY,
     KAWARI_PALETTE_CUE,
-    KAWARI_REU_BASE,
     KAWARI_REU_SLOT_STRIDE,
     KAWARI_REU_SLOTS,
     PALETTE_CUE_ADDR,
-    kawari_reu_fits,
+    kawari_reu_base,
     kawari_reu_slot,
 )
 
@@ -514,15 +513,23 @@ _STATE = FRAME_TRACKER_ADDR + KAWARI_DELTA_OFF_STATE
 _VBLANK = 251
 
 
+_REU_SIZES = {"128 KB": 128 << 10, "512 KB": 512 << 10, "16 MB": 16 << 20}
+
+
 class _Ultimate(_Machine):
     """A C64 with a Kawari behind an Ultimate II+, whose REU the host writes
     and whose raster IRQ `field` runs on a 6502. `holds` lists each value
-    stored to the hold byte with the count of flushes made before it."""
+    stored to the hold byte with the count of flushes made before it.
 
-    def __init__(self, **kwargs):
-        super().__init__(family="ultimate", **kwargs)
-        self.profile = ULTIMATE_PROFILE
-        self.reu = bytearray(KAWARI_REU_SLOTS * KAWARI_REU_SLOT_STRIDE)
+    The REU is `reu_size` as the firmware labels it, and refuses any address
+    past its end. A TeensyROM+ `profile` puts a TeensyROM+ in the Ultimate's
+    place, whose REU reads its bank back as written."""
+
+    def __init__(self, *, reu_size: str = "16 MB", profile=ULTIMATE_PROFILE, **kwargs):
+        super().__init__(family=profile.family, **kwargs)
+        self.profile = profile
+        self.reu_size = reu_size
+        self.reu = bytearray(_REU_SIZES[reu_size])
         self.reu_writes = 0
         self.flushes = 0
         self.holds: list[tuple[int, int]] = []
@@ -530,9 +537,8 @@ class _Ultimate(_Machine):
         self.payloads: list[bytes] = []
 
     def reu_write(self, reu_offset: int, data: bytes) -> None:
-        start = reu_offset - KAWARI_REU_BASE
-        assert start >= 0 and start + len(data) <= len(self.reu)
-        self.reu[start : start + len(data)] = data
+        assert reu_offset + len(data) <= len(self.reu), f"a write to ${reu_offset:06X}"
+        self.reu[reu_offset : reu_offset + len(data)] = data
         self.reu_writes += 1
         self.payloads.append(bytes(data))
 
@@ -564,7 +570,8 @@ class _Ultimate(_Machine):
         mem.subscribe_to_read([0xD019], lambda _a: 0x01)
         mem.subscribe_to_write(range(0xD02F, 0xD040), self._register)
         mem.subscribe_to_write([REU.COMMAND], self._reu_command)
-        mem.subscribe_to_read([REU.REU_ADDR_HI], lambda a: ultimate_bank_readback(self.ram[a]))
+        if self.profile.family == "ultimate":
+            mem.subscribe_to_read([REU.REU_ADDR_HI], lambda a: ultimate_bank_readback(self.ram[a]))
         mpu = MPU(memory=mem)
         mpu.pc = BANK_SWAP_IRQ_HANDLER_ADDR
         for _ in range(100_000):
@@ -585,9 +592,8 @@ class _Ultimate(_Machine):
         c64 = ram[REU.C64_ADDR_LO] | ram[REU.C64_ADDR_HI] << 8
         reu = ram[REU.REU_ADDR_LO] | ram[REU.REU_ADDR_MI] << 8 | ram[REU.REU_ADDR_HI] << 16
         length = ram[REU.LENGTH_LO] | ram[REU.LENGTH_HI] << 8
-        start = reu - KAWARI_REU_BASE
-        assert 0 <= start <= len(self.reu) - length, f"a fetch from ${reu:06X}"
-        ram[c64 : c64 + length] = self.reu[start : start + length]
+        assert reu + length <= len(self.reu), f"a fetch from ${reu:06X}"
+        ram[c64 : c64 + length] = self.reu[reu : reu + length]
         c64, reu = c64 + length, reu + length
         ram[REU.C64_ADDR_LO], ram[REU.C64_ADDR_HI] = c64 & 0xFF, c64 >> 8
         ram[REU.REU_ADDR_LO : REU.REU_ADDR_HI + 1] = reu.to_bytes(3, "little")
@@ -600,7 +606,7 @@ def _set_up_ultimate(
     nmi_audio: bool = True,
 ) -> hires.KawariHiresDisplayMode:
     with (
-        mock.patch.object(hw_provision, "reu_is_enabled", return_value=True),
+        mock.patch.object(hw_provision, "read_reu_config", return_value=(True, machine.reu_size)),
         mock.patch.object(modes_irq, "wait_out_reu_copy"),
     ):
         return _set_up(machine, mode_class, nmi_audio=nmi_audio)
@@ -643,6 +649,7 @@ def _video(mode: hires.KawariHiresDisplayMode, frames: int) -> list[PackedCompos
 
 # Wider than a run costs the C64 on any link, so no cost merges across it.
 _WIDE_GAP = 200
+_SLOTS_16M = modes_irq.KAWARI_REU_BASE
 
 _MODES: tuple[tuple[type[hires.KawariHiresDisplayMode], int], ...] = (
     (hires.Kawari160DisplayMode, 2),
@@ -651,14 +658,20 @@ _MODES: tuple[tuple[type[hires.KawariHiresDisplayMode], int], ...] = (
 
 
 class UltimateSetupTest(unittest.TestCase):
-    def test_needs_the_reu_enabled(self):
-        for answer in (False, None):
+    def test_needs_the_reu_enabled_at_a_size_it_can_tell(self):
+        for answer in ((False, "16 MB"), (None, None), (True, None), (True, "64 GB")):
             with (
                 self.subTest(answer=answer),
-                mock.patch.object(hw_provision, "reu_is_enabled", return_value=answer),
+                mock.patch.object(hw_provision, "read_reu_config", return_value=answer),
                 self.assertRaisesRegex(RuntimeError, "REU"),
             ):
                 _set_up(_Ultimate())
+
+    def test_refuses_a_reu_too_small_for_the_slots(self):
+        machine = _Ultimate(reu_size="128 KB")
+        with self.assertRaisesRegex(RuntimeError, "128 KiB REU"):
+            _set_up_ultimate(machine)
+        self.assertEqual(machine.reu_writes, 0)
 
     def test_takes_no_palette_cues(self):
         self.assertFalse(_set_up_ultimate(_Ultimate()).cues_palette_changes)
@@ -711,7 +724,7 @@ class UltimatePushTest(unittest.TestCase):
         raise AssertionError("the frame was never applied")
 
     def _header(self, number: int) -> frame_delta.Header:
-        start = kawari_reu_slot(number) - KAWARI_REU_BASE
+        start = kawari_reu_slot(_SLOTS_16M, number)
         return frame_delta.header(bytes(self.machine.reu[start : start + 0x8000]))
 
     def test_a_frame_flips_once_its_runs_are_copied(self):
@@ -1033,7 +1046,11 @@ class TransportTest(unittest.TestCase):
                 machine = _Ultimate()
                 _set_up_ultimate(machine, nmi_audio=nmi_audio)
                 code = modes_irq.kawari_delta_code(
-                    mode.blocks, mode.block_bytes, chunk_bytes=chunk_bytes, verify=False
+                    mode.blocks,
+                    mode.block_bytes,
+                    reu_base=_SLOTS_16M,
+                    chunk_bytes=chunk_bytes,
+                    verify=False,
                 )
                 walker = modes_irq.KAWARI_DELTA_WALKER_ADDR
                 self.assertEqual(
@@ -1048,20 +1065,50 @@ class TransportTest(unittest.TestCase):
         )
         mode = hires.Kawari160DisplayMode
         code = modes_irq.kawari_delta_code(
-            mode.blocks, mode.block_bytes, chunk_bytes=20, verify=True
+            mode.blocks, mode.block_bytes, reu_base=0x010000, chunk_bytes=20, verify=True
         )
         walker = modes_irq.KAWARI_DELTA_WALKER_ADDR
         self.assertEqual(bytes(machine.ram[walker : walker + len(code.walker)]), code.walker)
         handler = bytes(machine.ram[BANK_SWAP_IRQ_HANDLER_ADDR:][: len(code.handler)])
         self.assertEqual(handler, code.handler)
 
-    def test_the_slots_fold_into_a_512k_reu(self):
-        size = 512 << 10
-        self.assertTrue(kawari_reu_fits(size))
-        folded = {kawari_reu_slot(n) % size for n in range(KAWARI_REU_SLOTS)}
-        self.assertEqual(len(folded), KAWARI_REU_SLOTS)
-        self.assertLessEqual(max(folded) + KAWARI_REU_SLOT_STRIDE, size)
-        self.assertFalse(kawari_reu_fits(128 << 10))
+    def test_the_slots_sit_inside_the_reu_the_c64_has(self):
+        for size in (512 << 10, 1 << 20, 16 << 20):
+            with self.subTest(size=size):
+                base = kawari_reu_base(size)
+                assert base is not None
+                slots = {kawari_reu_slot(base, n) for n in range(KAWARI_REU_SLOTS)}
+                self.assertEqual(len(slots), KAWARI_REU_SLOTS)
+                self.assertLessEqual(max(slots) + KAWARI_REU_SLOT_STRIDE, size)
+        self.assertIsNone(kawari_reu_base(128 << 10))
+
+
+class PlacementTest(unittest.TestCase):
+    """Every frame lands in, and is walked from, the REU the C64 has, on
+    either family and at either end of the sizes that hold the slots."""
+
+    def test_frames_show_through_every_slot(self):
+        self.addCleanup(setattr, hires, "REU_TRANSPORT_ON_TEENSYROM", False)
+        hires.REU_TRANSPORT_ON_TEENSYROM = True
+        for size, bytes_ in (("512 KB", 512 << 10), ("16 MB", 16 << 20)):
+            teensyrom = replace(TEENSYROM_PROFILE, supports_reu=True, reu_size_bytes=bytes_)
+            for profile in (ULTIMATE_PROFILE, teensyrom):
+                with self.subTest(size=size, family=profile.family):
+                    machine = _Ultimate(reu_size=size, profile=profile)
+                    mode = _set_up_ultimate(machine)
+                    api = _api(machine)
+                    _with_clock(self, _Clock())
+                    for n in range(KAWARI_REU_SLOTS + 2):
+                        picture = _picture(mode, 50 + n)
+                        mode.push(api, picture)
+                        for _ in range(12):
+                            machine.field()
+                            start = machine.hires_block * mode.block_bytes
+                            shown = bytes(machine.vram[start : start + mode.frame_bytes])
+                            if shown == picture["pixels"].tobytes():
+                                break
+                        else:
+                            self.fail(f"frame {n} never showed")
 
 
 class UltimateHoldTest(unittest.TestCase):
