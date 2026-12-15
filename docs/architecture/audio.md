@@ -837,7 +837,7 @@ In `sampler2.vhd` a voice's output is a register (`sample_out`) that is scaled b
 
 `_gate_off_to_silence` therefore follows the gate-off with `_fade_out`: the volume goes down to 0 in `FADE_STEPS` (16) writes, one per `FADE_STEP_S` (5 ms, about what one write costs the link). The gate-off goes first, so the fade scales a constant and the sound itself ends where it did before. Each step is a sixteenth of the held sample, 24 dB below the single step it replaces. `stop()` and the channel restart both go through it, and a pause uses `_fade_out` alone, with the gate left on. Both output channels are scaled from the one voice, after its volume, so one fade covers the pair.
 
-A fade in the ring would have no steps, but the ring's content would have to be mirrored on the host, and the sound would run on for at least `FLUSH_GUARD_S` after the scene ended.
+A fade in the ring would have no steps, but the sound would run on for at least `FLUSH_GUARD_S` after the scene ended.
 
 **The volume comes back with the gate-on, never before it.** The voice still holds the old sample behind volume 0, so a volume programmed with the other registers would put it out again until the gate-on. `_program_ring` programs 0, and `_send_gate_on` writes the control register and the volume register after it in one DMA write.
 
