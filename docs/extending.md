@@ -103,10 +103,14 @@ hz = 2.0
   isn't a clean fit for the PETSCII/bitmap split — e.g. `big_text`
   whitelists `("blank", "mcm")`.
 * `REQUIRES_AUDIO` — true when the overlay cannot work at all without
-  the streamer. Loader raises with a clear error when audio is off.
-* `WANTS_AUDIO` — true when the overlay *uses* the streamer if one
-  exists but has another source to fall back on. `build_overlay` passes
-  it as an `audio` kwarg (possibly `None`) and never refuses. The
+  sampled audio. Loader raises with a clear error when audio is off or
+  the scene plays none.
+* `WANTS_AUDIO` — true when the overlay *uses* the scene's sampled audio
+  if there is any but has another source to fall back on. `build_overlay`
+  passes the object the scene plays through, an `AudioStreamer` or an
+  `UltimateAudioSampler`, as an `audio` kwarg (`None` on a scene that
+  plays none) and never refuses. Read only what both offer, such as
+  `get_recent_samples(n)` and `effective_rate`. The
   spectrum overlays: they read `scene.features()` first and only FFT
   `audio.get_recent_samples()` when the scene reports no features.
 

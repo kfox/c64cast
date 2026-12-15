@@ -112,7 +112,6 @@ DEFAULT_PREBUFFER_SECONDS = 0.5
 _PREBUFFER_POLL_S = 0.02
 
 REU_WRITE_SLICE = 32 * 1024  # cap per REUWRITE so a NEUTRAL pad can't burst huge
-SAMPLE_TAP_SIZE = 2048  # most-recent-samples tap for spectrum overlays
 _INT16_FULL_SCALE = 32768.0
 
 # Margin flush() leaves between the computed read head and the first
@@ -290,6 +289,13 @@ def pack_pcm(samples_int16: np.ndarray, bits: int) -> bytes:
     if bits == 16:
         return bytes(np.ascontiguousarray(arr.astype("<i2")).tobytes())
     raise ValueError(f"sampler bits must be 8 or 16, got {bits}")
+
+
+def unpack_pcm(pcm: bytes, bits: int) -> np.ndarray:
+    """The inverse of :func:`pack_pcm`, as float32 in [-1, 1)."""
+    if bits == 8:
+        return np.frombuffer(pcm, dtype=np.int8).astype(np.float32) / 128.0
+    return np.frombuffer(pcm, dtype="<i2").astype(np.float32) / _INT16_FULL_SCALE
 
 
 def channel_base(channel: int) -> int:
@@ -780,9 +786,9 @@ class UltimateAudioSampler:
         self._lead_min: int | None = None
         self._lead_max: int | None = None
 
-        self._tap_buf = np.zeros(SAMPLE_TAP_SIZE, dtype=np.float32)
-        self._tap_write = 0
-        self._tap_lock = threading.Lock()
+        # What the ring in REU holds, for get_recent_samples: reading it back
+        # over REST during playback wedges the U64.
+        self._ring_image = bytearray(self.ring_size)
 
         # Mirrors AudioStreamer.analysis_sink: a reactive source installs its
         # AnalysisTap.push here, and push_samples feeds it mono floats BEFORE
@@ -871,9 +877,6 @@ class UltimateAudioSampler:
         self._reanchors = 0
         self._lead_min = None
         self._lead_max = None
-        with self._tap_lock:
-            self._tap_buf[:] = 0.0
-            self._tap_write = 0
 
     def _refuse_if_writer_survives(self) -> None:
         writer = self._writer
@@ -1062,7 +1065,6 @@ class UltimateAudioSampler:
         if epoch is None:
             epoch = self._flush_epoch
         raw = samples_int16.astype(np.float32) / _INT16_FULL_SCALE
-        self._tap_push(raw)
         floats = raw
         if self._dsp is not None and self._dsp.active:
             floats = self._dsp.process(floats)
@@ -2153,6 +2155,7 @@ class UltimateAudioSampler:
             room = self.ring_size - pos
             n = min(len(view), room, REU_WRITE_SLICE)
             self.api.reu_write(self.ring_base + pos, bytes(view[:n]))
+            self._ring_image[pos : pos + n] = view[:n]
             view = view[n:]
             pos += n
             if pos >= self.ring_size:
@@ -2329,36 +2332,28 @@ class UltimateAudioSampler:
                 log.exception("sampler analysis sink failed — disabling it (playback continues)")
             self.analysis_sink = None
 
-    def _tap_push(self, mono_floats: np.ndarray) -> None:
-        n = mono_floats.shape[0]
-        with self._tap_lock:
-            if n >= SAMPLE_TAP_SIZE:
-                self._tap_buf[:] = mono_floats[-SAMPLE_TAP_SIZE:]
-                self._tap_write = 0
-                return
-            end = self._tap_write + n
-            if end <= SAMPLE_TAP_SIZE:
-                self._tap_buf[self._tap_write : end] = mono_floats
-            else:
-                split = SAMPLE_TAP_SIZE - self._tap_write
-                self._tap_buf[self._tap_write :] = mono_floats[:split]
-                self._tap_buf[: end - SAMPLE_TAP_SIZE] = mono_floats[split:]
-            self._tap_write = end % SAMPLE_TAP_SIZE
-
     def get_recent_samples(self, n: int) -> np.ndarray:
-        """Most recent ``n`` float samples (oldest first), a fresh copy."""
-        n = min(int(n), SAMPLE_TAP_SIZE)
-        out = np.empty(n, dtype=np.float32)
-        with self._tap_lock:
-            w = self._tap_write
-            start = (w - n) % SAMPLE_TAP_SIZE
-            tail = SAMPLE_TAP_SIZE - start
-            if n <= tail:
-                out[:] = self._tap_buf[start : start + n]
-            else:
-                out[:tail] = self._tap_buf[start:]
-                out[tail:] = self._tap_buf[: n - tail]
+        """The ``n`` mono float samples (oldest first) that end at the read
+        head: what the FPGA has just played, after the DSP, and not the audio
+        staged ahead of it. Silent where nothing was playing, so all of it
+        while held and once stopped."""
+        head = self._read_consumed_bytes()
+        window = head - n * self.bps
+        start = max(window, self._ring_phase, self._written - self.ring_size)
+        end = min(head, self._written)
+        out = np.zeros(n, dtype=np.float32)
+        if start < end:
+            heard = self._decode_ring(start, end)
+            first = (start - window) // self.bps
+            out[first : first + heard.size] = heard
         return out
+
+    def _decode_ring(self, start: int, end: int) -> np.ndarray:
+        """The audio at absolute byte positions [start, end), as floats."""
+        lo, hi = self._ring_off(start), self._ring_off(end)
+        image = self._ring_image
+        pcm = bytes(image[lo:hi] if lo < hi else image[lo:] + image[:hi])
+        return unpack_pcm(pcm, self.bits)
 
     def stop(self) -> None:
         """Gate the channel off and join the writer thread. Firmware-config

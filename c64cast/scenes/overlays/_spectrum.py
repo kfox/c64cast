@@ -3,7 +3,7 @@
 `_SpectrumBands.bands_now(scene)` answers "how much energy is in each of N
 log-spaced bands right now?" once for both `spectrum_petscii` and
 `spectrum_bitmap`, in four tiers: `scene.features().bands`, SID voice synthesis,
-a direct FFT of an attached `AudioStreamer`, then zeros. Magnitudes come back
+a direct FFT of the audio the scene plays, then zeros. Magnitudes come back
 nominally in [0, 1] with `gain` already applied; a caller that maps them to a
 pixel/row height does its own clipping.
 
@@ -28,6 +28,10 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 N_BANDS = 8
+
+# A reactive source reports no features until its analyzer thread's first tick,
+# which a scene's first frames can beat; about a second at the default rate.
+SOURCELESS_FRAMES_BEFORE_WARNING = 60
 
 # Shared by both spectrum overlays, so a band is the same color whether it is
 # drawn as chars or as bitmap pixels.
@@ -109,8 +113,8 @@ class _SpectrumBands:
     """Mixin supplying `bands_now()` to the spectrum overlays.
 
     Expects the host overlay to define `n_bands` (int), `gain` (float) and
-    `audio` (the shared `AudioStreamer`, or None — `WANTS_AUDIO` on the overlay
-    class is what makes `build_overlay` inject it). Sets up the FFT band edges
+    `audio` (the object the scene plays through, or None — `WANTS_AUDIO` on the
+    overlay class is what makes `build_overlay` inject it). Sets up the FFT band edges
     in `_init_bands`, which the host must call from its `__init__`."""
 
     n_bands: int
@@ -119,12 +123,12 @@ class _SpectrumBands:
 
     _edges: np.ndarray
     _edges_scale: float
-    _warned_no_source: bool
+    _sourceless_frames: int
 
     def _init_bands(self) -> None:
         self._edges = band_edges(self.n_bands, FFT_SIZE)
         self._edges_scale = 1.0
-        self._warned_no_source = False
+        self._sourceless_frames = 0
 
     def _tap_edges(self) -> np.ndarray:
         """The band edges for the tap's samples at the streamer's
@@ -147,11 +151,12 @@ class _SpectrumBands:
                 return voice_bands(feat, self.n_bands) * self.gain
         if self.audio is not None:
             return self._fft_bands()
-        self._warn_no_source_once(scene)
+        if feat is None:
+            self._note_sourceless_frame(scene)
         return np.zeros(self.n_bands, dtype=np.float32)
 
     def _fft_bands(self) -> np.ndarray:
-        """The pre-features path: FFT the streamer's post-DSP sample tap.
+        """The pre-features path: FFT the post-DSP sample tap of `audio`.
 
         This is the *post*-DSP tap, unlike `audio_features`' analysis sink:
         with no upstream analyzer to defer to, it is a scope on what the C64 is
@@ -171,16 +176,17 @@ class _SpectrumBands:
         mags = mags / (FFT_SIZE * 0.5)
         return np.log1p(mags * 100.0 * self.gain)
 
-    def _warn_no_source_once(self, scene: Scene | None) -> None:
-        """Say so — once — when no tier can supply data; on a scene with no
-        streamer a silent no-op would otherwise look like a rendering bug."""
-        if self._warned_no_source:
+    def _note_sourceless_frame(self, scene: Scene | None) -> None:
+        """Say so — once — when no tier has supplied data for a while;
+        on a scene with no audio a silent no-op would otherwise look like a
+        rendering bug."""
+        self._sourceless_frames += 1
+        if self._sourceless_frames != SOURCELESS_FRAMES_BEFORE_WARNING:
             return
-        self._warned_no_source = True
         log.warning(
             "spectrum overlay on %r has no data source: the scene reports no "
-            "music features and no audio input is attached — it will paint "
-            "nothing. Enable [audio] (drop --no-audio) for a live-input "
-            "spectrum, or attach it to a SID / reactive scene.",
+            "music features and plays no sampled audio — it will paint "
+            "nothing. Enable [audio] (drop --no-audio, or audio = false on "
+            "the scene), or attach it to a SID / reactive scene.",
             getattr(scene, "name", scene),
         )

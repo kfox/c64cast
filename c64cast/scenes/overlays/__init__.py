@@ -127,9 +127,10 @@ class Overlay:
     # False.
     SUPPORTS_BITMAP_TEXT = False
     REQUIRES_AUDIO = False
-    # When True, handed the shared AudioStreamer as an `audio` kwarg when one
-    # exists, but built either way — unlike REQUIRES_AUDIO, which refuses when
-    # audio is off.
+    # When True, handed the audio object the scene plays through (the shared
+    # AudioStreamer or the scene's own UltimateAudioSampler) as an `audio`
+    # kwarg, None on a silent scene, but built either way — unlike
+    # REQUIRES_AUDIO, which refuses a silent scene.
     WANTS_AUDIO = False
     # Whitelist of display-mode names; empty = no restriction. For an overlay
     # too custom to gate on the flags above.
@@ -242,8 +243,9 @@ def build_overlay(cfg: dict[str, Any], audio) -> Overlay:
     """Construct an Overlay from a config dict.
 
     cfg must contain a 'type' key. All other keys are passed to the overlay
-    class's constructor (which validates them). `audio` is the shared
-    AudioStreamer (may be None — overlays that REQUIRES_AUDIO will reject)."""
+    class's constructor (which validates them). `audio` is the audio object
+    the scene plays through (None for a silent scene — overlays that
+    REQUIRES_AUDIO will reject)."""
     _load_all()
     if "type" not in cfg:
         raise ValueError(f"overlay config missing 'type': {cfg!r}")
@@ -255,8 +257,9 @@ def build_overlay(cfg: dict[str, Any], audio) -> Overlay:
         )
     if cls.REQUIRES_AUDIO and audio is None:
         raise ValueError(
-            f"overlay {type_name!r} requires audio but audio is not enabled — "
-            "set [audio].enabled = true in config and don't pass --no-audio"
+            f"overlay {type_name!r} requires audio but audio is not enabled for its "
+            "scene — set [audio].enabled = true in config, don't pass --no-audio, "
+            "and attach it to a scene that plays sampled audio"
         )
     kwargs = {k: v for k, v in cfg.items() if k != "type"}
     # A WANTS_AUDIO overlay gets the kwarg too, possibly None; it copes.
@@ -264,7 +267,7 @@ def build_overlay(cfg: dict[str, Any], audio) -> Overlay:
         if "audio" in kwargs:
             raise ValueError(
                 f"overlay {type_name!r}: 'audio' is not a config key — the overlay "
-                f"is handed the [audio] streamer. cfg={cfg!r}"
+                f"is handed its scene's audio. cfg={cfg!r}"
             )
         kwargs["audio"] = audio
     try:
