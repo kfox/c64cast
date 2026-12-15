@@ -81,6 +81,9 @@ class FakeHost {
     [B]: { file: "b.mp4", device: "cam-b" },
   };
   mediaSpecs = ["videos/old.mp4"];
+  /** What a search answers, by query, and what it waits for first. */
+  searches: Record<string, string[]> = {};
+  searchGate: Record<string, Promise<unknown>> = {};
   upload = deferred<MediaUploaded>();
   progress: NonNullable<UploadOptions["onProgress"]> = () => {};
   patches: [string, ConfigEdit[]][] = [];
@@ -241,12 +244,16 @@ beforeEach(async () => {
   vi.spyOn(api, "library").mockResolvedValue({ favorites: [], recents: [] });
   vi.spyOn(api, "screen").mockRejectedValue(new Error("no screen"));
   vi.spyOn(api, "introspect").mockResolvedValue(INTROSPECTION);
-  vi.spyOn(api, "media").mockImplementation(async (kind) => ({
-    kind,
-    roots: [],
-    entries: fake.mediaSpecs.map((spec) => ({ spec, name: spec, is_dir: false, size: 1, mtime: 1 })),
-    truncated: false,
-  }));
+  vi.spyOn(api, "media").mockImplementation(async (kind, q = "") => {
+    await fake.searchGate[q];
+    const specs = q ? (fake.searches[q] ?? []) : fake.mediaSpecs;
+    return {
+      kind,
+      roots: [],
+      entries: specs.map((spec) => ({ spec, name: spec, is_dir: false, size: 1, mtime: 1 })),
+      truncated: false,
+    };
+  });
   vi.spyOn(api, "config").mockImplementation(async (ref) => {
     await fake.readGate[ref];
     return fake.detail(ref);
@@ -842,5 +849,85 @@ describe("a config edited in both editors", () => {
     await type("Configuration source", "# fixed\n");
 
     expect(button("Save")?.disabled).toBe(false);
+  });
+});
+
+describe("the suggestions under a scene's file box", () => {
+  const LISTING = ["videos/old.mp4"];
+
+  /** Past ConfigForm's search debounce. */
+  async function debounced(): Promise<void> {
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await settled();
+  }
+
+  async function search(text: string): Promise<void> {
+    await type("file", text);
+    await debounced();
+  }
+
+  beforeEach(() => {
+    fake.searches = { cat: ["videos/cat.mp4"], dog: ["videos/dog.mp4"] };
+  });
+
+  it("appear once the host's listing arrives", () => {
+    expect(mediaSuggestions()).toEqual(LISTING);
+  });
+
+  it("follow each search, and are the whole listing once the box is empty", async () => {
+    await search("cat");
+    expect(mediaSuggestions()).toEqual(["videos/cat.mp4"]);
+    await search("dog");
+    expect(mediaSuggestions()).toEqual(["videos/dog.mp4"]);
+    await type("file", "");
+    expect(mediaSuggestions()).toEqual(LISTING);
+  });
+
+  it("ignore a search for text erased before it was sent", async () => {
+    await type("file", "cat");
+    await type("file", "");
+    await debounced();
+    expect(mediaSuggestions()).toEqual(LISTING);
+  });
+
+  it("ignore an answer to text since typed over", async () => {
+    const slow = deferred<void>();
+    fake.searchGate.cat = slow.promise;
+    await search("cat");
+    await type("file", "dog");
+    slow.resolve();
+    await settled();
+    expect(mediaSuggestions()).toEqual(LISTING);
+    await debounced();
+    expect(mediaSuggestions()).toEqual(["videos/dog.mp4"]);
+  });
+
+  it("are the whole listing again once the edit is discarded", async () => {
+    await search("cat");
+    await click("Discard");
+    expect(mediaSuggestions()).toEqual(LISTING);
+  });
+
+  it("are the whole listing again once the field is cleared", async () => {
+    await search("cat");
+    const clear = [...document.querySelectorAll("button")].find(
+      (b) =>
+        b.textContent?.trim() === "Clear" &&
+        b.compareDocumentPosition(control("file")) & Node.DOCUMENT_POSITION_PRECEDING &&
+        true,
+    );
+    clear!.click();
+    await settled();
+    expect(control("file").value).toBe("");
+    expect(mediaSuggestions()).toEqual(LISTING);
+  });
+
+  it("offer a file uploaded after a searched edit was saved", async () => {
+    await search("cat");
+    await click("Save 1 change");
+    fake.mediaSpecs = [CLIP.spec, ...LISTING];
+    await startUpload();
+    await finishUpload();
+    expect(mediaSuggestions()).toEqual(fake.mediaSpecs);
   });
 });
