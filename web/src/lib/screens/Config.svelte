@@ -8,22 +8,23 @@
   import ConfigList from "$lib/components/ConfigList.svelte";
   import TomlEditor from "$lib/components/TomlEditor.svelte";
   import { refDisplayLabel } from "$lib/configListLogic";
+  import { configWrites } from "$lib/configWrites.svelte";
   import type { Console } from "$lib/console.svelte";
   import { drafts } from "$lib/drafts.svelte";
   import { describeError } from "$lib/errorsLogic";
-  import { DocIndex, documentation, forgetMedia, mediaOfKind } from "$lib/introspect";
+  import { DocIndex, documentation, mediaOfKind } from "$lib/introspect";
   import type { Router } from "$lib/router.svelte";
   import type { ConfigDetail, ConfigEdit, ConfigIndex, LibraryState, MediaIndex } from "$lib/types";
 
   interface Props {
     host: Console;
     router: Router;
-    /** Told when the file on screen is deleted, so the shell's shared
+    /** Told when a file is deleted, so the shell's shared
      *  selection (the tab-bar Start button) doesn't keep pointing at it. */
-    onselect: (ref: string) => void;
+    ondeleted: (ref: string) => void;
   }
 
-  let { host, router, onselect }: Props = $props();
+  let { host, router, ondeleted }: Props = $props();
 
   let index = $state<ConfigIndex | null>(null);
   let library = $state<LibraryState | null>(null);
@@ -43,7 +44,12 @@
   let generation = 0;
 
   const selected = $derived(router.tail);
-  const pending = $derived(drafts.fields(selected));
+  // Trails `selected` while a newly picked file loads, and it is the one being
+  // typed into until then.
+  const onScreen = $derived(detail?.path ?? "");
+  const pending = $derived(drafts.fields(onScreen));
+  // A file that does not load has no form to discard them in.
+  const settingsEdited = $derived(!!detail?.form && Object.keys(pending).length > 0);
   const edited = $derived(drafts.refs);
   const dirty = $derived(
     (detail !== null && draft !== detail.text) || Object.keys(pending).length > 0,
@@ -63,7 +69,10 @@
     documentation()
       .then((d) => (docs = d))
       .catch((e: unknown) => (problem = describeError(e)));
+    return configWrites.listen({ onlanded: reread, onuploaded: refreshMedia });
   });
+
+  $effect(() => (onScreen ? configWrites.show(onScreen) : undefined));
 
   // `untrack` so this reacts to the *ref* only: `load` reads the draft map,
   // which changes on every keystroke, and would refetch the file being typed
@@ -148,13 +157,14 @@
 
   async function remove(): Promise<void> {
     if (!selected) return;
-    if (!window.confirm(`Delete ${selected}? This cannot be undone.`)) return;
+    const ref = selected;
+    if (!window.confirm(`Delete ${ref}? This cannot be undone.`)) return;
     try {
-      await api.deleteConfig(selected);
-      drafts.clear(selected);
+      await api.deleteConfig(ref);
+      drafts.clear(ref);
       await refreshIndex();
-      router.go("config");
-      onselect("");
+      if (router.screen === "config" && router.tail === ref) router.go("config");
+      ondeleted(ref);
     } catch (e) {
       problem = describeError(e);
     }
@@ -174,6 +184,8 @@
       if (token !== generation) return;
       detail = loaded;
       draft = drafts.text(ref) ?? loaded.text;
+      // By `ref`: once this screen is left, `onScreen` is frozen on the config before.
+      if (draft === loaded.text) drafts.setText(ref, null);
     } catch (e) {
       if (token !== generation) return;
       detail = null;
@@ -185,29 +197,23 @@
 
   function edit(text: string): void {
     draft = text;
-    drafts.setText(selected, text === (detail?.text ?? "") ? null : text);
+    drafts.setText(onScreen, text === (detail?.text ?? "") ? null : text);
   }
 
   function stage(next: Record<string, ConfigEdit>): void {
-    drafts.setFields(selected, next);
+    drafts.setFields(onScreen, next);
   }
 
-  /** A save changes what the file *is*, so the form is re-read and both
-   *  editors drop what they had staged for it. */
+  /** A write changes what the file *is*, so the form is re-read. */
   async function reread(ref: string): Promise<void> {
-    drafts.clear(ref);
+    const before = detail;
     if (ref === selected) await load(ref);
-    await refreshIndex();
+    // Another load has taken over, and what is showing predates the write.
+    if (ref === onScreen && detail === before) detail = null;
+    void refreshIndex();
   }
 
-  /** Sections of the last save that a reload will not pick up. Cleared when
-   *  the selection changes: it is a fact about one save of one file. */
-  let heldBack = $state<string[]>([]);
-
-  $effect(() => {
-    selected;
-    untrack(() => (heldBack = []));
-  });
+  const heldBack = $derived(configWrites.heldBack(onScreen));
 
   /** Rebuild the running scenes from the file just saved. Only offered for
    *  the config that is actually running — a reload is the supervisor's, not
@@ -216,7 +222,6 @@
     problem = "";
     try {
       await api.reload();
-      heldBack = [];
     } catch (e) {
       problem = describeError(e);
     }
@@ -228,26 +233,16 @@
   async function restart(): Promise<void> {
     problem = "";
     try {
-      await api.switch(selected);
-      heldBack = [];
+      await api.switch(onScreen);
     } catch (e) {
       problem = describeError(e);
     }
   }
 
-  async function afterSave(ref: string, held: string[]): Promise<void> {
-    if (ref === selected) heldBack = held;
-    await reread(ref);
-  }
-
-  /** A file just landed on the host for a scene of `sceneType` — drop that
-   *  type's media kind(s) from `mediaOfKind`'s cache and re-fetch. `media` is
-   *  replaced rather than mutated, which is what rebuilds ConfigForm's own
-   *  cache (keyed off this same object). */
-  async function handleUploaded(sceneType: string): Promise<void> {
-    const kinds = docs?.sceneType(sceneType)?.media_kinds ?? [];
+  /** `media` is replaced rather than mutated, which is what rebuilds
+   *  ConfigForm's own cache (keyed off this same object). */
+  async function refreshMedia(kinds: string[]): Promise<void> {
     for (const kind of kinds) {
-      forgetMedia(kind);
       try {
         media = { ...media, [kind]: await mediaOfKind(kind) };
       } catch (e) {
@@ -260,8 +255,7 @@
 
   let launching = $state(false);
 
-  async function startSelected(ref: string = selected): Promise<void> {
-    if (!ref) return;
+  async function start(ref: string): Promise<void> {
     launching = true;
     problem = "";
     try {
@@ -298,7 +292,7 @@
         onselect={(ref: string) => router.go("config", ref)}
         onstart={(ref: string) => {
           router.go("config", ref);
-          void startSelected(ref);
+          void start(ref);
         }}
         favorites={library?.favorites ?? []}
         onfavorite={toggleFavorite}
@@ -336,7 +330,7 @@
           <Button
             variant="primary"
             disabled={launching || host.busy}
-            onclick={() => startSelected()}
+            onclick={() => start(onScreen)}
           >
             {host.session?.state === "running" ? "Switch to this" : "Start"}
           </Button>
@@ -405,14 +399,16 @@
       </div>
 
       {#if view === "text"}
-        <TomlEditor
-          path={detail.path}
-          value={draft}
-          baseline={detail.text}
-          readOnly={host.readOnly}
-          onchange={edit}
-          onsaved={(written) => void reread(written.path)}
-        />
+        {#key detail.path}
+          <TomlEditor
+            path={detail.path}
+            value={draft}
+            baseline={detail.text}
+            readOnly={host.readOnly}
+            {settingsEdited}
+            onchange={edit}
+          />
+        {/key}
       {:else if detail.form && docs}
         {#key detail.path}
           <ConfigForm
@@ -421,10 +417,9 @@
             path={detail.path}
             readOnly={host.readOnly}
             {pending}
+            sourceEdited={drafts.text(onScreen) !== undefined}
             {media}
             onpending={stage}
-            onsaved={(written, held) => void afterSave(written.path, held)}
-            onuploaded={(sceneType) => void handleUploaded(sceneType)}
           />
         {/key}
       {:else if detail.kind === "ensemble"}

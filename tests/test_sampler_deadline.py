@@ -195,7 +195,7 @@ class _Channel:
             return
         if int(address, 16) != CTRL:
             return
-        value = int(data_hex, 16)
+        value = bytes.fromhex(data_hex)[0]
         if not value & s.CTRL_GATE:
             self.state = "idle"
         elif self.state == "idle":
@@ -586,8 +586,9 @@ class OutageTest(unittest.TestCase):
             plain_regs(base_addr, *values)
 
         def write_memory(address: str, data_hex: str) -> None:
-            if int(address, 16) == volume_reg:
-                volumes.append(int(data_hex, 16))
+            registers = dict(enumerate(bytes.fromhex(data_hex), int(address, 16)))
+            if volume_reg in registers:
+                volumes.append(registers[volume_reg])
             plain_mem(address, data_hex)
 
         chan.write_regs = write_regs  # type: ignore[method-assign]

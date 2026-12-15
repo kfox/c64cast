@@ -42,6 +42,8 @@
     dirty?: boolean;
     /** Why what is typed isn't a value yet. Blocks the save. */
     error?: string;
+    /** The widgets stay but take no input. */
+    disabled?: boolean;
     onedit?: (value: unknown, error: string) => void;
     /** Put the field back to `baseline` — how a form removes a key, as opposed
      *  to writing the same text into it. */
@@ -74,6 +76,7 @@
     baseline = undefined,
     dirty = false,
     error = "",
+    disabled = false,
     onedit,
     onclear,
     onrevert,
@@ -100,7 +103,7 @@
   const clearable = $derived(changed || dirty);
 
   const chip = `min-h-9 rounded-md border border-[var(--edge)] px-2 text-xs
-                text-[var(--ink-dim)] hover:text-[var(--ink)]`;
+                text-[var(--ink-dim)] hover:text-[var(--ink)] disabled:opacity-40`;
 </script>
 
 <div
@@ -152,6 +155,7 @@
           {onsearch}
           {value}
           {error}
+          {disabled}
           onedit={(v, e) => onedit?.(v, e)}
           {onunrefuse}
         />
@@ -164,18 +168,29 @@
           onchange={fileChosen}
           aria-label="Choose a file to upload for {name}"
         />
-        <button class={chip} onclick={() => fileInput?.click()} title="Upload a file from this device">
+        <button
+          class={chip}
+          {disabled}
+          onclick={() => fileInput?.click()}
+          title="Upload a file from this device"
+        >
           Upload…
         </button>
       {/if}
       {#if dirty}
-        <button class={chip} onclick={() => onrevert?.()} title="Drop this unsaved edit">
+        <button
+          class={chip}
+          {disabled}
+          onclick={() => onrevert?.()}
+          title="Drop this unsaved edit"
+        >
           Undo
         </button>
       {/if}
       {#if clearable}
         <button
           class={chip}
+          {disabled}
           onclick={() => onclear?.()}
           title="Stop setting this here — {showValue(baseline)} applies"
         >
