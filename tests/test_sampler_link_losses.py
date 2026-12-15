@@ -290,20 +290,24 @@ class _VolumeChannel(_Channel):
     """`_Channel` that keeps the channel volume register."""
 
     volume: int | None = None
-    lose_volume = False  # lose every live volume write, and nothing else
+    lose_restores = False  # lose every live volume restore, and nothing else
 
     def write_memory(self, address: str, data_hex: str) -> None:
         if int(address, 16) == s.channel_base(0) + s.REG_VOLUME:
             self.advance()
-            if self.lose_volume:
+            if self.lose_restores and int(data_hex, 16):
                 self.delivery_epoch += 1
             elif not self._lost():
                 self.volume = int(data_hex, 16)
             return
+        mark = self.write_loss_mark()
         super().write_memory(address, data_hex)
+        written = bytes.fromhex(data_hex)
+        # A gate-on carries the volume in the byte after the control register.
+        if len(written) > s.REG_VOLUME and not self.writes_lost_since(mark):
+            self.volume = written[s.REG_VOLUME]
 
     def write_regs(self, base_addr: str, *values: int) -> None:
-        # A restart programs the volume among the channel's registers.
         if int(base_addr, 16) == s.channel_base(0) + s.REG_VOLUME:
             self.advance()
             if not self._lost():
@@ -381,7 +385,7 @@ class VolumeRestoreTest(unittest.TestCase):
         # Flushed after the link refused it, every retry on a dead link logged
         # a "dma flush failed" warning, and nothing could confirm it.
         smp, chan = self._resumed(lose_restore=True)
-        chan.lose_volume = True
+        chan.lose_restores = True
         before = chan.flushes
         with (
             mock.patch.object(s, "time", _Clock()),
@@ -404,7 +408,7 @@ class VolumeRestoreTest(unittest.TestCase):
         # raised on every pass, and the channel stopped at its deadline.
         smp, chan = self._resumed(lose_restore=True)
         self.assertTrue(smp._volume_owed)
-        chan.lose_volume = True
+        chan.lose_restores = True
         assert smp._deadline is not None
         chan.clock.now = smp._deadline / (smp._actual_rate * smp.bps) + 1.0
         with mock.patch.object(s, "time", chan.clock), self.assertLogs("c64cast.audio.sampler"):
@@ -416,7 +420,7 @@ class VolumeRestoreTest(unittest.TestCase):
         # The restore's flush ran into the guard and then raised: the full
         # back-off it bought stopped the voice before the next pass restarted.
         smp, chan = self._resumed(lose_restore=True)
-        chan.lose_volume = True
+        chan.lose_restores = True
         assert smp._deadline is not None
         past = smp._deadline / (smp._actual_rate * smp.bps) + 1.0
         plain_write = chan.write_memory

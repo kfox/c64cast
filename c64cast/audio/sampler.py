@@ -25,6 +25,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -186,6 +187,13 @@ MIN_WRITE_INTERVAL_S = 0.02
 # the clock is read just before the gate-on goes out, so the gate-on itself
 # never puts it ahead.
 DEADLINE_GUARD_S = 0.05
+
+# A voice that stops, at a gate-off or at its length, goes on putting out its
+# last sample, scaled by the volume register, until the next gate-on zeroes it
+# (sampler2.vhd's `sample_out`). A fade steps the volume down to 0 in this many
+# writes, one per interval: the link's ~5 ms a write, so they do not queue.
+FADE_STEPS = 16
+FADE_STEP_S = 0.005
 
 SAMPLER_FORMAT_AUTO = "auto"
 
@@ -701,6 +709,9 @@ class UltimateAudioSampler:
         self._cut_epoch = 0
         self._io_lock = threading.Lock()
         self._output_silenced = False
+        # What the channel's volume register holds, as far as the link vouches:
+        # where a fade starts from (_volume_landed).
+        self._volume_sent = 0
         # A resume's volume restore the link lost, owed until the writer's
         # retry (`_restore_owed_volume`) or a restart lands it. Retried on the
         # playlist thread, a dead link held the resume for a dial per try.
@@ -960,13 +971,12 @@ class UltimateAudioSampler:
                 length=self.ring_size
                 if self._deadline is None
                 else self._deadline_offset(self._deadline),
-                volume=self._volume,
             )
             # Read before the gate-on goes out, as at a restart: read after
             # its flush, the voice ran ahead of the read head by the round
             # trip and could reach the first deadline unseen.
             self._gate_time = time.monotonic()
-            self._send_gate_on()
+            self._send_gate_on(self._volume)
         self._running = True
         # The loop stops on self._running and its generation, not the PollThread
         # event; the poll supplies only the daemon-thread start/join lifecycle.
@@ -1120,24 +1130,57 @@ class UltimateAudioSampler:
         elapsed = time.monotonic() - self._gate_time
         return int(elapsed * self._actual_rate) * self.bps
 
-    def _write_volume(self, value: int) -> None:
-        """Write channel volume (0..63) live, without reprogramming the channel.
-        Used by the pause fast mute ($DF21 for channel 0) and its restore.
-        A write the link already refused is not flushed: no flush can
-        confirm it, and on a dead link the writer's retry of a lost restore
-        logged a "dma flush failed" warning every pass."""
-        addr = channel_base(self.channel) + REG_VOLUME
+    def _volume_landed(self, value: int, send: Callable[[], None]) -> bool:
+        """``send``, which writes channel volume ``value``, and whether the
+        link vouches it arrived (`writes_lost_since`, this thread's writes
+        only). One that may be lost leaves the register at either volume, and
+        the lower is recorded: a fade from the higher would first sound a
+        channel that is muted."""
+        before = self._volume_sent
         mark = self.api.write_loss_mark()
+        send()
+        landed = not self.api.writes_lost_since(mark)
+        self._volume_sent = value if landed else min(before, value)
+        return landed
+
+    def _send_volume(self, value: int) -> None:
+        """Write channel volume (0..63) live, unflushed, without
+        reprogramming the channel ($DF21 for channel 0)."""
+        addr = channel_base(self.channel) + REG_VOLUME
         self.api.write_memory(f"{addr:04X}", f"{value & 0x3F:02X}")
+
+    def _write_volume(self, value: int) -> None:
+        """`_send_volume`, flushed. A write the link already refused is not:
+        no flush can confirm it, and on a dead link the writer's retry of a
+        lost restore logged a "dma flush failed" warning every pass."""
+        mark = self.api.write_loss_mark()
+        self._send_volume(value)
         if not self.api.writes_lost_since(mark):
             self.api.flush()
 
     def _volume_restore_landed(self) -> bool:
-        """Write the channel volume back, and whether the link vouches it
-        arrived (`writes_lost_since`, this thread's writes only)."""
+        return self._volume_landed(self._volume, lambda: self._write_volume(self._volume))
+
+    def _fade_out(self) -> bool:
+        """Step the channel volume down to 0 (FADE_STEPS), unflushed. Returns
+        False, with the rest unsent, once the link loses a step: on a dead
+        link each one can wait out a dial."""
+        start = self._volume_sent
+        for left in reversed(range(FADE_STEPS if start else 1)):
+            volume = start * left // FADE_STEPS
+            if not self._volume_landed(volume, partial(self._send_volume, volume)):
+                return False
+            if left:
+                time.sleep(FADE_STEP_S)
+        return True
+
+    def _gate_off_to_silence(self) -> None:
+        """Gate the channel off and fade out the sample it stops on,
+        unflushed. A lost gate-off is not followed by the fade."""
         mark = self.api.write_loss_mark()
-        self._write_volume(self._volume)
-        return not self.api.writes_lost_since(mark)
+        self._send_gate_off()
+        if not self.api.writes_lost_since(mark):
+            self._fade_out()
 
     def current_flush_epoch(self) -> int:
         """The flush epoch a push made now is tagged with; see
@@ -1188,9 +1231,9 @@ class UltimateAudioSampler:
         first post-splice sample is heard, on the clock as it runs after the
         flush, which clears ``mark_eof``'s clamp.
 
-        ``silence_output`` (pause) additionally writes channel volume 0 for
-        instant silence independent of ring content; the next plain ``flush()``
-        (resume's splice) restores it. Present on the DAC's ``flush()`` too for
+        ``silence_output`` (pause) additionally fades the channel volume to 0
+        (`_fade_out`), silence independent of ring content; the next plain
+        ``flush()`` (resume's splice) restores it. Present on the DAC's ``flush()`` too for
         signature parity — this ring cut-over already silences within
         ``FLUSH_GUARD_S`` regardless."""
         if cut is None:
@@ -1217,7 +1260,8 @@ class UltimateAudioSampler:
         if silence_output or self._output_silenced:
             with self._gate_lock:
                 if silence_output:
-                    self._write_volume(0)
+                    if self._fade_out():
+                        self.api.flush()
                     self._output_silenced = True
                     self._volume_owed = False
                 elif self._output_silenced:
@@ -1537,10 +1581,12 @@ class UltimateAudioSampler:
         flushes it, alone or with the registers that follow it."""
         self.api.write_memory(f"{channel_base(self.channel):04X}", "00")
 
-    def _program_ring(self, *, length: int, volume: int) -> None:
+    def _program_ring(self, *, length: int) -> None:
         """Gate the channel off and program it as the looping ring, gated
-        off, flushed: the gate-on (`_send_gate_on`) follows."""
-        self._send_gate_off()
+        off and at volume 0, flushed: the gate-on (`_send_gate_on`) follows,
+        and brings the volume. Programmed here, the volume would put out the
+        sample the voice last stopped on."""
+        self._gate_off_to_silence()
         program_channel(
             self.api,
             self.channel,
@@ -1548,7 +1594,7 @@ class UltimateAudioSampler:
             length=length,
             rate=self._actual_rate,
             bits=self.bits,
-            volume=volume,
+            volume=0,
             pan=self._pan,
             repeat=True,
             repeat_a=0,
@@ -1557,12 +1603,20 @@ class UltimateAudioSampler:
             ref_clock=self._ref_clock,
         )
 
-    def _send_gate_on(self) -> None:
-        """Gate the looping ring on and flush: the step `program_channel`
-        takes last, split out so the caller reads the clock just before it."""
+    def _send_gate_on(self, volume: int) -> None:
+        """Gate the looping ring on at ``volume`` and flush: the step
+        `program_channel` takes last, split out so the caller reads the clock
+        just before it. One write carries the control register and the volume
+        register after it, so no audio plays at volume 0 between them."""
         ctrl = control_byte(gate=True, repeat=True, bits=self.bits)
-        self.api.write_memory(f"{channel_base(self.channel):04X}", f"{ctrl:02X}")
-        self.api.flush()
+
+        def send() -> None:
+            self.api.write_memory(
+                f"{channel_base(self.channel):04X}", f"{ctrl:02X}{volume & 0x3F:02X}"
+            )
+            self.api.flush()
+
+        self._volume_landed(volume, send)
 
     def _write_length(self, offset: int) -> None:
         addr = channel_base(self.channel) + REG_LENGTH
@@ -1720,10 +1774,7 @@ class UltimateAudioSampler:
                 self._write_wrapped(0, self._neutral_unit * (fresh // self.bps))
                 # `finished` is left only through a gate-off; the next gate-on
                 # starts the channel from offset 0.
-                self._program_ring(
-                    length=fresh if self._uses_deadline else self.ring_size,
-                    volume=0 if self._output_silenced else self._volume,
-                )
+                self._program_ring(length=fresh if self._uses_deadline else self.ring_size)
                 # Read before the gate-on goes out, not after its flush: the
                 # FPGA then runs behind the read head by the gate-on's send
                 # rather than ahead of it by the round trip, where a slow link
@@ -1733,7 +1784,7 @@ class UltimateAudioSampler:
                 # among it, and the sound played that much behind the picture.
                 phase = self._read_consumed_bytes()
                 try:
-                    self._send_gate_on()
+                    self._send_gate_on(0 if self._output_silenced else self._volume)
                 finally:
                     # stop() cleared it after the generation check above, and
                     # its gate-off may have gone out ahead of this gate-on,
@@ -2361,7 +2412,8 @@ class UltimateAudioSampler:
         return out
 
     def stop(self) -> None:
-        """Gate the channel off and join the writer thread. Firmware-config
+        """Join the writer thread and gate the channel off, fading out the
+        sample it stops on (`_gate_off_to_silence`). Firmware-config
         restore (Audio Mixer / I/O map) is separate, in doctor at teardown.
 
         A writer that outlives the bounded join (wedged in a REU write on a
@@ -2383,7 +2435,8 @@ class UltimateAudioSampler:
         # that can sit in a dial for seconds, and teardown would wait it out.
         # A restart in flight gates off again itself (_restart_channel).
         try:
-            gate_off(self.api, self.channel)
+            self._gate_off_to_silence()
+            self.api.flush()
         except Exception as e:  # best-effort; teardown must not raise
             log.debug("sampler gate-off failed: %s", e)
         while not self._q.empty():
