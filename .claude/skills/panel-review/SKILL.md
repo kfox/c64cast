@@ -157,7 +157,8 @@ the other's half is a counterfeit of that signal.
 - **A lane reporting outside its scope** gets dropped, not rerouted. If it looks
   real, hand it to the lane that owns it in phase 3 as an explicit question.
 - **Advisory findings** — the Pragmatist's whole lane, the Steward's contract
-  findings — are separated out here. They are for the author, not for the gate.
+  findings — are separated out here. The session decides each one, fix or decline,
+  and asks Kelly only where the choice is Kelly's.
 
 ## Phase 3 — fix, sequentially, by the lane that found it
 
@@ -206,8 +207,8 @@ Lanes: auditor, adversary, steward, pragmatist  (skipped: <lane> — <why>)
 ### Fixed
 - [critical] <file:line> — <mechanism> · <lane> · <commit>  (reproduction: <what ran, what changed>)
 
-### Advisory — for you to accept or decline
-- [warning] <file:line> — <future cost> · pragmatist
+### Advisory
+- [warning] <file:line> — <future cost> · pragmatist · <fixed in sha | declined: why | asked>
 
 ### Declined
 - <finding> — <why>

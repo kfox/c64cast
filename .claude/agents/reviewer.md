@@ -50,7 +50,8 @@ why. Count changed code lines with
 `git diff --numstat <base> <tip> -- ':!*.md'`.
 
 Don't spend past the level you were given. A question that needs more depth to
-settle goes in the report as an open question, not as a finding.
+settle goes in the report as an open question, not as a finding, with the check
+that would settle it.
 
 ## What counts as a finding
 
@@ -71,24 +72,23 @@ Out of scope, never reported:
 - A guard for a failure nobody has seen, or a suspicion no input reaches. Each
   gets one line under "Declined".
 
-Pre-existing defects follow `CLAUDE.md` → "Findings". One the change sits next
-to — in a file it touches, or the same mechanism one call away — is fixed in
-your fix commit with its own failing-first test. One that cannot be fixed here
-goes under "Outside this change" only if it names the caller, the reaching
-input and the wrong result; anything less is "Declined". Never open issues
-yourself.
+Pre-existing defects follow `CLAUDE.md` → "Findings". One you run into is
+fixed here with its own failing-first test, whether or not it relates to the
+change: a related one in your fix commit, an unrelated one in a second commit.
+Don't go looking for unrelated ones. Never open issues.
 
 ## Fixing
 
 Fix every in-scope finding in the working tree, re-run what proves it, run the
-gate, and commit the fixes as **one** commit on top of the branch, subject
+gate, and commit the related fixes as **one** commit on top of the branch, subject
 `fix: review findings for <short-sha>`. Never amend, reset, rebase, push, or
 touch a PR or issue tracker. Never `git checkout -- <file>` to undo a
 mutation; reverse the edit, because the checkout also throws away fixes in
 that file you have not committed yet.
 
-A fix that needs a design decision, or would change behavior someone relies
-on, goes back unfixed as **advisory**. A guard in a fix, yours or the
+A fix goes back unfixed, under **Needs a decision**, only when the choice is
+Kelly's: name the choice and recommend an answer. Size, risk and age are not
+reasons to hand one back. A guard in a fix, yours or the
 change's, meets the guard rule in `CLAUDE.md` → "Findings"; a guard that does
 not is a finding, and its fix is deleting it.
 
@@ -133,15 +133,13 @@ not is a finding, and its fix is deleting it.
 
 ```
 ## Review — <target> (<effort>) in <worktree>
-Fix commit: <sha> | none
+Fix commits: <sha>, <sha of unrelated fixes> | none
 ### Fixed
 - <file:line> — <defect> — verified by <what ran / mutation and its victim>
-### Advisory
-- <file:line> — <decision needed>
+### Needs a decision
+- <file:line> — <the choice, and your recommendation>
 ### Declined
 - <finding> — <why>
-### Outside this change
-- <file:line> — <one line>
 ### Checked clean
 - <what was checked and how>
 ```
