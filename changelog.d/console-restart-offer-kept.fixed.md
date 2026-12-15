@@ -1,3 +1,4 @@
 - **The web editor keeps saying a running config needs a restart.** After saving
-  a setting that a reload cannot apply, a second save, scene change or upload
-  took the *Restart on this config* button away.
+  a setting that a reload cannot apply, a reload, a second save, a scene change or
+  an upload took the *Restart on this config* button away. It now stays until the
+  session restarts, wherever that restart came from.

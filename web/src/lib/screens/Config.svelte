@@ -182,7 +182,9 @@
       const loaded = await api.config(ref);
       if (token !== generation) return;
       detail = loaded;
-      edit(drafts.text(ref) ?? loaded.text);
+      draft = drafts.text(ref) ?? loaded.text;
+      // By `ref`: once this screen is left, `onScreen` is frozen on the config before.
+      if (draft === loaded.text) drafts.setText(ref, null);
     } catch (e) {
       if (token !== generation) return;
       detail = null;
@@ -203,21 +205,24 @@
 
   /** A write changes what the file *is*, so the form is re-read. */
   async function reread(ref: string, held: string[]): Promise<void> {
+    const before = detail;
     if (ref === selected) {
       heldBack = [...new Set([...heldBack, ...held])];
       await load(ref);
     }
-    // Still showing only because the next pick is loading; nothing will re-read it.
-    if (ref === onScreen && ref !== selected) detail = null;
+    // Another load has taken over, and what is showing predates the write.
+    if (ref === onScreen && detail === before) detail = null;
     void refreshIndex();
   }
 
-  /** Sections saved on this screen that a reload will not pick up. Cleared
-   *  when the selection changes: it is a fact about one file. */
+  /** Sections saved on this screen that a reload will not pick up: a fact
+   *  about one file and one run of the session. */
   let heldBack = $state<string[]>([]);
+  const run = $derived(host.session?.generation);
 
   $effect(() => {
     selected;
+    run;
     untrack(() => (heldBack = []));
   });
 
@@ -228,7 +233,6 @@
     problem = "";
     try {
       await api.reload();
-      heldBack = [];
     } catch (e) {
       problem = describeError(e);
     }

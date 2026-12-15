@@ -502,9 +502,13 @@ describe("a config whose write landed but has not been read back", () => {
 describe("the offer to restart a running config", () => {
   const OFFER = "A reload will not pick up [video]";
 
-  beforeEach(async () => {
-    const session = { state: "running", config_ref: A, config_path: `/host/${A}` };
+  function running(generation: number): void {
+    const session = { state: "running", config_ref: A, config_path: `/host/${A}`, generation };
     socket.onmessage?.({ data: JSON.stringify({ session }) });
+  }
+
+  beforeEach(async () => {
+    running(1);
     await type("device", "cam-a2");
     await click("Save 1 change");
     expect(screenText()).toContain(OFFER);
@@ -525,6 +529,25 @@ describe("the offer to restart a running config", () => {
 
     expect(screenText()).toContain("Uploaded clip.mp4. Saved.");
     expect(screenText()).toContain(OFFER);
+  });
+
+  it("outlasts a reload", async () => {
+    const { api } = await import("$lib/api");
+    const reload = vi.spyOn(api, "reload").mockResolvedValue(undefined as never);
+    await click("Reload scenes");
+
+    expect(reload).toHaveBeenCalled();
+    expect(screenText()).toContain(OFFER);
+  });
+
+  it("ends once the session has been restarted from elsewhere", async () => {
+    running(1);
+    await settled();
+    expect(screenText()).toContain(OFFER);
+    running(2);
+    await settled();
+
+    expect(screenText()).not.toContain(OFFER);
   });
 });
 
@@ -581,6 +604,36 @@ describe("typing while another config is still loading", () => {
     expect(document.querySelector('[aria-label="device"]')).toBeNull();
     await finishLoading();
     expect(control("device").value).toBe("cam-b");
+  });
+
+  it("keeps the first config's source edits when the screen is left", async () => {
+    await click("Source");
+    await type("Configuration source", "# a, edited\n");
+    await open(B);
+    await visit("/live");
+    await finishLoading();
+    await open(A);
+    await click("Source");
+
+    expect(control("Configuration source").value).toBe("# a, edited\n");
+  });
+
+  it("takes no edit against the old file after leaving and returning mid-read", async () => {
+    await startUpload();
+    const reread = deferred<void>();
+    fake.readGate[A] = reread.promise;
+    await finishUpload();
+    await open(B);
+    const again = deferred<void>();
+    fake.readGate[A] = again.promise;
+    await open(A);
+    reread.resolve();
+    await settled();
+
+    expect(document.querySelector('[aria-label="device"]')).toBeNull();
+    again.resolve();
+    await settled();
+    expect(control("file").value).toBe(CLIP.spec);
   });
 });
 
