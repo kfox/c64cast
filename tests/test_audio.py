@@ -18,7 +18,6 @@ from c64cast.audio.audio_handlers import (
     RING_BUFFER_ADDR,
     RING_BUFFER_END,
     RING_BUFFER_SIZE,
-    SAMPLE_TAP_SIZE,
     STOMP_GUARD_BYTES,
     stomp_spans,
 )
@@ -73,29 +72,6 @@ class DownmixToMonoTest(unittest.TestCase):
         np.testing.assert_allclose(
             downmix_to_mono(np.array([[0.25], [-0.75]], dtype=np.float32)), [0.25, -0.75]
         )
-
-
-class SampleTapTest(unittest.TestCase):
-    def test_push_then_get(self):
-        s = new_streamer()
-        s._push_to_tap(np.array([0.5, -0.5, 0.25], dtype=np.float32))
-        out = s.get_recent_samples(5)
-        self.assertEqual(list(out), [0.0, 0.0, 0.5, -0.5, 0.25])
-
-    def test_wrap_around(self):
-        s = new_streamer()
-        # Push more than tap size to force a wrap.
-        big = np.linspace(-1, 1, SAMPLE_TAP_SIZE + 100, dtype=np.float32)
-        s._push_to_tap(big)
-        # Should hold the *last* SAMPLE_TAP_SIZE samples.
-        out = s.get_recent_samples(SAMPLE_TAP_SIZE)
-        self.assertEqual(len(out), SAMPLE_TAP_SIZE)
-        np.testing.assert_allclose(out, big[-SAMPLE_TAP_SIZE:], rtol=1e-5)
-
-    def test_empty_push_noop(self):
-        s = new_streamer()
-        s._push_to_tap(np.array([], dtype=np.float32))
-        self.assertEqual(s._tap_write, 0)
 
 
 class EncodeAndEnqueueTest(unittest.TestCase):

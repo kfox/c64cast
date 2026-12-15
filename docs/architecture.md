@@ -43,6 +43,7 @@ the two lists account for every module in the tree.
 | `audio/audio_rate.py` | [Audio output](architecture/audio.md#audiopy--audiostreamer) |
 | `audio/audio_handlers.py` | [Audio output](architecture/audio.md#audio_handlerspy--the-6502-machine-code-layer) |
 | `audio/audio_servo.py` | [Audio output](architecture/audio.md#audio_servopy--the-host-side-rate-controllers) |
+| `audio/heard_ring.py` | [Audio output](architecture/audio.md#get_recent_samples--what-is-being-heard) |
 | `audio/mic_lead.py` | [Audio output](architecture/audio.md#mic_leadpy--reu-mic-lead-servo) |
 | `audio/audio_features.py` | [Audio output](architecture/audio.md#audio_featurespy--audio-input-music-features-reactive-visuals-from-live-input) |
 | `audio/audio_marker.py` | [Audio output](architecture/audio.md#audio_markerpy--the-capture-alignment-marker) |

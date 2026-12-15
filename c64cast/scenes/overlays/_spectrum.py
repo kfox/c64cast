@@ -156,9 +156,9 @@ class _SpectrumBands:
         return np.zeros(self.n_bands, dtype=np.float32)
 
     def _fft_bands(self) -> np.ndarray:
-        """The pre-features path: FFT the post-DSP sample tap of `audio`.
+        """The pre-features path: FFT what `audio` is playing now.
 
-        This is the *post*-DSP tap, unlike `audio_features`' analysis sink:
+        That is *post*-DSP, unlike `audio_features`' analysis sink:
         with no upstream analyzer to defer to, it is a scope on what the C64 is
         actually playing."""
         samples = self.audio.get_recent_samples(FFT_SIZE)
