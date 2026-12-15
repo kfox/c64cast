@@ -68,6 +68,10 @@
   const busy = $derived(starting || phase === "starting" || phase === "stopping");
   const canQuickStart = $derived(!host.readOnly && selectedConfig !== "" && !busy);
 
+  function deselect(ref: string): void {
+    if (selectedConfig === ref) selectedConfig = "";
+  }
+
   async function quickStart(): Promise<void> {
     starting = true;
     try {
@@ -169,7 +173,7 @@
 
   <main class="flex-1">
     {#if router.screen === "config"}
-      <ConfigScreen {host} {router} onselect={(ref) => (selectedConfig = ref)} />
+      <ConfigScreen {host} {router} ondeleted={deselect} />
     {:else if router.screen === "live"}
       <LiveScreen {host} {router} />
     {:else}

@@ -19,12 +19,12 @@
   interface Props {
     host: Console;
     router: Router;
-    /** Told when the file on screen is deleted, so the shell's shared
+    /** Told when a file is deleted, so the shell's shared
      *  selection (the tab-bar Start button) doesn't keep pointing at it. */
-    onselect: (ref: string) => void;
+    ondeleted: (ref: string) => void;
   }
 
-  let { host, router, onselect }: Props = $props();
+  let { host, router, ondeleted }: Props = $props();
 
   let index = $state<ConfigIndex | null>(null);
   let library = $state<LibraryState | null>(null);
@@ -163,10 +163,8 @@
       await api.deleteConfig(ref);
       drafts.clear(ref);
       await refreshIndex();
-      const openedAnother = router.screen === "config" && router.tail !== ref;
-      if (openedAnother) return;
-      router.go("config");
-      onselect("");
+      if (router.screen === "config" && router.tail === ref) router.go("config");
+      ondeleted(ref);
     } catch (e) {
       problem = describeError(e);
     }

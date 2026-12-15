@@ -707,19 +707,52 @@ describe("typing while another config is still loading", () => {
 });
 
 describe("deleting a config", () => {
-  it("keeps the edits of one opened before the delete answered", async () => {
+  let deleted: Deferred<{ ok: boolean }>;
+
+  beforeEach(async () => {
     const { api } = await import("$lib/api");
-    const gate = deferred<{ ok: boolean }>();
-    vi.spyOn(api, "deleteConfig").mockReturnValue(gate.promise);
+    deleted = deferred();
+    vi.spyOn(api, "deleteConfig").mockReturnValue(deleted.promise);
     vi.stubGlobal("confirm", () => true);
     await click("Delete");
+  });
+
+  async function finishDelete(): Promise<void> {
+    deleted.resolve({ ok: true });
+    await settled();
+  }
+
+  it("closes it and drops it from the Start button", async () => {
+    expect(button("Start a")).toBeDefined();
+    await finishDelete();
+
+    expect(window.location.pathname).toBe("/config");
+    expect(button("Start a")).toBeUndefined();
+  });
+
+  it("keeps the edits of one opened before the delete answered", async () => {
     await open(B);
     await type("device", "cam-b2");
-    gate.resolve({ ok: true });
-    await settled();
+    await finishDelete();
 
     expect(control("device").value).toBe("cam-b2");
     expect(window.location.pathname).toBe(`/config/${B}`);
+  });
+
+  it("stays on a screen visited before the delete answered", async () => {
+    await visit("/live");
+    await finishDelete();
+
+    expect(window.location.pathname).toBe("/live");
+    expect(button("Start a")).toBeUndefined();
+  });
+
+  it("keeps another config picked before the delete answered", async () => {
+    await open(B);
+    await visit("/live");
+    await finishDelete();
+
+    expect(button("Start b")).toBeDefined();
   });
 });
 
