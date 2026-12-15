@@ -396,6 +396,19 @@ class MakefileCoverageTest(unittest.TestCase):
         self.assertIn("render-book", defines)
         self.assertTrue(_reaches_uv("\t$(call render-book,$(GUIDE_DIR),book)", defines))
 
+    def test_parallel_mypy_runs_do_not_share_a_cache(self):
+        """mypy's cache is one SQLite file, and concurrent cold runs lock each other out."""
+        runs = [
+            line
+            for _, recipe in self.targets.values()
+            for line in recipe
+            if "check-platforms" in line and "mypy" in line
+        ]
+        self.assertTrue(runs)
+        for line in runs:
+            with self.subTest(line.strip()):
+                self.assertRegex(line, r"--cache-dir \S+/\{\}")
+
     def test_every_target_that_reaches_uv_runs_the_guard_first(self):
         defines = _uv_reaching_defines()
         unguarded = [

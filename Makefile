@@ -237,7 +237,7 @@ check: lint typecheck test
 preflight: lint test
 	SKIP=ruff,ruff-format,pyright,unittest uv run --locked pre-commit run --all-files
 	$(call check-platforms,pyright,uv run pyright --pythonplatform,$(PYRIGHT_PLATFORMS))
-	$(call check-platforms,mypy --strict,uv run mypy --strict --platform,$(MYPY_PLATFORMS))
+	$(call check-platforms,mypy --strict,uv run mypy --strict --cache-dir .mypy_cache/{} --platform,$(MYPY_PLATFORMS))
 	@for book in docs/*/book.toml; do \
 	  $(PY) scripts/build_book.py --book-dir "$$(dirname "$$book")" --check || exit 1; \
 	done
