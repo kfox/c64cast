@@ -594,8 +594,10 @@ def _load_songlengths(path: str | None) -> LengthsDB | None:
 
 def _audio_played_by(scene: Scene) -> SceneAudio | None:
     """The audio object ``scene`` plays through, or None for a silent scene. A
-    generative scene with no audio source carries the shared streamer but
-    plays nothing through it."""
+    generative scene with no audio source and a scene the SID plays carry the
+    shared streamer but play nothing through it."""
+    if isinstance(scene, WaveformScene | MidiScene | AsidScene):
+        return None
     if isinstance(scene, SourceScene) and isinstance(scene.audio_source, NullAudioSource):
         return None
     return scene.audio

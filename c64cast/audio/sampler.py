@@ -815,7 +815,7 @@ class UltimateAudioSampler:
         A scene builds its sampler once and a looping playlist re-runs setup()
         on it, so everything one activation leaves behind is cleared here: the
         stop latch, the EOF latch, the pushed and written totals, the pause
-        mute, the telemetry and the tap. The epoch bump disowns anything a
+        mute and the telemetry. The epoch bump disowns anything a
         previous producer still had in flight.
 
         It is a separate call rather than part of stop() because both callers

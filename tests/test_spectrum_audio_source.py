@@ -22,9 +22,13 @@ from c64cast.audio.audio import AudioStreamer
 from c64cast.audio.audio_features import FFT_SIZE, band_edges
 from c64cast.audio.sampler import UltimateAudioSampler
 from c64cast.hw.backend import C64Backend
+from c64cast.scenes import overlays
 from c64cast.scenes.modulation import MusicModulation
 from c64cast.scenes.overlays._spectrum import N_BANDS, SOURCELESS_FRAMES_BEFORE_WARNING
 from c64cast.scenes.scenes import Scene
+from c64cast.sid.asid_scene import AsidScene
+from c64cast.sid.midi_scene import MidiScene
+from c64cast.sid.waveform import WaveformScene
 from c64cast.video.video import ensure_pyav
 
 OVERLAY_FOR_DISPLAY = {"mhires": "spectrum_bitmap", "petscii": "spectrum_petscii"}
@@ -120,6 +124,31 @@ class OverlayAudioTest(_SpectrumSceneTest):
         self._assert_warns_of_no_source(
             *self._scene(type="generative", file=None, source="plasma", audio_source="none")
         )
+
+    def test_a_clip_without_an_audio_track_has_no_data_source(self):
+        scene, overlay = self._scene()
+        scene.audio = None  # as VideoScene.setup leaves it for such a clip
+        self._assert_warns_of_no_source(scene, overlay)
+
+    def test_an_overlay_that_requires_audio_is_refused_on_a_sid_scene(self):
+        class _NeedsAudio(overlays.Overlay):
+            REQUIRES_AUDIO = True
+
+            def __init__(self, audio: Any) -> None:
+                self.audio = audio
+
+        overlays._load_all()
+        for scene_type in (WaveformScene, MidiScene, AsidScene):
+            scene = scene_type.__new__(scene_type)
+            scene.audio = self.streamer
+            scene.display_mode = None
+            scene.overlays = []
+            with (
+                self.subTest(scene_type=scene_type.__name__),
+                mock.patch.dict(overlays._REGISTRY, {"_needs_audio": _NeedsAudio}),
+                self.assertRaisesRegex(ValueError, "plays sampled audio"),
+            ):
+                scene_factory._attach_overlays(scene, [{"type": "_needs_audio"}])
 
     def test_a_sid_rest_is_not_a_missing_data_source(self):
         self._assert_does_not_warn([SID_REST] * 3 * SOURCELESS_FRAMES_BEFORE_WARNING)

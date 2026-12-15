@@ -149,7 +149,10 @@ class _SpectrumBands:
                 return rebin(feat.bands, self.n_bands) * self.gain
             if any(feat.voice_gates):
                 return voice_bands(feat, self.n_bands) * self.gain
-        if self.audio is not None:
+        # A video that cannot play its sound, such as a clip with no audio
+        # track, clears `scene.audio` in setup(), after the overlay was built.
+        silenced = scene is not None and scene.audio is None
+        if self.audio is not None and not silenced:
             return self._fft_bands()
         if feat is None:
             self._note_sourceless_frame(scene)

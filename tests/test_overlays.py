@@ -94,6 +94,7 @@ class FakeScene:
     has no music source", which is what every non-reactive scene returns."""
 
     name = "fake"
+    audio = object()
 
     def __init__(self, features=None):
         self._features = features
