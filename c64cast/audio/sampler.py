@@ -1002,14 +1002,8 @@ class UltimateAudioSampler:
         )
 
     def _prefill_neutral(self) -> None:
-        block = self._neutral_unit * (REU_WRITE_SLICE // self.bps)
-
-        def prefill() -> None:
-            for off in range(0, self.ring_size, len(block)):
-                n = min(len(block), self.ring_size - off)
-                self.api.reu_write(self.ring_base + off, block[:n])
-
-        self._confirm("ring prefill", prefill)
+        silence = self._neutral_unit * (self.ring_size // self.bps)
+        self._confirm("ring prefill", lambda: self._write_wrapped(0, silence))
 
     def _confirm(self, what: str, write: Callable[[], None]) -> None:
         """``write``, confirmed delivered (``delivery.write_confirmed``). One

@@ -4110,6 +4110,22 @@ class SamplerRecentSamplesTest(unittest.TestCase):
         self.clock.advance(0.01)
         self.assertFalse(np.any(smp.get_recent_samples(512)))
 
+    def test_a_replay_that_starts_late_reads_nothing_of_the_last_one(self):
+        # The producer missed the prebuffer, so the channel plays the prefill
+        # until the writer's first pad lands ahead of it.
+        smp = self._playing(self._level(self.LOUD, 1.0))
+        with quiet_logging():
+            smp.stop()
+        smp.arm()
+        smp.start(prebuffer_timeout=0.0, hold=True)
+        smp._held = False
+        smp._running = True
+        smp._gate_time = self.clock.monotonic()
+        self.clock.advance(0.02)
+        smp._writer_step(smp._writer_gen)
+        self.assertGreater(smp._written, smp._read_consumed_bytes())
+        self.assertFalse(np.any(smp.get_recent_samples(512)))
+
     def test_a_stopped_sampler_reads_as_silence(self):
         smp = self._playing(self._level(self.LOUD, 1.0))
         self.clock.advance(0.3)
