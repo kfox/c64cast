@@ -544,6 +544,7 @@ describe("typing while another config is still loading", () => {
   it("stages a setting for the config that is showing", async () => {
     await open(B);
     await type("device", "cam-a2");
+    expect(button("Save 1 change")?.disabled).toBe(false);
     await finishLoading();
 
     expect(control("device").value).toBe("cam-b");
@@ -560,6 +561,26 @@ describe("typing while another config is still loading", () => {
     expect(control("Configuration source").value).toContain("cam-b");
     await open(A);
     expect(control("Configuration source").value).toBe("# a, edited\n");
+  });
+
+  it("starts the config that is showing", async () => {
+    const { api } = await import("$lib/api");
+    const preflight = vi.spyOn(api, "checkConfig").mockRejectedValue(new Error("refused"));
+    await open(B);
+    await click("Start");
+
+    expect(preflight).toHaveBeenCalledWith(A);
+  });
+
+  it("stops showing a config once a write has changed its file", async () => {
+    await startUpload();
+    await open(B);
+    expect(control("device").value).toBe("cam-a");
+    await finishUpload();
+
+    expect(document.querySelector('[aria-label="device"]')).toBeNull();
+    await finishLoading();
+    expect(control("device").value).toBe("cam-b");
   });
 });
 
@@ -614,5 +635,40 @@ describe("a config edited in both editors", () => {
     await click("Save 1 change");
 
     expect(fake.disk[A].device).toBe("cam-a2");
+  });
+
+  it("names the source edits as what keeps a scene from being added", async () => {
+    await editSource();
+
+    expect(button("Add scene")?.disabled).toBe(true);
+    expect(screenText()).not.toContain("the staged edits first");
+  });
+
+  it("saves the settings once the file on disk matches the source draft", async () => {
+    await type("device", "cam-a2");
+    await click("Source");
+    await type("Configuration source", 'device = "cam-x"\nfile = "a.mp4"\n');
+    await open(B);
+    fake.disk[A].device = "cam-x";
+    await open(A);
+    await click("Settings");
+
+    expect(button("Save 1 change")?.disabled).toBe(false);
+  });
+
+  it("saves the source of a file that no longer loads, whatever was staged", async () => {
+    await type("device", "cam-a2");
+    await open(B);
+    const read = fake.detail.bind(fake);
+    vi.spyOn(fake, "detail").mockImplementation((ref) => ({
+      ...read(ref),
+      error: "broken",
+      form: null,
+    }));
+    await open(A);
+    await click("Source");
+    await type("Configuration source", "# fixed\n");
+
+    expect(button("Save")?.disabled).toBe(false);
   });
 });

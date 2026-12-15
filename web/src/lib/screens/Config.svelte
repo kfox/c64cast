@@ -48,6 +48,8 @@
   // typed into until then.
   const onScreen = $derived(detail?.path ?? "");
   const pending = $derived(drafts.fields(onScreen));
+  // A file that does not load has no form to discard them in.
+  const settingsEdited = $derived(!!detail?.form && Object.keys(pending).length > 0);
   const edited = $derived(drafts.refs);
   const dirty = $derived(
     (detail !== null && draft !== detail.text) || Object.keys(pending).length > 0,
@@ -180,7 +182,7 @@
       const loaded = await api.config(ref);
       if (token !== generation) return;
       detail = loaded;
-      draft = drafts.text(ref) ?? loaded.text;
+      edit(drafts.text(ref) ?? loaded.text);
     } catch (e) {
       if (token !== generation) return;
       detail = null;
@@ -205,6 +207,8 @@
       heldBack = [...new Set([...heldBack, ...held])];
       await load(ref);
     }
+    // Still showing only because the next pick is loading; nothing will re-read it.
+    if (ref === onScreen && ref !== selected) detail = null;
     void refreshIndex();
   }
 
@@ -259,8 +263,7 @@
 
   let launching = $state(false);
 
-  async function startSelected(ref: string = selected): Promise<void> {
-    if (!ref) return;
+  async function start(ref: string): Promise<void> {
     launching = true;
     problem = "";
     try {
@@ -297,7 +300,7 @@
         onselect={(ref: string) => router.go("config", ref)}
         onstart={(ref: string) => {
           router.go("config", ref);
-          void startSelected(ref);
+          void start(ref);
         }}
         favorites={library?.favorites ?? []}
         onfavorite={toggleFavorite}
@@ -335,7 +338,7 @@
           <Button
             variant="primary"
             disabled={launching || host.busy}
-            onclick={() => startSelected()}
+            onclick={() => start(onScreen)}
           >
             {host.session?.state === "running" ? "Switch to this" : "Start"}
           </Button>
@@ -410,7 +413,7 @@
             value={draft}
             baseline={detail.text}
             readOnly={host.readOnly}
-            settingsEdited={Object.keys(pending).length > 0}
+            {settingsEdited}
             onchange={edit}
           />
         {/key}

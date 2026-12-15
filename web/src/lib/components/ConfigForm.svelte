@@ -304,6 +304,12 @@
    *  unsaved change onto a different scene. */
   const structuralBlocked = $derived(edits.length > 0 || blocked || sourceEdited);
 
+  function whyBlocked(staged: string): string {
+    return sourceEdited
+      ? "Save or revert the Source edits first — a change to the scenes would drop those"
+      : `Save or discard the staged edits first — ${staged}`;
+  }
+
   /** The ↑/↓ chips for a scene at `index`, built from one shape so the
    *  earlier/later pair cannot drift apart. */
   function moveDirections(index: number, sceneCount: number) {
@@ -448,7 +454,7 @@
                     aria-label={move.label}
                     disabled={busy || structuralBlocked || move.atEdge}
                     title={structuralBlocked
-                      ? "Save or discard the staged edits first — reordering renumbers the rest"
+                      ? whyBlocked("reordering renumbers the rest")
                       : move.label}
                     onclick={() =>
                       void structural(() => api.moveScene(path, row.index, row.index + move.delta))}
@@ -460,7 +466,7 @@
                   class={chip}
                   disabled={busy || structuralBlocked}
                   title={structuralBlocked
-                    ? "Save or discard the staged edits first — adding a scene renumbers the rest"
+                    ? whyBlocked("adding a scene renumbers the rest")
                     : "Add a copy of this scene straight after it"}
                   onclick={() =>
                     void structural(() => api.addScene(path, { copy: row.index, after: row.index }))}
@@ -562,7 +568,7 @@
         </Button>
         {#if structuralBlocked}
           <span class="text-xs text-c64-yellow">
-            Save or discard the staged edits first — adding a scene renumbers the rest.
+            {whyBlocked("adding a scene renumbers the rest")}.
           </span>
         {/if}
       </div>
