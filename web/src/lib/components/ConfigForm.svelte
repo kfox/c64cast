@@ -30,6 +30,9 @@
     /** Edits typed but not saved, held by the screen. Keyed by row. */
     pending: Record<string, ConfigEdit>;
     onpending: (next: Record<string, ConfigEdit>) => void;
+    /** The text editor holds unsaved edits to this file, which any write from
+     *  here drops. */
+    sourceEdited: boolean;
     /** Media kind -> what's browsable there (`Config.svelte` fetches one
      *  listing per kind any loaded scene type uses). An absent kind renders an
      *  empty datalist, which is a plain text box. */
@@ -43,6 +46,7 @@
     readOnly,
     pending,
     onpending,
+    sourceEdited,
     media = {},
   }: Props = $props();
 
@@ -298,7 +302,7 @@
    *  edit and refused text is keyed by index — so the two cannot be in flight at once. Refusing
    *  is better than renumbering the staged edits, which would silently move an
    *  unsaved change onto a different scene. */
-  const structuralBlocked = $derived(edits.length > 0 || blocked);
+  const structuralBlocked = $derived(edits.length > 0 || blocked || sourceEdited);
 
   /** The ↑/↓ chips for a scene at `index`, built from one shape so the
    *  earlier/later pair cannot drift apart. */
@@ -623,12 +627,17 @@
       class="sticky bottom-[var(--drawer-height)] -mx-5 mt-2 flex flex-wrap items-center gap-2
              border-t border-[var(--edge)] bg-[var(--panel)] px-5 py-3"
     >
-      <Button variant="primary" disabled={busy || blocked || edits.length === 0} onclick={save}>
+      <Button variant="primary" disabled={busy || blocked || sourceEdited || edits.length === 0} onclick={save}>
         {edits.length === 1 ? "Save 1 change" : `Save ${edits.length} changes`}
       </Button>
       <Button disabled={busy || (edits.length === 0 && !blocked)} onclick={discard}>Discard</Button>
       {#if write.upload}
         <span class="text-xs text-c64-yellow">Settings are locked until the upload finishes.</span>
+      {:else if sourceEdited}
+        <span class="text-xs text-c64-yellow">
+          {edits.length ? "Discard these changes or revert" : "Save or revert"} the Source edits first —
+          a save here would drop those.
+        </span>
       {:else if blocked}
         <span class="text-xs text-c64-red">Something typed isn't a value yet.</span>
       {:else if restart.length}

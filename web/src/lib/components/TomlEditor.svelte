@@ -16,10 +16,12 @@
     /** What is on disk, so "revert" and "dirty" mean something exact. */
     baseline: string;
     readOnly: boolean;
+    /** The form holds unsaved edits to this file, which a save here drops. */
+    settingsEdited: boolean;
     onchange: (text: string) => void;
   }
 
-  let { path, value, baseline, readOnly, onchange }: Props = $props();
+  let { path, value, baseline, readOnly, settingsEdited, onchange }: Props = $props();
 
   let checked = $state<ValidationReport | null>(null);
   let checkProblem = $state("");
@@ -84,7 +86,7 @@
     </p>
   {:else}
     <div class="flex flex-wrap items-center gap-2">
-      <Button variant="primary" disabled={busy || !dirty} onclick={save}>Save</Button>
+      <Button variant="primary" disabled={busy || !dirty || settingsEdited} onclick={save}>Save</Button>
       <Button disabled={busy} onclick={check}>Check</Button>
       <Button
         disabled={busy || !dirty}
@@ -97,6 +99,10 @@
       </Button>
       {#if write.upload}
         <span class="text-xs text-c64-yellow">The file is locked until the upload finishes.</span>
+      {:else if dirty && settingsEdited}
+        <span class="text-xs text-c64-yellow">
+          Revert these edits or discard the Settings ones first — a save here would drop those.
+        </span>
       {:else if dirty}
         <span class="text-xs text-c64-yellow">unsaved changes</span>
       {/if}

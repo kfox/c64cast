@@ -410,6 +410,7 @@
             value={draft}
             baseline={detail.text}
             readOnly={host.readOnly}
+            settingsEdited={Object.keys(pending).length > 0}
             onchange={edit}
           />
         {/key}
@@ -421,6 +422,7 @@
             path={detail.path}
             readOnly={host.readOnly}
             {pending}
+            sourceEdited={drafts.text(onScreen) !== undefined}
             {media}
             onpending={stage}
           />

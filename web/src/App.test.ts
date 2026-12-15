@@ -476,3 +476,57 @@ describe("typing while another config is still loading", () => {
     expect(control("Configuration source").value).toBe("# a, edited\n");
   });
 });
+
+describe("a config edited in both editors", () => {
+  async function editSource(): Promise<void> {
+    await click("Source");
+    await type("Configuration source", "# unsaved\n");
+    await click("Settings");
+  }
+
+  async function expectSourceKept(): Promise<void> {
+    await click("Source");
+    expect(control("Configuration source").value).toBe("# unsaved\n");
+  }
+
+  it("uploads nothing over unsaved source", async () => {
+    await editSource();
+    expect(screenText()).toContain("Save or revert the Source edits first");
+    await startUpload();
+    await finishUpload();
+
+    await expectSourceKept();
+    expect(fake.patches).toEqual([]);
+  });
+
+  it("saves no settings over unsaved source", async () => {
+    await type("device", "cam-a2");
+    await editSource();
+    await click("Save 1 change");
+
+    expect(screenText()).toContain("Discard these changes or revert the Source edits first");
+    await expectSourceKept();
+  });
+
+  it("saves no source over unsaved settings", async () => {
+    await type("device", "cam-a2");
+    await editSource();
+    await click("Source");
+    await click("Save");
+
+    expect(screenText()).toContain("Revert these edits or discard the Settings ones first");
+    await click("Settings");
+    expect(control("device").value).toBe("cam-a2");
+  });
+
+  it("saves the settings once the source is reverted", async () => {
+    await type("device", "cam-a2");
+    await editSource();
+    await click("Source");
+    await click("Revert");
+    await click("Settings");
+    await click("Save 1 change");
+
+    expect(fake.disk[A].device).toBe("cam-a2");
+  });
+});
