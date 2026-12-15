@@ -290,8 +290,8 @@ class VideoTransportControls:
         self.touch()
         if self.resync:
             # Freeze the clock BEFORE setting `paused`, which changes clock_s's
-            # branch. The silencing flush is the fast one (sampler: $DF21 volume
-            # 0; DAC: worker ring stomp) and drops queued audio, so resume
+            # branch. The silencing flush is the fast one (sampler: a $DF21 volume
+            # fade; DAC: worker ring stomp) and drops queued audio, so resume
             # starts clean.
             # Frozen at the splice target if one is still being waited out, or
             # a pause inside the hold would resume a ring lead short of it.

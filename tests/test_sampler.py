@@ -316,14 +316,14 @@ class StreamerTest(unittest.TestCase):
         try:
             # Prefill wrote the ring (NEUTRAL) before gating.
             self.assertTrue(api.reu_writes)
-            # Control register at $DF20 was written with gate+repeat+mode16 (0x13).
+            # Control register at $DF20 was written with gate+repeat+mode16
+            # (0x13), and the volume register after it.
             gate_writes = [v for a, v in api.mem_writes if a == "DF20"]
-            self.assertIn("13", gate_writes)
+            self.assertIn("133F", gate_writes)
             self.assertTrue(smp._running)
         finally:
             smp.stop()
-        # Gate-off wrote $DF20 = 00.
-        self.assertEqual(api.mem_writes[-1], ("DF20", "00"))
+        self.assertEqual([v for a, v in api.mem_writes if a == "DF20"][-1], "00")
         self.assertFalse(smp._running)
 
     def _held(self) -> tuple[_FakeBackend, s.UltimateAudioSampler]:
@@ -338,7 +338,7 @@ class StreamerTest(unittest.TestCase):
     def test_a_held_start_leaves_the_gate_off_and_the_clock_at_zero(self):
         api, smp = self._held()
         self.addCleanup(smp.stop)
-        self.assertNotIn("13", [v for a, v in api.mem_writes if a == "DF20"])
+        self.assertNotIn("133F", [v for a, v in api.mem_writes if a == "DF20"])
         self.assertFalse(smp._running)
         time.sleep(0.02)
         self.assertEqual(smp.position_seconds(), 0.0)
@@ -347,7 +347,7 @@ class StreamerTest(unittest.TestCase):
         api, smp = self._held()
         self.addCleanup(smp.stop)
         smp.release_hold()
-        self.assertIn("13", [v for a, v in api.mem_writes if a == "DF20"])
+        self.assertIn("133F", [v for a, v in api.mem_writes if a == "DF20"])
         self.assertTrue(smp._running)
         time.sleep(0.02)
         self.assertGreater(smp.position_seconds(), 0.0)
@@ -380,7 +380,7 @@ class StreamerTest(unittest.TestCase):
         api, smp = self._held()
         smp.stop()
         smp.release_hold()
-        self.assertNotIn("13", [v for a, v in api.mem_writes if a == "DF20"])
+        self.assertNotIn("133F", [v for a, v in api.mem_writes if a == "DF20"])
         self.assertFalse(smp._running)
 
     def test_prebuffer_target_decoupled_from_lead(self):
@@ -3938,11 +3938,10 @@ class SamplerStartProgramTest(unittest.TestCase):
             smp.stop()
         base = s.SAMPLER_IO_BASE
         regs = {o[1]: o[2] for o in api.ops if o[0] == "regs"}
-        self.assertEqual(regs[f"{base + s.REG_VOLUME:04X}"], (40,))
         self.assertEqual(regs[f"{base + s.REG_PAN:04X}"], (3,))
         self.assertEqual(regs[f"{base + s.REG_REPEAT_B:04X}"], (0x00, 0x20, 0x00))  # 8192 BE
-        ctrl = f"{s.control_byte(gate=True, repeat=True, bits=8):02X}"
-        gate = api.ops.index(("mem", f"{base:04X}", ctrl))
+        gate_and_volume = f"{s.control_byte(gate=True, repeat=True, bits=8):02X}{40:02X}"
+        gate = api.ops.index(("mem", f"{base:04X}", gate_and_volume))
         last_reg = max(i for i, o in enumerate(api.ops) if o[0] == "regs")
         first_reg = min(i for i, o in enumerate(api.ops) if o[0] == "regs")
         last_prefill = max(i for i, o in enumerate(api.ops[:first_reg]) if o[0] == "reu")
