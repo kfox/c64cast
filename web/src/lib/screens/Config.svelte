@@ -44,7 +44,10 @@
   let generation = 0;
 
   const selected = $derived(router.tail);
-  const pending = $derived(drafts.fields(selected));
+  // Trails `selected` while a newly picked file loads, and it is the one being
+  // typed into until then.
+  const onScreen = $derived(detail?.path ?? "");
+  const pending = $derived(drafts.fields(onScreen));
   const edited = $derived(drafts.refs);
   const dirty = $derived(
     (detail !== null && draft !== detail.text) || Object.keys(pending).length > 0,
@@ -67,7 +70,6 @@
     return configWrites.listen({ onlanded: reread, onuploaded: refreshMedia });
   });
 
-  const onScreen = $derived(detail?.path ?? "");
   $effect(() => (onScreen ? configWrites.show(onScreen) : undefined));
 
   // `untrack` so this reacts to the *ref* only: `load` reads the draft map,
@@ -190,11 +192,11 @@
 
   function edit(text: string): void {
     draft = text;
-    drafts.setText(selected, text === (detail?.text ?? "") ? null : text);
+    drafts.setText(onScreen, text === (detail?.text ?? "") ? null : text);
   }
 
   function stage(next: Record<string, ConfigEdit>): void {
-    drafts.setFields(selected, next);
+    drafts.setFields(onScreen, next);
   }
 
   /** A write changes what the file *is*, so the form is re-read. */

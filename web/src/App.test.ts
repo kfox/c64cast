@@ -441,3 +441,38 @@ describe("editing a config while it is being written", () => {
     expect(control("Configuration source").readOnly).toBe(false);
   });
 });
+
+describe("typing while another config is still loading", () => {
+  let loaded: Deferred<void>;
+
+  beforeEach(() => {
+    loaded = deferred<void>();
+    fake.readGate[B] = loaded.promise;
+  });
+
+  async function finishLoading(): Promise<void> {
+    loaded.resolve();
+    await settled();
+  }
+
+  it("stages a setting for the config that is showing", async () => {
+    await open(B);
+    await type("device", "cam-a2");
+    await finishLoading();
+
+    expect(control("device").value).toBe("cam-b");
+    await open(A);
+    expect(control("device").value).toBe("cam-a2");
+  });
+
+  it("stages source text for the config that is showing", async () => {
+    await click("Source");
+    await open(B);
+    await type("Configuration source", "# a, edited\n");
+    await finishLoading();
+
+    expect(control("Configuration source").value).toContain("cam-b");
+    await open(A);
+    expect(control("Configuration source").value).toBe("# a, edited\n");
+  });
+});
