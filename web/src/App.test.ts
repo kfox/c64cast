@@ -1,7 +1,14 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { ConfigDetail, ConfigEdit, ConfigWritten, Introspection, MediaUploaded } from "$lib/types";
+import type {
+  ConfigDetail,
+  ConfigEdit,
+  ConfigWritten,
+  Introspection,
+  MediaUploaded,
+  Warning,
+} from "$lib/types";
 
 const A = "shows/a.toml";
 const B = "shows/b.toml";
@@ -80,6 +87,7 @@ class FakeHost {
   /** Held before answering, per ref, for a request the test keeps in flight. */
   readGate: Record<string, Promise<unknown>> = {};
   writeGate: Promise<unknown> = Promise.resolve();
+  warnings: Warning[] = [];
 
   detail(ref: string): ConfigDetail {
     const { file, device } = this.disk[ref];
@@ -110,7 +118,7 @@ class FakeHost {
       backup: null,
       unknown_keys: [],
       systems: [],
-      warnings: [],
+      warnings: this.warnings,
     };
   }
 
@@ -131,6 +139,7 @@ class FakeHost {
 }
 
 let fake: FakeHost;
+let socket: { onmessage?: (event: { data: string }) => void };
 let unmountApp: () => Promise<void>;
 let flushSync: () => void;
 
@@ -199,6 +208,10 @@ beforeEach(async () => {
   vi.stubGlobal(
     "WebSocket",
     class {
+      onmessage?: (event: { data: string }) => void;
+      constructor() {
+        socket = this;
+      }
       close() {}
     },
   );
@@ -427,6 +440,27 @@ describe("editing a config while it is being written", () => {
     expect(control("file").disabled).toBe(false);
   });
 
+  it("offers no Cancel once the file has landed", async () => {
+    const gate = deferred<void>();
+    fake.writeGate = gate.promise;
+    await startUpload();
+    expect(button("Cancel")?.disabled).toBe(false);
+    await finishUpload();
+    expect(button("Cancel")?.disabled).toBe(true);
+
+    gate.resolve();
+    await settled();
+  });
+
+  it("shows what a source save warns about", async () => {
+    fake.warnings = [{ system: "", scene: 0, field: "file", detail: "x.mp4 is not on this host" }];
+    await click("Source");
+    await type("Configuration source", "x = 1\n");
+    await click("Save");
+
+    expect(screenText()).toContain("x.mp4 is not on this host");
+  });
+
   it("takes no source text while a source save is in flight", async () => {
     const gate = deferred<void>();
     fake.writeGate = gate.promise;
@@ -439,6 +473,58 @@ describe("editing a config while it is being written", () => {
     await settled();
     expect(screenText()).toContain("Saved 1 bytes.");
     expect(control("Configuration source").readOnly).toBe(false);
+  });
+});
+
+describe("a config whose write landed but has not been read back", () => {
+  const VIEWS: [string, () => boolean][] = [
+    ["Settings", () => control("device").disabled],
+    ["Source", () => control("Configuration source").readOnly],
+  ];
+
+  it.each(VIEWS)("takes no edit against the old file in %s", async (view, locked) => {
+    await startUpload();
+    await click(view);
+    const reread = deferred<void>();
+    fake.readGate[A] = reread.promise;
+    await finishUpload();
+
+    expect(fake.disk[A].file).toBe(CLIP.spec);
+    expect(locked()).toBe(true);
+
+    reread.resolve();
+    await settled();
+    expect(locked()).toBe(false);
+    expect(screenText()).toContain("Uploaded clip.mp4. Saved.");
+  });
+});
+
+describe("the offer to restart a running config", () => {
+  const OFFER = "A reload will not pick up [video]";
+
+  beforeEach(async () => {
+    const session = { state: "running", config_ref: A, config_path: `/host/${A}` };
+    socket.onmessage?.({ data: JSON.stringify({ session }) });
+    await type("device", "cam-a2");
+    await click("Save 1 change");
+    expect(screenText()).toContain(OFFER);
+  });
+
+  it("outlasts a source save", async () => {
+    await click("Source");
+    await type("Configuration source", "x = 1\n");
+    await click("Save");
+
+    expect(screenText()).toContain("Saved 1 bytes.");
+    expect(screenText()).toContain(OFFER);
+  });
+
+  it("outlasts an upload", async () => {
+    await startUpload();
+    await finishUpload();
+
+    expect(screenText()).toContain("Uploaded clip.mp4. Saved.");
+    expect(screenText()).toContain(OFFER);
   });
 });
 

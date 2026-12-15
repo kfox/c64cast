@@ -202,14 +202,14 @@
   /** A write changes what the file *is*, so the form is re-read. */
   async function reread(ref: string, held: string[]): Promise<void> {
     if (ref === selected) {
-      heldBack = held;
+      heldBack = [...new Set([...heldBack, ...held])];
       await load(ref);
     }
-    await refreshIndex();
+    void refreshIndex();
   }
 
-  /** Sections of the last save that a reload will not pick up. Cleared when
-   *  the selection changes: it is a fact about one save of one file. */
+  /** Sections saved on this screen that a reload will not pick up. Cleared
+   *  when the selection changes: it is a fact about one file. */
   let heldBack = $state<string[]>([]);
 
   $effect(() => {

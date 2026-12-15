@@ -41,7 +41,8 @@ export interface UploadTarget {
 }
 
 export interface WriteListener {
-  onlanded: (ref: string, restart: string[]) => void;
+  /** The config stays `busy` until this settles. */
+  onlanded: (ref: string, restart: string[]) => Promise<void>;
   onuploaded: (kinds: string[]) => void;
 }
 
@@ -108,7 +109,7 @@ class ConfigWrites {
   ): Promise<boolean> {
     this.#writes[ref] = { ...IDLE, busy: true, upload };
     try {
-      this.#land(ref, await act());
+      await this.#land(ref, await act());
       return true;
     } catch (e) {
       this.#refuse(ref, e);
@@ -160,10 +161,10 @@ class ConfigWrites {
     for (const listener of this.#listeners) listener.onuploaded(kinds);
   }
 
-  #land(ref: string, { written, saved, restart = [] }: Landed): void {
-    this.#writes[ref] = { ...IDLE, saved, warnings: written.warnings ?? [] };
+  async #land(ref: string, { written, saved, restart = [] }: Landed): Promise<void> {
     drafts.clear(ref);
-    for (const listener of this.#listeners) listener.onlanded(ref, restart);
+    await Promise.all([...this.#listeners].map((listener) => listener.onlanded(ref, restart)));
+    this.#writes[ref] = { ...IDLE, saved, warnings: written.warnings ?? [] };
   }
 
   #refuse(ref: string, e: unknown): void {
