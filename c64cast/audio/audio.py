@@ -534,7 +534,7 @@ class AudioStreamer:
         )
         # The rate of the samples pushed, as a fraction of effective_rate: an
         # audio file following the drain resamples below it, and an overlay
-        # FFTing the tap reads its bins at this rate.
+        # FFTing get_recent_samples reads its bins at this rate.
         self.content_scale = 1.0
 
         # PRE-DSP analysis sink (audio_features.AnalysisTap.push), set by a

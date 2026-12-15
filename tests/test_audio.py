@@ -1,4 +1,4 @@
-"""Tests for the audio sample tap + worker queue (no real U64, no real
+"""Tests for the DAC encode + worker queue (no real U64, no real
 sound device)."""
 
 from __future__ import annotations

@@ -1,6 +1,6 @@
 """Lifecycle, worker-pacing, and bring-up/teardown coverage for AudioStreamer.
 
-test_audio.py covers the sample tap + encode happy path; this module fills the
+test_audio.py covers the encode happy path; this module fills the
 heavy-lift gaps the coverage backlog calls out: the real constructor, the worker
 underrun/pacing paths (full + partial pad, prebuffer→strict-pace handoff, crash
 guard), digi-boost, encode backpressure, the mic callback, input-device

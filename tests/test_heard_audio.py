@@ -245,6 +245,13 @@ class ReuPumpTest(HeardAssertions):
         self._play(CHUNK)
         self.assert_code(self.s.get_recent_samples(WINDOW), LOW)
 
+    def test_a_track_shorter_than_the_window_reads_silence_before_its_start(self):
+        self._stage(bytes([HIGH]) * (WINDOW // 2))
+        self._play(WINDOW // 4)
+        recent = self.s.get_recent_samples(WINDOW)
+        self.assert_silent(recent[: -WINDOW // 4])
+        self.assert_code(recent[-WINDOW // 4 :], HIGH)
+
     def test_a_staged_track_falls_silent_at_its_end(self):
         self._stage(bytes([HIGH]) * CHUNK)
         self._play(CHUNK + WINDOW // 2)
@@ -255,7 +262,10 @@ class ReuPumpTest(HeardAssertions):
         self.assert_silent(self.s.get_recent_samples(WINDOW))
 
     def test_a_held_staged_track_reads_silence(self):
-        self._stage(bytes([HIGH]) * CHUNK, hold=True)
+        track = bytes([HIGH]) * 2 * CHUNK
+        self._stage(track)
+        self._stop()
+        self._stage(track, hold=True)
         self._play(CHUNK)
         self.assert_silent(self.s.get_recent_samples(WINDOW))
 
