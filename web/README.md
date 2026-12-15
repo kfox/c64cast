@@ -130,15 +130,16 @@ npm test           # vitest, once (make web runs this too)
 npx vitest         # watch mode
 ```
 
-Pure logic pulled out of a component — `*.test.ts` beside the module it tests,
-e.g. `src/lib/configListLogic.test.ts`. Plain `vitest`, no DOM: nothing under
-test today is a component, which is why there's no `@testing-library/svelte`
-here yet. `buildTarget.test.ts` is the one test whose subject is not logic a
+Mostly pure logic pulled out of a component — `*.test.ts` beside the module it
+tests, e.g. `src/lib/configListLogic.test.ts`, run without a DOM.
+`src/App.test.ts` mounts the whole shell over a fake `api`, for what only shows
+across screens: what an upload or an unsaved edit survives. Its
+`@vitest-environment happy-dom` header is what gives it a DOM, so a new
+component test needs the same line. `buildTarget.test.ts` is the one test whose subject is not logic a
 component imports: it holds `vite.config.ts` to stating a browser floor, under
 a name of its own for a reason its header gives.
 `vitest.config.ts` is deliberately separate from `vite.config.ts` — the app
-build needs the Svelte and Tailwind plugins, and a logic-only test needs
-neither.
+build needs Tailwind and its output settings, and a test needs neither.
 
 ## Layout
 
@@ -150,6 +151,8 @@ neither.
 | `src/lib/console.svelte.ts` | The `/api/ws` feed as one reactive object |
 | `src/lib/router.svelte.ts` | Which screen is showing, kept in the address bar |
 | `src/lib/setup.ts` | The appliance first-run form's own three-call client — the only endpoints reachable without a token |
+| `src/lib/drafts.svelte.ts` | Unsaved edits per config, held for the whole app |
+| `src/lib/configWrites.svelte.ts` | Each config's write in flight (a save, a scene change, an upload) and its outcome, held for the whole app |
 | `src/lib/configListLogic.ts` | `ConfigList`'s search/sort/name-display, as plain functions — see Testing |
 | `src/lib/debounce.ts` | Coalesce a burst of calls into one — the media picker's search-as-you-type |
 | `src/lib/errorsLogic.ts` | `describeError`: the one status-code→sentence mapping every screen's `problem` line uses |

@@ -8,10 +8,11 @@
   import ConfigList from "$lib/components/ConfigList.svelte";
   import TomlEditor from "$lib/components/TomlEditor.svelte";
   import { refDisplayLabel } from "$lib/configListLogic";
+  import { configWrites } from "$lib/configWrites.svelte";
   import type { Console } from "$lib/console.svelte";
   import { drafts } from "$lib/drafts.svelte";
   import { describeError } from "$lib/errorsLogic";
-  import { DocIndex, documentation, forgetMedia, mediaOfKind } from "$lib/introspect";
+  import { DocIndex, documentation, mediaOfKind } from "$lib/introspect";
   import type { Router } from "$lib/router.svelte";
   import type { ConfigDetail, ConfigEdit, ConfigIndex, LibraryState, MediaIndex } from "$lib/types";
 
@@ -63,7 +64,11 @@
     documentation()
       .then((d) => (docs = d))
       .catch((e: unknown) => (problem = describeError(e)));
+    return configWrites.listen({ onlanded: reread, onuploaded: refreshMedia });
   });
+
+  const onScreen = $derived(detail?.path ?? "");
+  $effect(() => (onScreen ? configWrites.show(onScreen) : undefined));
 
   // `untrack` so this reacts to the *ref* only: `load` reads the draft map,
   // which changes on every keystroke, and would refetch the file being typed
@@ -192,11 +197,12 @@
     drafts.setFields(selected, next);
   }
 
-  /** A save changes what the file *is*, so the form is re-read and both
-   *  editors drop what they had staged for it. */
-  async function reread(ref: string): Promise<void> {
-    drafts.clear(ref);
-    if (ref === selected) await load(ref);
+  /** A write changes what the file *is*, so the form is re-read. */
+  async function reread(ref: string, held: string[]): Promise<void> {
+    if (ref === selected) {
+      heldBack = held;
+      await load(ref);
+    }
     await refreshIndex();
   }
 
@@ -235,19 +241,10 @@
     }
   }
 
-  async function afterSave(ref: string, held: string[]): Promise<void> {
-    if (ref === selected) heldBack = held;
-    await reread(ref);
-  }
-
-  /** A file just landed on the host for a scene of `sceneType` — drop that
-   *  type's media kind(s) from `mediaOfKind`'s cache and re-fetch. `media` is
-   *  replaced rather than mutated, which is what rebuilds ConfigForm's own
-   *  cache (keyed off this same object). */
-  async function handleUploaded(sceneType: string): Promise<void> {
-    const kinds = docs?.sceneType(sceneType)?.media_kinds ?? [];
+  /** `media` is replaced rather than mutated, which is what rebuilds
+   *  ConfigForm's own cache (keyed off this same object). */
+  async function refreshMedia(kinds: string[]): Promise<void> {
     for (const kind of kinds) {
-      forgetMedia(kind);
       try {
         media = { ...media, [kind]: await mediaOfKind(kind) };
       } catch (e) {
@@ -405,14 +402,15 @@
       </div>
 
       {#if view === "text"}
-        <TomlEditor
-          path={detail.path}
-          value={draft}
-          baseline={detail.text}
-          readOnly={host.readOnly}
-          onchange={edit}
-          onsaved={(written) => void reread(written.path)}
-        />
+        {#key detail.path}
+          <TomlEditor
+            path={detail.path}
+            value={draft}
+            baseline={detail.text}
+            readOnly={host.readOnly}
+            onchange={edit}
+          />
+        {/key}
       {:else if detail.form && docs}
         {#key detail.path}
           <ConfigForm
@@ -423,8 +421,6 @@
             {pending}
             {media}
             onpending={stage}
-            onsaved={(written, held) => void afterSave(written.path, held)}
-            onuploaded={(sceneType) => void handleUploaded(sceneType)}
           />
         {/key}
       {:else if detail.kind === "ensemble"}

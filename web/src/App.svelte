@@ -8,6 +8,7 @@
   import Diagnostics from "$lib/components/Diagnostics.svelte";
   import LogDrawer from "$lib/components/LogDrawer.svelte";
   import UpdateBanner from "$lib/components/UpdateBanner.svelte";
+  import WritesElsewhere from "$lib/components/WritesElsewhere.svelte";
   import { drafts } from "$lib/drafts.svelte";
   import { describeError } from "$lib/errorsLogic";
   import { Router, type Screen } from "$lib/router.svelte";
@@ -156,6 +157,8 @@
       {hostError}
     </p>
   {/if}
+
+  <WritesElsewhere />
 
   <main class="flex-1">
     {#if router.screen === "config"}

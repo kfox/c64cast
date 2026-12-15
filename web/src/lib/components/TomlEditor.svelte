@@ -1,10 +1,12 @@
 <script lang="ts">
-  import { ApiError, api, reportOf } from "$lib/api";
+  import { api } from "$lib/api";
   import Button from "$lib/components/Button.svelte";
   import Diagnostics from "$lib/components/Diagnostics.svelte";
   import LayerBlame from "$lib/components/LayerBlame.svelte";
   import MediaWarnings from "$lib/components/MediaWarnings.svelte";
-  import type { ConfigWritten, ValidationReport } from "$lib/types";
+  import UploadProgress from "$lib/components/UploadProgress.svelte";
+  import { configWrites } from "$lib/configWrites.svelte";
+  import type { ValidationReport } from "$lib/types";
 
   interface Props {
     /** The config ref being edited. Also the directory a dry-run validation
@@ -15,60 +17,58 @@
     baseline: string;
     readOnly: boolean;
     onchange: (text: string) => void;
-    onsaved: (written: ConfigWritten) => void;
   }
 
-  let { path, value, baseline, readOnly, onchange, onsaved }: Props = $props();
+  let { path, value, baseline, readOnly, onchange }: Props = $props();
 
-  let report = $state<ValidationReport | null>(null);
-  let problem = $state("");
-  let busy = $state(false);
-  let saved = $state("");
+  let checked = $state<ValidationReport | null>(null);
+  let checkProblem = $state("");
+  let checking = $state(false);
 
+  const write = $derived(configWrites.of(path));
+  const busy = $derived(checking || write.busy);
+  const report = $derived(checked ?? write.report);
+  const problem = $derived(checkProblem || write.problem);
   const dirty = $derived(value !== baseline);
 
   function clear(): void {
-    report = null;
-    problem = "";
-    saved = "";
+    checked = null;
+    checkProblem = "";
+    configWrites.dismiss(path);
   }
 
-  async function act(fn: () => Promise<void>): Promise<void> {
+  async function check(): Promise<void> {
     clear();
-    busy = true;
+    checking = true;
     try {
-      await fn();
+      checked = await api.checkConfig(path, value);
     } catch (e) {
-      // A refused save answers 422 with the whole validation report, the same
-      // shape the check returns.
-      const refused = reportOf(e);
-      if (refused) report = refused;
-      else if (e instanceof ApiError) problem = e.message;
-      else problem = e instanceof Error ? e.message : String(e);
+      checkProblem = e instanceof Error ? e.message : String(e);
     } finally {
-      busy = false;
+      checking = false;
     }
   }
 
-  const check = () =>
-    act(async () => {
-      report = await api.checkConfig(path, value);
-    });
-
-  const save = () =>
-    act(async () => {
+  async function save(): Promise<void> {
+    clear();
+    await configWrites.run(path, async () => {
       const written = await api.saveConfig(path, value);
-      saved = written.backup
-        ? `Saved ${written.bytes} bytes. The previous version is in ${written.backup}.`
-        : `Saved ${written.bytes} bytes.`;
-      onsaved(written);
+      const kept = written.backup ? ` The previous version is in ${written.backup}.` : "";
+      return { written, saved: `Saved ${written.bytes} bytes.${kept}` };
     });
+  }
 </script>
 
 <div class="space-y-3">
+  {#if write.upload}
+    <div class="flex">
+      <UploadProgress upload={write.upload} />
+    </div>
+  {/if}
+
   <textarea
     {value}
-    readonly={readOnly}
+    readonly={readOnly || write.busy}
     spellcheck="false"
     autocapitalize="off"
     oninput={(e) => onchange(e.currentTarget.value)}
@@ -95,14 +95,19 @@
       >
         Revert
       </Button>
-      {#if dirty}
+      {#if write.upload}
+        <span class="text-xs text-c64-yellow">The file is locked until the upload finishes.</span>
+      {:else if dirty}
         <span class="text-xs text-c64-yellow">unsaved changes</span>
       {/if}
     </div>
   {/if}
 
-  {#if saved}
-    <p class="rounded-lg border border-c64-green/50 px-3 py-2 text-sm text-c64-green">{saved}</p>
+  {#if write.saved}
+    <div class="rounded-lg border border-c64-green/50 px-3 py-2 text-sm text-c64-green">
+      <p>{write.saved}</p>
+      <MediaWarnings warnings={write.warnings} heading="It is saved, but:" />
+    </div>
   {/if}
 
   {#if problem}

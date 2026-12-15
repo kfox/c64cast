@@ -1,14 +1,15 @@
 <script lang="ts">
-  import { ApiError, api, reportOf } from "$lib/api";
+  import { api } from "$lib/api";
   import Button from "$lib/components/Button.svelte";
   import Diagnostics from "$lib/components/Diagnostics.svelte";
   import FieldRow from "$lib/components/FieldRow.svelte";
   import LayerBlame from "$lib/components/LayerBlame.svelte";
   import MediaWarnings from "$lib/components/MediaWarnings.svelte";
+  import UploadProgress from "$lib/components/UploadProgress.svelte";
+  import { configWrites, savedMessage } from "$lib/configWrites.svelte";
   import { debounce } from "$lib/debounce";
   import { searchMedia, type DocIndex } from "$lib/introspect";
-  import { kindsForScene, pickerOptions, uploadMessage, urlFromDrop } from "$lib/mediaPickerLogic";
-  import { uploadLabel } from "$lib/uploadLogic";
+  import { kindsForScene, pickerOptions, urlFromDrop } from "$lib/mediaPickerLogic";
   import type {
     ConfigEdit,
     ConfigForm,
@@ -18,8 +19,6 @@
     FormSection,
     MediaIndex,
     SceneTypeDoc,
-    ValidationReport,
-    Warning,
   } from "$lib/types";
 
   interface Props {
@@ -31,17 +30,10 @@
     /** Edits typed but not saved, held by the screen. Keyed by row. */
     pending: Record<string, ConfigEdit>;
     onpending: (next: Record<string, ConfigEdit>) => void;
-    /** `restart` names the sections a reload will *not* pick up. Empty on a
-     *  save a reload covers in full, which includes every structural change. */
-    onsaved: (written: ConfigWritten, restart: string[]) => void;
     /** Media kind -> what's browsable there (`Config.svelte` fetches one
      *  listing per kind any loaded scene type uses). An absent kind renders an
      *  empty datalist, which is a plain text box. */
     media?: Record<string, MediaIndex>;
-    /** A file just landed on the host for this scene type — `Config.svelte`
-     *  drops and re-fetches its cached listing for the kind(s) that type
-     *  browses. */
-    onuploaded?: (sceneType: string) => void;
   }
 
   let {
@@ -51,9 +43,7 @@
     readOnly,
     pending,
     onpending,
-    onsaved,
     media = {},
-    onuploaded,
   }: Props = $props();
 
   /** The datalist options a scene type's `file =` field offers: the union of
@@ -146,24 +136,15 @@
    *  has far more settable fields than a show file names. */
   let onlyChanged = $state(true);
   let query = $state("");
-  let report = $state<ValidationReport | null>(null);
-  let problem = $state("");
-  let saved = $state("");
-  let busy = $state(false);
-  // `uploadTotal` starts at the file's own size, so the bar has a real number
-  // before the first `progress` event lands.
-  let uploadingIndex = $state<number | null>(null);
-  let uploadingName = $state("");
-  let uploadLoaded = $state(0);
-  let uploadTotal = $state(0);
-  let uploadComputable = $state(true);
-  let uploadAbort = $state<AbortController | null>(null);
-  let uploadNote = $state("");
+  let dropProblem = $state("");
+
+  const write = $derived(configWrites.of(path));
+  const busy = $derived(write.busy);
+  const problem = $derived(dropProblem || write.problem);
 
   // Half-typed values, kept here rather than beside the edits: a number that
   // isn't one yet is not carried to another file and back.
   let invalid = $state<Record<string, string>>({});
-  let warnings = $state<Warning[]>([]);
 
   const edits = $derived(Object.values(pending));
   const blocked = $derived(Object.values(invalid).some(Boolean));
@@ -292,10 +273,8 @@
 
   function discard(): void {
     invalid = {};
-    report = null;
-    problem = "";
-    saved = "";
-    warnings = [];
+    dropProblem = "";
+    configWrites.dismiss(path);
     onpending({});
   }
 
@@ -331,71 +310,20 @@
   }
 
   async function structural(act: () => Promise<ConfigWritten>): Promise<void> {
-    report = null;
-    problem = "";
-    saved = "";
-    warnings = [];
-    busy = true;
-    try {
+    dropProblem = "";
+    await configWrites.run(path, async () => {
       const written = await act();
-      const note = uploadNote ? `${uploadNote} ` : "";
-      saved = `${note}Saved. ${written.backup ? `The previous version is in ${written.backup}.` : ""}`;
-      warnings = written.warnings ?? [];
-      onsaved(written, []);
-    } catch (e) {
-      const refused = reportOf(e);
-      const note = uploadNote ? `${uploadNote} ` : "";
-      if (refused) report = refused;
-      else if (e instanceof ApiError) problem = `${note}${e.message}`;
-      else problem = `${note}${e instanceof Error ? e.message : String(e)}`;
-    } finally {
-      busy = false;
-      uploadNote = "";
-    }
+      return { written, saved: savedMessage(written) };
+    });
   }
 
-  /** Upload a file dropped or picked for a scene's `fieldName`, then PATCH
-   *  that field to the spec the upload landed at — through `structural()`, so
-   *  the busy flag, error handling and post-save re-read are a scene
-   *  add/remove's. */
+  /** Upload a file dropped or picked for a scene's `fieldName`, which then
+   *  names where the upload landed. */
   async function uploadFile(index: number, fieldName: string, file: File): Promise<void> {
     if (readOnly || busy || structuralBlocked) return;
-    // Props follow the screen to another file while the upload runs.
-    const target = path;
-    const sceneType = form.scenes[index]?.type ?? "";
-    uploadingIndex = index;
-    uploadingName = file.name;
-    uploadLoaded = 0;
-    uploadTotal = file.size;
-    uploadComputable = true;
-    uploadAbort = new AbortController();
-    try {
-      await structural(async () => {
-        const uploaded = await api.uploadMedia(file.name, file, {
-          onProgress: (loaded, total, computable) => {
-            uploadLoaded = loaded;
-            uploadTotal = total;
-            uploadComputable = computable;
-          },
-          signal: uploadAbort?.signal,
-        });
-        // The XHR is in state DONE, so abort() would be a no-op from here.
-        uploadAbort = null;
-        uploadNote = uploadMessage(uploaded);
-        onuploaded?.(sceneType);
-        return api.patchConfig(target, [{ scene: index, field: fieldName, value: uploaded.spec }]);
-      });
-    } finally {
-      uploadingIndex = null;
-      uploadingName = "";
-      uploadAbort = null;
-    }
-  }
-
-  /** Abort the upload in flight, if there is one. Its rejection reaches
-   *  `structural`'s own catch like any other failure. */
-  function cancelUpload(): void {
-    uploadAbort?.abort();
+    dropProblem = "";
+    const kinds = kindsForScene(docs.sceneType(form.scenes[index]?.type ?? ""));
+    await configWrites.upload(path, { scene: index, field: fieldName, kinds }, file);
   }
 
   let dragOverIndex = $state<number | null>(null);
@@ -420,42 +348,27 @@
       "text/plain": dt?.getData("text/plain") ?? "",
     });
     if (!url) {
-      problem = "Drop a file or a URL to set a scene's file.";
+      dropProblem = "Drop a file or a URL to set a scene's file.";
       return;
     }
     await structural(() => api.patchConfig(path, [{ scene: index, field: "file", value: url }]));
   }
 
   async function save(): Promise<void> {
-    report = null;
-    problem = "";
-    saved = "";
-    warnings = [];
-    busy = true;
-    // Read before the save: `onsaved` re-reads the file, clearing the staged
-    // edits these are derived from.
+    // Read before the save, which clears the staged edits these are derived
+    // from when it lands.
     const needsRestart = restart;
     const count = edits.length;
     const held = restartEdits.length;
-    try {
+    dropProblem = "";
+    const landed = await configWrites.run(path, async () => {
       const written = await api.patchConfig(path, edits);
       const what = count === 1 ? "1 change" : `${count} changes`;
       const kept = written.backup ? ` The previous version is in ${written.backup}.` : "";
-      saved = `Saved ${what}. ${applies(count, held, needsRestart)}${kept}`;
-      warnings = written.warnings ?? [];
-      invalid = {};
-      onsaved(written, needsRestart);
-    } catch (e) {
-      // A refused save answers 422 with the whole validation report — the same
-      // shape the text editor's Check returns. The edits stay staged; the file
-      // is untouched.
-      const refused = reportOf(e);
-      if (refused) report = refused;
-      else if (e instanceof ApiError) problem = e.message;
-      else problem = e instanceof Error ? e.message : String(e);
-    } finally {
-      busy = false;
-    }
+      const saved = `Saved ${what}. ${applies(count, held, needsRestart)}${kept}`;
+      return { written, saved, restart: needsRestart };
+    });
+    if (landed) invalid = {};
   }
 </script>
 
@@ -517,24 +430,9 @@
               {#if doc?.help}
                 <p class="mt-0.5 text-xs text-[var(--ink-dim)]">{doc.help}</p>
               {/if}
-              {#if uploadingIndex === row.index}
-                <div class="mt-1 flex items-center gap-2">
-                  <progress
-                    class="h-1.5 flex-1 accent-[var(--accent)]"
-                    value={uploadComputable ? uploadLoaded : undefined}
-                    max={uploadComputable ? uploadTotal : undefined}
-                  ></progress>
-                  <span class="shrink-0 text-xs text-[var(--ink-dim)]">
-                    {uploadLabel(uploadingName, uploadLoaded, uploadTotal, uploadComputable)}
-                  </span>
-                  <button
-                    type="button"
-                    class="{chip} shrink-0"
-                    disabled={!uploadAbort}
-                    onclick={cancelUpload}
-                  >
-                    Cancel
-                  </button>
+              {#if write.upload?.scene === row.index}
+                <div class="mt-1 flex">
+                  <UploadProgress upload={write.upload} />
                 </div>
               {/if}
             </div>
@@ -590,6 +488,7 @@
               changed={!field.is_default}
               dirty={!!pending[key]}
               error={invalid[key] ?? ""}
+              disabled={busy}
               editable={!readOnly && field.name !== "type"}
               locked={field.name === "type"
                 ? "A scene's type decides what its other fields mean, so changing it rewrites the block — edit this file as source."
@@ -696,6 +595,7 @@
               changed={!field.is_default}
               dirty={!!pending[key]}
               error={invalid[key] ?? ""}
+              disabled={busy}
               editable={!readOnly}
               help={fd?.help ?? ""}
               type={fd?.type ?? ""}
@@ -727,7 +627,9 @@
         {edits.length === 1 ? "Save 1 change" : `Save ${edits.length} changes`}
       </Button>
       <Button disabled={busy || (edits.length === 0 && !blocked)} onclick={discard}>Discard</Button>
-      {#if blocked}
+      {#if write.upload}
+        <span class="text-xs text-c64-yellow">Settings are locked until the upload finishes.</span>
+      {:else if blocked}
         <span class="text-xs text-c64-red">Something typed isn't a value yet.</span>
       {:else if restart.length}
         <span class="text-xs text-c64-yellow">
@@ -739,10 +641,10 @@
     </div>
   {/if}
 
-  {#if saved}
+  {#if write.saved}
     <div class="rounded-lg border border-c64-green/50 px-3 py-2 text-sm text-c64-green">
-      <p>{saved}</p>
-      <MediaWarnings {warnings} heading="It is saved, but:" />
+      <p>{write.saved}</p>
+      <MediaWarnings warnings={write.warnings} heading="It is saved, but:" />
     </div>
   {/if}
 
@@ -750,18 +652,18 @@
     <p class="rounded-lg border border-c64-red/50 px-3 py-2 text-sm text-c64-red">{problem}</p>
   {/if}
 
-  {#if report}
+  {#if write.report}
     <div class="rounded-lg border border-c64-red/50 px-3 py-2 text-sm text-c64-red">
-      <p>{report.error ?? "This configuration would not load."}</p>
-      {#if report.messages.length}
+      <p>{write.report.error ?? "This configuration would not load."}</p>
+      {#if write.report.messages.length}
         <ul class="mt-1 list-disc pl-5 font-mono text-xs">
-          {#each report.messages as message, i (i)}
+          {#each write.report.messages as message, i (i)}
             <li>{message}</li>
           {/each}
         </ul>
       {/if}
-      <Diagnostics diagnostics={report.diagnostics} />
-      <LayerBlame layers={report.layers} />
+      <Diagnostics diagnostics={write.report.diagnostics} />
+      <LayerBlame layers={write.report.layers} />
       <p class="mt-1 text-xs text-[var(--ink-dim)]">
         The file is untouched and the changes are still staged.
       </p>
