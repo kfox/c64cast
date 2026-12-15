@@ -178,7 +178,7 @@ def report(found: list[str]) -> str:
     return (
         f"PR description refused\n\n{listed}\n\n"
         f"Use the sections in {TEMPLATE}: {', '.join(repr(name) for name in SECTIONS)}.\n"
-        f"Work this change leaves undone is fixed here or filed as an issue; review\n"
+        f"Work this change leaves undone is fixed here or raised with the maintainer; review\n"
         f"history and machine details go to the conversation, not the description."
     )
 

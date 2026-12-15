@@ -138,6 +138,8 @@ Fix commits: <sha>, <sha of unrelated fixes> | none
 - <file:line> — <defect> — verified by <what ran / mutation and its victim>
 ### Needs a decision
 - <file:line> — <the choice, and your recommendation>
+### Open questions
+- <file:line> — <the claim, and the check that would settle it>
 ### Declined
 - <finding> — <why>
 ### Checked clean
