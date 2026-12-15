@@ -502,7 +502,7 @@ class UltimateAudioSampler:
         ...  sampler.push_samples(int16) # writer thread streams it into the ring
         sampler.position_seconds()      # wall-clock read head; less the re-anchor
                                         # lag (audio_source.heard_seconds) → A/V clock
-        sampler.stop()                  # gate off, join the writer
+        sampler.stop()                  # join the writer, gate off, fade out
 
     The ring is the sampler's A↔B loop over ``[ring_base, ring_base+ring_size)``.
     A writer thread keeps the write head ~``lead`` bytes ahead of the

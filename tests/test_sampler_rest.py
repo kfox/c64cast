@@ -150,6 +150,44 @@ class SamplerRestTest(unittest.TestCase):
         self.assertEqual(self.voice.state, "playing")
         self._assert_faded_to_zero()
 
+    def test_a_pause_flushes_its_fade(self):
+        self.assertEqual(self._flushes_of_a_pause_fade(), 1)
+
+    def test_a_pause_does_not_flush_a_fade_the_link_lost(self):
+        # Flushed after a loss, each pause on a dead link logged a "dma flush
+        # failed" warning that confirmed nothing.
+        self.assertEqual(self._flushes_of_a_pause_fade(lose=lambda: True), 0)
+
+    def _flushes_of_a_pause_fade(self, lose: Callable[[], bool] | None = None) -> int:
+        self._play_a_held_level()
+        self.voice.lose = lose
+        before = self.voice.flushes
+        at_blank: list[int] = []
+        with mock.patch.object(
+            self.smp, "_blank", lambda _lo, _hi: at_blank.append(self.voice.flushes)
+        ):
+            self.smp.flush(silence_output=True)
+        return at_blank[0] - before
+
+    def test_a_restart_while_paused_stays_silent(self):
+        self._play_a_held_level()
+        self.smp.flush(silence_output=True)
+        self._play(2.0)
+        self.assertEqual(self.voice.state, "finished")
+        with self.assertLogs("c64cast.audio.sampler", logging.WARNING):
+            self.smp._restart_channel(self.smp._writer_gen)
+        self.assertEqual(self.voice.state, "playing")
+        self.assertEqual(self.voice.volume, 0)
+
+    def test_a_stop_flushes_after_the_fade(self):
+        self._play_a_held_level()
+        volumes_at_flush: list[int] = []
+        with mock.patch.object(
+            self.voice, "flush", lambda: volumes_at_flush.append(self.voice.volume)
+        ):
+            self.smp.stop()
+        self.assertEqual(volumes_at_flush, [0])
+
     def test_a_stop_while_paused_stays_silent(self):
         self._play_a_held_level()
         self.smp.flush(silence_output=True)
