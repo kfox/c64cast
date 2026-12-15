@@ -58,6 +58,13 @@ const INTROSPECTION: Introspection = {
       fields: [field("file", "str", "media")],
       media_kinds: ["video"],
     },
+    {
+      name: "generative",
+      help: "",
+      displays: [],
+      fields: [field("file", "str", "media")],
+      media_kinds: ["sid", "audio"],
+    },
   ],
   overlays: [],
   palette: [],
@@ -80,7 +87,11 @@ class FakeHost {
     [A]: { file: "a.mp4", device: "cam-a" },
     [B]: { file: "b.mp4", device: "cam-b" },
   };
+  sceneType: Record<string, string> = { [A]: "video", [B]: "video" };
   mediaSpecs = ["videos/old.mp4"];
+  music: Record<string, string[]> = { sid: ["sids/old.sid"], audio: ["audio/old.mp3"] };
+  /** Held before an unsearched listing answers, per media kind. */
+  listingGate: Record<string, Promise<unknown>> = {};
   /** What a search answers, by query, and what it waits for first. */
   searches: Record<string, string[]> = {};
   searchGate: Record<string, Promise<unknown>> = {};
@@ -107,7 +118,7 @@ class FakeHost {
       error: null,
       form: {
         sections: [{ name: "video", fields: [row("device", device)] }],
-        scenes: [{ type: "video", name: "", fields: [row("file", file)], overlays: [] }],
+        scenes: [{ type: this.sceneType[ref], name: "", fields: [row("file", file)], overlays: [] }],
       },
     };
   }
@@ -245,8 +256,9 @@ beforeEach(async () => {
   vi.spyOn(api, "screen").mockRejectedValue(new Error("no screen"));
   vi.spyOn(api, "introspect").mockResolvedValue(INTROSPECTION);
   vi.spyOn(api, "media").mockImplementation(async (kind, q = "") => {
-    await fake.searchGate[q];
-    const specs = q ? (fake.searches[q] ?? []) : fake.mediaSpecs;
+    await (q ? fake.searchGate[q] : fake.listingGate[kind]);
+    const listing = fake.music[kind] ?? fake.mediaSpecs;
+    const specs = q ? (fake.searches[q] ?? []) : listing;
     return {
       kind,
       roots: [],
@@ -854,6 +866,7 @@ describe("a config edited in both editors", () => {
 
 describe("the suggestions under a scene's file box", () => {
   const LISTING = ["videos/old.mp4"];
+  const MUSIC = ["audio/old.mp3", "sids/old.sid"];
 
   /** Past ConfigForm's search debounce. */
   async function debounced(): Promise<void> {
@@ -864,6 +877,16 @@ describe("the suggestions under a scene's file box", () => {
   async function search(text: string): Promise<void> {
     await type("file", text);
     await debounced();
+  }
+
+  async function clearFile(): Promise<void> {
+    const clear = [...document.querySelectorAll("button")].find(
+      (b) =>
+        b.textContent?.trim() === "Clear" &&
+        b.compareDocumentPosition(control("file")) & Node.DOCUMENT_POSITION_PRECEDING,
+    );
+    clear!.click();
+    await settled();
   }
 
   beforeEach(() => {
@@ -910,14 +933,7 @@ describe("the suggestions under a scene's file box", () => {
 
   it("are the whole listing again once the field is cleared", async () => {
     await search("cat");
-    const clear = [...document.querySelectorAll("button")].find(
-      (b) =>
-        b.textContent?.trim() === "Clear" &&
-        b.compareDocumentPosition(control("file")) & Node.DOCUMENT_POSITION_PRECEDING &&
-        true,
-    );
-    clear!.click();
-    await settled();
+    await clearFile();
     expect(control("file").value).toBe("");
     expect(mediaSuggestions()).toEqual(LISTING);
   });
@@ -929,5 +945,39 @@ describe("the suggestions under a scene's file box", () => {
     await startUpload();
     await finishUpload();
     expect(mediaSuggestions()).toEqual(fake.mediaSpecs);
+  });
+
+  it.each(["Discard", "Save 1 change", "Clear"])(
+    "forget a search once its edit ends with %s, whatever is typed next",
+    async (end) => {
+      await search("cat");
+      if (end === "Clear") await clearFile();
+      else await click(end);
+      await type("file", "dog");
+      expect(mediaSuggestions()).toEqual(LISTING);
+    },
+  );
+
+  it("narrow every kind the scene browses, and widen them together", async () => {
+    fake.sceneType[B] = "generative";
+    await open(B);
+    expect(mediaSuggestions()).toEqual(MUSIC);
+    await search("cat");
+    expect(mediaSuggestions()).toEqual(["videos/cat.mp4"]);
+    await click("Discard");
+    expect(mediaSuggestions()).toEqual(MUSIC);
+  });
+
+  it("keep the kinds that were listed while an uploaded file's kind was listed again", async () => {
+    fake.sceneType[B] = "generative";
+    const slow = deferred<void>();
+    await startUpload();
+    fake.listingGate.video = slow.promise;
+    await finishUpload();
+    await open(B);
+    expect(mediaSuggestions()).toEqual(MUSIC);
+    slow.resolve();
+    await settled();
+    expect(mediaSuggestions()).toEqual(MUSIC);
   });
 });

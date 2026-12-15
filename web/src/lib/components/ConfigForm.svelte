@@ -90,8 +90,7 @@
   // One debounced fetch per scene+kind, so a burst within one field coalesces
   // without a keystroke in a *different* field clobbering it.
   // `searchGenerations` pairs with it: each keystroke bumps its key's
-  // generation, and an answer to a superseded one is dropped, so the list never
-  // shows matches for text that is no longer in the box.
+  // generation, and an answer to a superseded one is dropped.
   const searchDebouncers = new Map<string, (q: string, generation: number) => void>();
   const searchGenerations = new Map<string, number>();
 
@@ -121,12 +120,28 @@
       const key = searchKey(sceneIndex, kind);
       const generation = (searchGenerations.get(key) ?? 0) + 1;
       searchGenerations.set(key, generation);
-      if (!q.trim()) {
-        searchResults = { ...searchResults, [key]: null };
-      } else {
-        debouncedSearch(key, kind)(q, generation);
-      }
+      if (!q.trim()) forgetSearch(key);
+      else debouncedSearch(key, kind)(q, generation);
     }
+  }
+
+  function forgetSearch(key: string): void {
+    searchResults = { ...searchResults, [key]: null };
+  }
+
+  /** Stage what was typed into a media field. A first keystroke starts from
+   *  the whole listing: a finished edit's matches are still held, and the
+   *  scene at this index may since have become another one. */
+  function stageMedia(
+    doc: SceneTypeDoc | undefined,
+    sceneIndex: number,
+    ...staged: Parameters<typeof stage>
+  ): void {
+    const edit = pending[staged[0]];
+    if (!edit || edit.reset) {
+      for (const kind of kindsForScene(doc)) forgetSearch(searchKey(sceneIndex, kind));
+    }
+    stage(...staged);
   }
 
   /** Hide every field still sitting at its baseline. On by default: a config
@@ -507,7 +522,10 @@
                 ? (q) => searchScene(doc, row.index, q)
                 : undefined}
               live={fd?.apply === "live"}
-              onedit={(v, e) => stage(key, edit, field, v, e)}
+              onedit={(v, e) =>
+                fd?.vocabulary === "media"
+                  ? stageMedia(doc, row.index, key, edit, field, v, e)
+                  : stage(key, edit, field, v, e)}
               onclear={() => clear(key, edit, field)}
               onrevert={() => revert(key)}
               onunrefuse={() => unrefuse(key)}
