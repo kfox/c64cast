@@ -42,7 +42,7 @@ export interface UploadTarget {
 
 export interface WriteListener {
   /** The config stays `busy` until this settles. */
-  onlanded: (ref: string, restart: string[]) => Promise<void>;
+  onlanded: (ref: string) => Promise<void>;
   onuploaded: (kinds: string[]) => void;
 }
 
@@ -68,11 +68,23 @@ export function savedMessage(written: ConfigWritten): string {
  */
 class ConfigWrites {
   #writes = $state<Record<string, ConfigWrite>>({});
+  #heldBack = $state<Record<string, string[]>>({});
   #onScreen = $state("");
   #listeners = new Set<WriteListener>();
 
   of(ref: string): ConfigWrite {
     return this.#writes[ref] ?? IDLE;
+  }
+
+  /** Sections of `ref` saved since the session last started that a reload
+   *  will not pick up. */
+  heldBack(ref: string): string[] {
+    return this.#heldBack[ref] ?? [];
+  }
+
+  /** A session that starts reads every section afresh. */
+  sessionStarted(): void {
+    this.#heldBack = {};
   }
 
   /** Uploads and refusals belonging to configs that are not on screen. */
@@ -163,7 +175,8 @@ class ConfigWrites {
 
   async #land(ref: string, { written, saved, restart = [] }: Landed): Promise<void> {
     drafts.clear(ref);
-    await Promise.all([...this.#listeners].map((listener) => listener.onlanded(ref, restart)));
+    this.#heldBack[ref] = [...new Set([...this.heldBack(ref), ...restart])];
+    await Promise.all([...this.#listeners].map((listener) => listener.onlanded(ref)));
     this.#writes[ref] = { ...IDLE, saved, warnings: written.warnings ?? [] };
   }
 

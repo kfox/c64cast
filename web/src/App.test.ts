@@ -540,6 +540,75 @@ describe("the offer to restart a running config", () => {
     expect(screenText()).toContain(OFFER);
   });
 
+  it.each([
+    ["another config", () => open(B)],
+    ["another screen", () => visit("/live")],
+  ])("outlasts a look at %s", async (_where, leave) => {
+    await leave();
+    expect(screenText()).not.toContain(OFFER);
+    await open(A);
+
+    expect(screenText()).toContain(OFFER);
+  });
+
+  it("is made for a save that landed while another config was open", async () => {
+    running(2);
+    await settled();
+    expect(screenText()).not.toContain(OFFER);
+    const gate = deferred<void>();
+    fake.writeGate = gate.promise;
+    await type("device", "cam-a3");
+    await click("Save 1 change");
+    await open(B);
+    gate.resolve();
+    await settled();
+    await open(A);
+
+    expect(screenText()).toContain(OFFER);
+  });
+
+  it("is not made for a save to a config still loading", async () => {
+    running(2);
+    await open(B);
+    const gate = deferred<void>();
+    fake.writeGate = gate.promise;
+    await type("device", "cam-b2");
+    await click("Save 1 change");
+    await open(A);
+    const reread = deferred<void>();
+    fake.readGate[B] = reread.promise;
+    await open(B);
+    gate.resolve();
+    await settled();
+
+    expect(control("device").value).toBe("cam-a2");
+    expect(screenText()).not.toContain(OFFER);
+    reread.resolve();
+    await settled();
+  });
+
+  it("restarts the config that is showing while another loads", async () => {
+    const { api } = await import("$lib/api");
+    const restart = vi.spyOn(api, "switch").mockResolvedValue({ generation: 2 });
+    const loaded = deferred<void>();
+    fake.readGate[B] = loaded.promise;
+    await open(B);
+    await click("Restart on this config");
+
+    expect(restart).toHaveBeenCalledWith(A);
+    loaded.resolve();
+    await settled();
+  });
+
+  it("ends for a config that was not open when the session restarted", async () => {
+    await visit("/live");
+    running(2);
+    await settled();
+    await open(A);
+
+    expect(screenText()).not.toContain(OFFER);
+  });
+
   it("ends once the session has been restarted from elsewhere", async () => {
     running(1);
     await settled();
@@ -634,6 +703,23 @@ describe("typing while another config is still loading", () => {
     again.resolve();
     await settled();
     expect(control("file").value).toBe(CLIP.spec);
+  });
+});
+
+describe("deleting a config", () => {
+  it("keeps the edits of one opened before the delete answered", async () => {
+    const { api } = await import("$lib/api");
+    const gate = deferred<{ ok: boolean }>();
+    vi.spyOn(api, "deleteConfig").mockReturnValue(gate.promise);
+    vi.stubGlobal("confirm", () => true);
+    await click("Delete");
+    await open(B);
+    await type("device", "cam-b2");
+    gate.resolve({ ok: true });
+    await settled();
+
+    expect(control("device").value).toBe("cam-b2");
+    expect(window.location.pathname).toBe(`/config/${B}`);
   });
 });
 

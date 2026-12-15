@@ -9,6 +9,7 @@
   import LogDrawer from "$lib/components/LogDrawer.svelte";
   import UpdateBanner from "$lib/components/UpdateBanner.svelte";
   import WritesElsewhere from "$lib/components/WritesElsewhere.svelte";
+  import { configWrites } from "$lib/configWrites.svelte";
   import { drafts } from "$lib/drafts.svelte";
   import { describeError } from "$lib/errorsLogic";
   import { Router, type Screen } from "$lib/router.svelte";
@@ -51,6 +52,12 @@
       host.launchedGeneration = null;
       router.go("live");
     }
+  });
+
+  const generation = $derived(host.session?.generation);
+  $effect(() => {
+    generation;
+    configWrites.sessionStarted();
   });
 
   // The Session screen shows this one itself.

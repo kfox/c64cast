@@ -157,11 +157,14 @@
 
   async function remove(): Promise<void> {
     if (!selected) return;
-    if (!window.confirm(`Delete ${selected}? This cannot be undone.`)) return;
+    const ref = selected;
+    if (!window.confirm(`Delete ${ref}? This cannot be undone.`)) return;
     try {
-      await api.deleteConfig(selected);
-      drafts.clear(selected);
+      await api.deleteConfig(ref);
+      drafts.clear(ref);
       await refreshIndex();
+      const openedAnother = router.screen === "config" && router.tail !== ref;
+      if (openedAnother) return;
       router.go("config");
       onselect("");
     } catch (e) {
@@ -204,27 +207,15 @@
   }
 
   /** A write changes what the file *is*, so the form is re-read. */
-  async function reread(ref: string, held: string[]): Promise<void> {
+  async function reread(ref: string): Promise<void> {
     const before = detail;
-    if (ref === selected) {
-      heldBack = [...new Set([...heldBack, ...held])];
-      await load(ref);
-    }
+    if (ref === selected) await load(ref);
     // Another load has taken over, and what is showing predates the write.
     if (ref === onScreen && detail === before) detail = null;
     void refreshIndex();
   }
 
-  /** Sections saved on this screen that a reload will not pick up: a fact
-   *  about one file and one run of the session. */
-  let heldBack = $state<string[]>([]);
-  const run = $derived(host.session?.generation);
-
-  $effect(() => {
-    selected;
-    run;
-    untrack(() => (heldBack = []));
-  });
+  const heldBack = $derived(configWrites.heldBack(onScreen));
 
   /** Rebuild the running scenes from the file just saved. Only offered for
    *  the config that is actually running — a reload is the supervisor's, not
@@ -244,8 +235,7 @@
   async function restart(): Promise<void> {
     problem = "";
     try {
-      await api.switch(selected);
-      heldBack = [];
+      await api.switch(onScreen);
     } catch (e) {
       problem = describeError(e);
     }
