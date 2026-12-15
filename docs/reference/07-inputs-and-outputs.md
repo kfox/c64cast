@@ -649,7 +649,9 @@ another machine in an ensemble — so it is a warning and not a refusal, but it 
 said before the C64 is opened rather than seconds into the run.
 
 *Source* is the file itself, editable, with **Check** to load it without saving
-and **Save** to write it back. An edit you have not saved — in either view —
+and **Save** to write it back. Only one view writes at a time: while the other
+holds unsaved edits to the same file, **Save** waits and says which to save or
+drop first. An edit you have not saved — in either view —
 survives clicking away to another file, and survives leaving the Configs screen
 entirely; it is marked in the file list and on the Configs tab, so nothing is
 lost by looking at something else. A configuration is addressed by its own URL —

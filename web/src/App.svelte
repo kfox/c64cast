@@ -8,6 +8,8 @@
   import Diagnostics from "$lib/components/Diagnostics.svelte";
   import LogDrawer from "$lib/components/LogDrawer.svelte";
   import UpdateBanner from "$lib/components/UpdateBanner.svelte";
+  import WritesElsewhere from "$lib/components/WritesElsewhere.svelte";
+  import { configWrites } from "$lib/configWrites.svelte";
   import { drafts } from "$lib/drafts.svelte";
   import { describeError } from "$lib/errorsLogic";
   import { Router, type Screen } from "$lib/router.svelte";
@@ -52,6 +54,12 @@
     }
   });
 
+  const generation = $derived(host.session?.generation);
+  $effect(() => {
+    generation;
+    configWrites.sessionStarted();
+  });
+
   // The Session screen shows this one itself.
   const hostError = $derived(router.screen === "session" ? null : host.session?.last_error);
 
@@ -59,6 +67,10 @@
   const running = $derived(phase === "running");
   const busy = $derived(starting || phase === "starting" || phase === "stopping");
   const canQuickStart = $derived(!host.readOnly && selectedConfig !== "" && !busy);
+
+  function deselect(ref: string): void {
+    if (selectedConfig === ref) selectedConfig = "";
+  }
 
   async function quickStart(): Promise<void> {
     starting = true;
@@ -157,9 +169,11 @@
     </p>
   {/if}
 
+  <WritesElsewhere />
+
   <main class="flex-1">
     {#if router.screen === "config"}
-      <ConfigScreen {host} {router} onselect={(ref) => (selectedConfig = ref)} />
+      <ConfigScreen {host} {router} ondeleted={deselect} />
     {:else if router.screen === "live"}
       <LiveScreen {host} {router} />
     {:else}
