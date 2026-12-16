@@ -83,27 +83,31 @@ is the `hw-visual-verify` skill.
 ## Workflow
 
 Non-trivial changes go through the [`land` skill](.claude/skills/land/SKILL.md)
-— see it for the stages, the pinned-paths review policy, and the never-merge
-rule. **Never merge** — hand over a green PR; the merge is Kelly's. PRs are
-squash-merged, so a reviewer's fix stays its own commit on the branch: no
-`--fixup`, no autosquash.
+— see it for the stages and the review policy. **Never merge** — hand over a
+green PR; the merge is Kelly's. PRs are squash-merged, so a reviewer's fix stays
+its own commit on the branch, with the subject `fix: review findings for <sha>`:
+no `--fixup`, no autosquash. GitHub keeps those commits under
+`refs/pull/<n>/head`, where each one pairs a reviewed commit with what its
+review caught.
 
 **Every change happens in a worktree of its own**, under
 `.claude/worktrees/<name>` and with its own environment — call `EnterWorktree`
 with a `name` before the first edit, whether or not the change goes through
-`land`. The primary checkout is shared, so another session may be standing in
-it and a `git pull` there moves HEAD out from under uncommitted work. Two hooks
-hold the line: [`require-worktrees-in-checkout.py`](.claude/hooks/require-worktrees-in-checkout.py)
-refuses a `git worktree add` aimed anywhere else, and
-[`require-edits-in-a-worktree.py`](.claude/hooks/require-edits-in-a-worktree.py)
-refuses an edit that would land in the primary checkout. The environment half is
-[`scripts/check_venv_target.py`](scripts/check_venv_target.py), which fails a
-commit whose project environment does not import the checkout it ran from. In a
-worktree, `make` takes the override as an argument (`make check
+`land`. Other sessions share the primary checkout, so HEAD can move under
+uncommitted work there. Three checks back this up:
+
+- [`require-worktrees-in-checkout.py`](.claude/hooks/require-worktrees-in-checkout.py)
+  refuses a `git worktree add` aimed anywhere else.
+- [`require-edits-in-a-worktree.py`](.claude/hooks/require-edits-in-a-worktree.py)
+  refuses an edit that would land in the primary checkout. It does not see a
+  write driven through Bash (`sed -i`, a redirection).
+- [`scripts/check_venv_target.py`](scripts/check_venv_target.py) fails a commit
+  whose project environment does not import the checkout it ran from.
+
+In a worktree, `make` takes the environment override as an argument (`make check
 UV_PROJECT_ENVIRONMENT=<worktree>/.venv`) while git needs it as a prefix
 (`UV_PROJECT_ENVIRONMENT=<worktree>/.venv git commit …`), because git reads a
-trailing `VAR=value` as a pathspec. A write driven through Bash (`sed -i`, a
-redirection) reaches neither hook, so there it rests on this rule alone.
+trailing `VAR=value` as a pathspec.
 
 ### Bash commands the hooks refuse
 
@@ -124,15 +128,11 @@ a subagent says "follow CLAUDE.md → Findings" rather than paraphrasing them.
    prose as writing are not findings.
 2. **Fix it — the default.** Grep for the pattern, predicate or shape you
    changed and fix every sibling site in the same commit. Another instance of
-   the class the change fixes — the same mechanism one call away — is fixed in
-   this change as its own commit with its own failing-first test, not filed.
-   "Small" is a reason to fix it, never to file it; a two-line fix costs less
-   than the issue describing it. An unrelated defect met along the way is fixed
-   too, on the same branch and in the same PR, as its own commit with its own
-   failing-first test. It joins the review the branch is already due; it does
-   not start another PR or another round. "Unrelated", "pre-existing",
-   "bigger" and "riskier" are not reasons to leave it. Fix what the work runs
-   into; don't go looking for more.
+   the same class gets its own commit in this change, with its own
+   failing-first test. So does an unrelated defect met along the way: same
+   branch, same PR, under the review the branch is already due. "Small",
+   "unrelated", "pre-existing", "bigger" and "riskier" are not reasons to leave
+   it. Fix what the work runs into; don't go looking for more.
 3. **A guard ships only with the input that reaches it.** A check, clamp,
    retry, fallback, `try`/`except`, `None` test or validation names the caller
    at `file:line`, the value, and the wrong result without it. That value comes
@@ -142,65 +142,35 @@ a subagent says "follow CLAUDE.md → Findings" rather than paraphrasing them.
    one its types already rule out, is not an input. The guard's test feeds that
    value and fails without the guard; a guard no test can reach is dead code.
    At a trust boundary the bar is reachability, not likelihood: cite the path
-   from entry point to sink, and validate once where the value enters, not
-   again at each layer it passes.
+   from entry point to sink, and validate once, where the value enters.
 4. **Never file an issue unless Kelly said to file that one.** Three things can
    stop a fix: a design decision that is Kelly's, hardware nobody authorized,
    or files another session's branch is changing. Ask Kelly then, with a
    recommendation, and keep working on the rest; the answer is fix, file or
    drop. An issue Kelly asks for is labeled, and names the caller at
-   `file:line`, the input that reaches it and the wrong result. A run never
-   ends by reporting a defect as "filed" or "still open" that nobody asked
-   Kelly about.
+   `file:line`, the input that reaches it and the wrong result. Never end a run
+   by reporting a defect as "filed" or "still open" that Kelly was not asked
+   about.
 5. **Drop it — everything else.** Suspicions no input reaches, latent traps
    ("would become real if…"), guards for failures never seen, design opinions,
    behavior that matches its docs, flake risks never seen failing. Each gets one
    line under "Declined" in the report that reaches the user; none is committed
-   or filed. Don't manufacture work — there is plenty of real work queued.
+   or filed. Don't manufacture work.
 
 **A defect found in merged code is labeled `escaped-review`**: on its issue when
-it is filed, otherwise on the PR that fixes it. The `review-audit` skill counts
-those labels to tell whether review is missing things.
+one is filed, otherwise on the PR that fixes it. The `review-audit` skill counts
+those labels.
 
 **Reviews** run through the agents in [.claude/agents/](.claude/agents/):
 `reviewer` for every change, and the four lanes `/panel-review`
 ([.claude/skills/panel-review/](.claude/skills/panel-review/SKILL.md)) launches
 when a panel is chosen instead. The `land` skill's step 3 says which review a
-change gets; a change that turns a feature on by default gets one level more
-than its size would, over the whole path the feature takes once it is on. A
-reviewer runs `make check` with the worktree's override as above,
-and runs `make mutation-ready` before any mutation proof.
-
-**Pinned paths.** A change touching any of these is reviewed at `high`,
-whatever its size, because a one-line change there does the most damage. This
-list does not replace the security notes elsewhere in this file, which may name
-a site the list has not caught up to yet:
-
-- `c64cast/hw/api.py`, `hw/socket_dma.py`, `hw/teensyrom_dma.py`,
-  `hw/backend.py`: the DMA write path to the hardware, including the shared
-  `write_memory*`/`write_regs`/`write_region` implementation that every backend
-  sits on top of.
-- `tests/_fs_sandbox.py`: the suite's filesystem sandbox, which is never
-  widened to make a test pass.
-- `c64cast/app/connect.py`, `app/config_serialize.py`,
-  `app/recording_metadata.py`, `app/cli.py`:
-  - connection-target parsing;
-  - the rule that the DMA password never rides in a URL or CLI flag;
-  - the redaction list that `--save-settings` and the scene-log snapshot both
-    depend on;
-  - the env/config precedence that decides which value wins.
-- `c64cast/control/auth.py`, `control/web_api.py`, `app/serve.py`:
-  - the `[web]`/`[control]` token gate itself (`auth.py`: token comparison,
-    viewer/full-role checks);
-  - the routes that depend on it;
-  - where the token is minted and its precedence resolved (`serve.py`:
-    `resolve_tokens`, `_generated_token`, `build_daemon_app`).
-
-  This token is the same class of secret as the DMA password, and it gates the
-  same kind of remote control of the host.
-- `.github/workflows/`: the jobs that decide whether a PR may merge, and the
-  ones holding publish rights (PyPI, the Pages site, GitHub releases). A change
-  here can turn a gate green without running it, or ship what nobody reviewed.
+change gets. A change touching a path under [High-risk paths](#high-risk-paths)
+is reviewed at `high`, a reviewer's fix commit included. A change that turns a
+feature on by default gets one level more than its size would, over the whole
+path the feature takes once it is on. A reviewer runs `make check` with the
+worktree's override as above, and runs `make mutation-ready` before any mutation
+proof.
 
 **Hardware during a review or a land run** is allowed only when the caller's
 prompt authorizes it for that run, and then only under the rules in
@@ -215,6 +185,13 @@ because a one-line change there does the most damage. Review tooling reads this
 list, so each bullet is exactly one git pathspec glob in the form
 ``- `<glob>` — reason`` on a single line. The list does not replace the security
 notes elsewhere in this file, which may name a site it has not caught up to yet.
+
+**One exception: a Dependabot PR whose only changes under `.github/workflows/`
+are `uses:` lines moving an action to a newer version** gets no review agent,
+whatever level the tooling reports. Instead, check that each new commit SHA is
+the one the action's own repository tags with the version in the trailing
+comment, and read the release notes between the two versions. A new action, a
+different owner or repository, or any other edited line is reviewed at `high`.
 
 - `c64cast/hw/api.py` — the DMA write path to the hardware, including the shared `write_memory*`/`write_regs`/`write_region` implementation every backend sits on
 - `c64cast/hw/socket_dma.py` — the U64 DMA write path
