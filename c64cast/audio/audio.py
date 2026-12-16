@@ -101,6 +101,7 @@ from .audio_handlers import (
     SID_MAHONEY_RES_FILT,
     SID_MAHONEY_SR,
     WORKER_JOIN_TIMEOUT_S,
+    dac_decode_levels,
     encode_floats_to_dac,
     mic_ring_lead_ok,
     mic_ring_seed,
@@ -121,6 +122,7 @@ from .audio_servo import (
 )
 from .dac_curves import NEUTRAL_INDEX, resolve_dac_curve
 from .dsp import INPUT_CEILING, AudioDSP, DSPParams
+from .heard_ring import HeardRing
 from .mic_lead import (
     MicLeadServo,
     MicLeadShaper,
@@ -407,6 +409,8 @@ class AudioStreamer:
         self._cia1_unmask_owed = False
         self._reu_pump_start_time = 0.0
         self._reu_pump_total_samples = 0
+        # The whole REU-staged track: its bytes never pass through _heard.
+        self._reu_staged_audio = b""
         # The matched CIA #1 pump latch this run derived; 0 before any pump
         # arms. Leave it 0 rather than seeding a nominal latch, so a path that
         # forgets to derive one reads as unset instead of plausibly wrong.
@@ -522,20 +526,20 @@ class AudioStreamer:
         # One record per interval however often the link stalls.
         self._stall_log = LogThrottle(log)
 
-        # Sample tap for FFT overlays. Lockless write from input threads,
-        # locked read from the render thread — readers tolerate a torn frame
-        # because the next FFT is ~16 ms away.
-        self._tap_buf = np.zeros(SAMPLE_TAP_SIZE, dtype=np.float32)
-        self._tap_write = 0
-        self._tap_lock = threading.Lock()
+        # For get_recent_samples, under _ring_pad_lock: a window ending up to a
+        # whole ring behind the newest byte.
+        self._dac_levels = dac_decode_levels(self._dac_curve)
+        self._heard = HeardRing(
+            RING_BUFFER_SIZE + SAMPLE_TAP_SIZE, self._neutral_byte, self._dac_levels
+        )
         # The rate of the samples pushed, as a fraction of effective_rate: an
         # audio file following the drain resamples below it, and an overlay
-        # FFTing the tap reads its bins at this rate.
+        # FFTing get_recent_samples reads its bins at this rate.
         self.content_scale = 1.0
 
         # PRE-DSP analysis sink (audio_features.AnalysisTap.push), set by a
         # reactive source at setup() and cleared at teardown(). Distinct from
-        # the tap above and fed before the gate and _apply_dsp, because AGC +
+        # get_recent_samples and fed before the gate and _apply_dsp, because AGC +
         # compressor + limiter flatten the transients an onset detector reads.
         self._analysis_sink: Callable[[np.ndarray], None] | None = None
         self._analysis_sink_failed = False
@@ -1218,7 +1222,7 @@ class AudioStreamer:
                         # it, the counters below are the next session's.
                         if not current():
                             break
-                        self._note_ring_landed(generation, len(pending), pending_pad)
+                        self._note_ring_landed(generation, len(pending), pending_pad, data=pending)
                         self._consume_queued(pending_from_queue, generation=generation)
                         w_head = pending_addr + len(pending)
                         if w_head >= RING_BUFFER_END:
@@ -1376,7 +1380,7 @@ class AudioStreamer:
                 # under it.
                 if not current():
                     break
-                self._note_ring_landed(generation, n, pad)
+                self._note_ring_landed(generation, n, pad, data=bytes(chunk_buf[:n]))
                 self._consume_queued(from_queue, generation=generation)
                 write_addr += n
                 if write_addr >= RING_BUFFER_END:
@@ -1588,45 +1592,31 @@ class AudioStreamer:
                 log.exception("audio analysis sink failed — disabling it (playback continues)")
             self.analysis_sink = None
 
-    def _push_to_tap(self, mono_floats: np.ndarray) -> None:
-        """Append float samples in [-1, 1] to the FFT tap ring buffer."""
-        n = mono_floats.size
-        if n == 0:
-            return
-        if n >= SAMPLE_TAP_SIZE:
-            # Source frame is larger than our tap — keep the tail only.
-            with self._tap_lock:
-                self._tap_buf[:] = mono_floats[-SAMPLE_TAP_SIZE:]
-                self._tap_write = 0
-            return
-        with self._tap_lock:
-            end = self._tap_write + n
-            if end <= SAMPLE_TAP_SIZE:
-                self._tap_buf[self._tap_write : end] = mono_floats
-            else:
-                split = SAMPLE_TAP_SIZE - self._tap_write
-                self._tap_buf[self._tap_write :] = mono_floats[:split]
-                self._tap_buf[: end - SAMPLE_TAP_SIZE] = mono_floats[split:]
-            self._tap_write = end % SAMPLE_TAP_SIZE
-
     def get_recent_samples(self, n: int) -> np.ndarray:
-        """Return the most recent n float samples, oldest first.
-
-        Returns a freshly-allocated copy so the caller can do whatever it
-        wants without racing the writer. n is clamped to SAMPLE_TAP_SIZE."""
+        """The last ``n`` samples heard, oldest first, as floats in [-1, 1] at
+        the DAC's resolution. Silence before the sound starts and once stopped.
+        ``n`` is clamped to SAMPLE_TAP_SIZE."""
         n = min(int(n), SAMPLE_TAP_SIZE)
-        out = np.empty(n, dtype=np.float32)
-        with self._tap_lock:
-            w = self._tap_write
-            # The newest sample is at index (w-1) % N; the oldest of our
-            # window is (w - n) % N. Two slices handle the wrap.
-            start = (w - n) % SAMPLE_TAP_SIZE
-            tail = SAMPLE_TAP_SIZE - start
-            if n <= tail:
-                out[:] = self._tap_buf[start : start + n]
-            else:
-                out[:tail] = self._tap_buf[start:]
-                out[tail:] = self._tap_buf[: n - tail]
+        if not self.running:
+            return np.zeros(n, dtype=np.float32)
+        if self._reu_pump_armed:
+            if self._reu_staged_audio:
+                return self._staged_window(n)
+            with self._ring_pad_lock:
+                return self._heard.window(REU_MIC_BOOTSTRAP_BYTES + REU_MIC_RING_LEAD, n)
+        with self._ring_pad_lock:
+            lead = self.servo.ring_lead
+            if lead < 0:
+                return np.zeros(n, dtype=np.float32)
+            return self._heard.window(int(lead) - self._bytes_since_landing(lead), n)
+
+    def _staged_window(self, n: int) -> np.ndarray:
+        end = int(self._reu_pump_elapsed() * self.effective_rate)
+        start = end - n
+        out = np.zeros(n, dtype=np.float32)
+        first = max(start, 0)
+        played = np.frombuffer(self._reu_staged_audio[first:end], dtype=np.uint8)
+        out[first - start : first - start + played.size] = self._dac_levels[played]
         return out
 
     def _dsp_active(self) -> bool:
@@ -1718,8 +1708,8 @@ class AudioStreamer:
     def _encode_and_enqueue(
         self, floats: np.ndarray, block_on_full: bool = False, *, epoch: int | None = None
     ) -> int:
-        """Push float samples in [-1, 1] through the FFT tap and into the
-        DAC queue as 4-bit values. Returns the number of samples enqueued.
+        """Push float samples in [-1, 1] into the DAC queue as 4-bit values.
+        Returns the number of samples enqueued.
 
         Encodes the whole input array to one bytes blob and enqueues it in
         a single put. The previous per-sample loop hit ~88K lock
@@ -1746,7 +1736,6 @@ class AudioStreamer:
         if epoch is None:
             epoch = self._flush_epoch
         floats = self._apply_dsp(floats)
-        self._push_to_tap(floats.astype(np.float32, copy=False))
         vol = self._encode_dac(floats)
         n = int(vol.size)
         payload = vol.tobytes()
@@ -1839,7 +1828,6 @@ class AudioStreamer:
         if not self._dsp_active():
             mono[np.abs(mono) < self.noise_gate] = 0
         mono = self._apply_dsp(mono.astype(np.float32, copy=False))
-        self._push_to_tap(mono)
         lead, shaper = self._mic_lead, self._mic_shaper
         fill = b""
         start: int | None = None
@@ -1894,6 +1882,8 @@ class AudioStreamer:
         # wrapping branch only stays in range while one block is under a ring's
         # worth past the head; beyond that every later call slices negative.
         self._mic_reu_write_pos = end % REU_MIC_SIZE
+        with self._ring_pad_lock:
+            self._heard.append(encoded)
         # stats()["pushed_samples"] only: position_seconds() uses the wall-clock
         # branch on this path, so this is not the audio clock.
         self._pushed_count += n
@@ -3044,6 +3034,7 @@ class AudioStreamer:
         self.running = True
         self._reu_pump_armed = True
         self._reu_pump_total_samples = len(audio_4bit)
+        self._reu_staged_audio = audio_4bit
         self._pushed_count = 0
 
     def release_hold(self) -> None:
@@ -3213,14 +3204,18 @@ class AudioStreamer:
         if not rate:
             return 0.0
         if self._reu_pump_armed:
-            if self._pending_arm is not None:
-                return 0.0
-            elapsed = max(0.0, time.monotonic() - self._reu_pump_start_time)
+            elapsed = self._reu_pump_elapsed()
             if not self._reu_pump_total_samples:
                 return elapsed
             return min(elapsed, self._reu_pump_total_samples / rate)
         _, heard = self._host_clock_bytes()
         return heard / rate
+
+    def _reu_pump_elapsed(self) -> float:
+        """Seconds since the REU pump armed; 0 while its start is held."""
+        if self._pending_arm is not None:
+            return 0.0
+        return max(0.0, time.monotonic() - self._reu_pump_start_time)
 
     @property
     def content_lag_seconds(self) -> float:
@@ -3311,19 +3306,24 @@ class AudioStreamer:
         which is the speed the NMI drains them at. What the NMI plays next is
         the front of the gap, so pad there moves
         nothing: content landed behind a dry stretch is not heard until the
-        stretch has played. At most one chunk, the next landing's worth, so a
-        link that stalls holds the clock rather than running it past what
-        landed. Zero until the consumer starts."""
+        stretch has played. Zero until the consumer starts."""
+        span = self._bytes_since_landing(lead)
+        lo = self._ring_landed_total - int(lead)
+        return float(span - self._pad_in(lo, lo + span))
+
+    def _bytes_since_landing(self, lead: float) -> int:
+        """Bytes, pad included, the NMI has played since the last landing.
+        Caller holds ``_ring_pad_lock``. At most one chunk, the next landing's
+        worth, so a link that stalls holds the clock rather than running it
+        past what landed."""
         if self._ring_landed_at is None:
-            return 0.0
+            return 0
         elapsed = max(0.0, time.monotonic() - self._ring_landed_at)
         # Whole bytes: the pad record is in whole bytes, so a span of nothing
         # but pad then nets exactly 0. In fractional bytes it netted a few ULPs
         # over, and the clock read content landed behind the pad as heard.
         pace = self._landing_pace_locked()
-        span = int(min(elapsed * pace, float(self.chunk_size), lead))
-        lo = self._ring_landed_total - int(lead)
-        return float(span - self._pad_in(lo, lo + span))
+        return int(min(elapsed * pace, float(self.chunk_size), lead))
 
     def _mark_ring_clock(self) -> None:
         """The consumer started: interpolate the clock from now, at the
@@ -3431,11 +3431,17 @@ class AudioStreamer:
         return pad_bytes
 
     def _note_ring_landed(
-        self, generation: int, nbytes: int, pad: int, *, paced: bool = True
+        self,
+        generation: int,
+        nbytes: int,
+        pad: int,
+        *,
+        paced: bool = True,
+        data: bytes = b"",
     ) -> None:
         """Worker-side: ``nbytes`` reached the ring, the last ``pad`` of them
-        padding. Pad further back than a whole ring can no longer be inside
-        the gap, so it is dropped, which bounds the record at a ring's worth
+        padding. They are ``data``, or NEUTRAL throughout when it is not given.
+        Pad further back than a whole ring can no longer be inside the gap, so it is dropped, which bounds the record at a ring's worth
         of chunks.
 
         A worker that outlived stop()'s bounded join records nothing: its
@@ -3453,6 +3459,7 @@ class AudioStreamer:
             if generation != self._worker_generation:
                 return
             self._ring_landed_total += nbytes
+            self._heard.append(data or bytes([self._neutral_byte]) * nbytes)
             if self._ring_landed_at is not None:
                 now = time.monotonic()
                 self._note_landing_pace_locked(now, paced)
@@ -3472,6 +3479,7 @@ class AudioStreamer:
     def _clear_ring_clock_locked(self) -> None:
         """:meth:`_reset_ring_clock`'s body. Caller holds ``_ring_pad_lock``."""
         self._ring_landed_total = 0
+        self._heard.clear()
         self._ring_pads.clear()
         self._position_floor = 0.0
         self._ring_landed_at = None
@@ -3581,6 +3589,10 @@ class AudioStreamer:
         if r_addr is None:
             return
         self._stomp_from(r_addr, write_addr, current)
+        stomped = sum(ln for _, ln in stomp_spans(r_addr, write_addr))
+        with self._ring_pad_lock:
+            if current():
+                self._heard.silence_newest(stomped)
 
     def _stomp_from(self, r_addr: int, write_addr: int, current: Callable[[], bool]) -> None:
         """NEUTRAL-fill ``(r_addr + guard .. write_addr)`` — the pause stomp's
@@ -3713,6 +3725,7 @@ class AudioStreamer:
         # The streamer is reused across scenes: a total outliving its own scene
         # would clamp the next scene's position_seconds clock.
         self._reu_pump_total_samples = 0
+        self._reu_staged_audio = b""
         if self._mic_reu_write_errors:
             log.warning(
                 "audio[reu mic]: %d REU write failures this run (mic audio dropped "

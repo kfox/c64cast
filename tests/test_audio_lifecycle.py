@@ -1,6 +1,6 @@
 """Lifecycle, worker-pacing, and bring-up/teardown coverage for AudioStreamer.
 
-test_audio.py covers the sample tap + encode happy path; this module fills the
+test_audio.py covers the encode happy path; this module fills the
 heavy-lift gaps the coverage backlog calls out: the real constructor, the worker
 underrun/pacing paths (full + partial pad, prebuffer→strict-pace handoff, crash
 guard), digi-boost, encode backpressure, the mic callback, input-device
@@ -41,7 +41,6 @@ from c64cast.audio.audio_handlers import (
     PREBUFFER_CHUNKS,
     RING_BUFFER_ADDR,
     RING_BUFFER_END,
-    SAMPLE_TAP_SIZE,
     STOMP_GUARD_BYTES,
     WORKER_JOIN_TIMEOUT_S,
     encode_floats_to_dac,
@@ -1010,9 +1009,11 @@ class WorkerPacingUnderrunTest(unittest.TestCase):
             s._worker_generation += 1  # the next scene's _start_worker
             landed_at_fill.append(len(landed))
 
-        def spying_landed(generation: int, n: int, pad: int, *, paced: bool = True) -> None:
+        def spying_landed(
+            generation: int, n: int, pad: int, *, paced: bool = True, data: bytes = b""
+        ) -> None:
             landed.append((n, pad))
-            real_landed(generation, n, pad, paced=paced)
+            real_landed(generation, n, pad, paced=paced, data=data)
 
         s._neutral_fill_ring = superseding_fill  # type: ignore[method-assign]
         s._note_ring_landed = spying_landed  # type: ignore[method-assign]
@@ -3467,18 +3468,6 @@ class DitherSeedTest(unittest.TestCase):
         self.assertEqual(len(seeds), 8)
 
 
-class SampleTapWrapTest(unittest.TestCase):
-    def test_split_write_across_buffer_end(self):
-        # Write head near the end so a sub-tap push wraps the ring (the
-        # two-slice branch in _push_to_tap, distinct from the >= tap-size case).
-        s = _make()
-        s._tap_write = SAMPLE_TAP_SIZE - 3
-        s._push_to_tap(np.array([0.1, 0.2, 0.3, 0.4, 0.5], dtype=np.float32))
-        out = s.get_recent_samples(5)
-        np.testing.assert_allclose(out, [0.1, 0.2, 0.3, 0.4, 0.5], rtol=1e-5)
-        self.assertEqual(s._tap_write, 2)
-
-
 class MicCallbackTest(unittest.TestCase):
     def test_status_flag_drops_frame(self):
         s = _make()
@@ -5280,9 +5269,11 @@ class SpliceFillLandedTest(unittest.TestCase):
             real_fill(addr, n)
             fills.append((len(landed), n))
 
-        def spying_landed(generation: int, n: int, pad: int, *, paced: bool = True) -> None:
+        def spying_landed(
+            generation: int, n: int, pad: int, *, paced: bool = True, data: bytes = b""
+        ) -> None:
             landed.append((n, pad, paced))
-            real_landed(generation, n, pad, paced=paced)
+            real_landed(generation, n, pad, paced=paced, data=data)
             if fills:
                 s.running = False
 

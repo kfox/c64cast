@@ -91,8 +91,8 @@ class BlinkOverlay(Overlay):
 |---|---|
 | `REQUIRES_PETSCII` | It writes PETSCII codes to screen and color RAM, so it needs a character mode |
 | `COMPATIBLE_MODES` | An explicit whitelist, for an overlay that is not a clean fit for that split |
-| `REQUIRES_AUDIO` | It cannot work at all without the audio streamer; refused at load when audio is off |
-| `WANTS_AUDIO` | It uses the streamer when there is one and has a fallback; never refused |
+| `REQUIRES_AUDIO` | It cannot work at all without sampled audio; refused at load when audio is off or the scene plays none |
+| `WANTS_AUDIO` | It uses the scene's sampled audio when there is any and has a fallback; never refused |
 
 Appendix D's compatibility matrix is built from those, and they are checked when
 the configuration loads rather than when the overlay would first draw.

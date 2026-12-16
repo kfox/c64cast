@@ -66,6 +66,7 @@ from c64cast.scenes.scenes import (
     BlankScene,
     LauncherScene,
     Scene,
+    SceneAudio,
     SlideshowScene,
     SourceScene,
     VideoScene,
@@ -591,21 +592,30 @@ def _load_songlengths(path: str | None) -> LengthsDB | None:
     return db
 
 
-def _attach_overlays(
-    scene: Scene, overlay_dicts: list[dict[str, Any]], audio: AudioStreamer | None
-) -> None:
+def _audio_played_by(scene: Scene) -> SceneAudio | None:
+    """The audio object ``scene`` plays through, or None for a silent scene. A
+    generative scene with no audio source and a scene the SID plays carry the
+    shared streamer but play nothing through it."""
+    if isinstance(scene, WaveformScene | MidiScene | AsidScene):
+        return None
+    if isinstance(scene, SourceScene) and isinstance(scene.audio_source, NullAudioSource):
+        return None
+    return scene.audio
+
+
+def _attach_overlays(scene: Scene, overlay_dicts: list[dict[str, Any]]) -> None:
     """Build overlay instances from config dicts and attach to scene.
 
     Validates that each overlay accepts the scene's display mode (e.g.
     REQUIRES_PETSCII). Raises with a clear error on first failure so
     misconfiguration is caught at load time, not 5 frames into the run."""
     for ov_cfg in overlay_dicts:
-        ov = build_overlay(ov_cfg, audio)
+        ov = build_overlay(ov_cfg, _audio_played_by(scene))
         validate_for_scene(ov, scene.display_mode)
         scene.overlays.append(ov)
 
 
-# Truthy stand-in for an AudioStreamer so `validate_scene_cfg` can exercise the
+# Truthy stand-in for a scene's audio object so `validate_scene_cfg` can exercise the
 # REQUIRES_AUDIO gate; overlay constructors only store the reference.
 _AUDIO_SENTINEL: Any = object()
 
@@ -3164,7 +3174,7 @@ def build_scene(
             eff.mod_source = s.mod_source
             chain.append(eff)
         scene.effects = chain
-    _attach_overlays(scene, s.overlays, audio)
+    _attach_overlays(scene, s.overlays)
     scene.show_frame_numbers = cfg.debug.frame_numbers
     scene.osd.enabled = cfg.midi_control.osd != "off"
     scene.osd.position = (

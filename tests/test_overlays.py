@@ -26,6 +26,7 @@ from c64cast.scenes.overlays import (
     known_overlays,
     validate_for_scene,
 )
+from c64cast.scenes.overlays._spectrum import SOURCELESS_FRAMES_BEFORE_WARNING
 from c64cast.scenes.scenes import Scene
 
 
@@ -93,6 +94,7 @@ class FakeScene:
     has no music source", which is what every non-reactive scene returns."""
 
     name = "fake"
+    audio = object()
 
     def __init__(self, features=None):
         self._features = features
@@ -395,7 +397,8 @@ class SpectrumPetsciiTest(unittest.TestCase):
         ov = PetsciiSpectrumOverlay(audio=None, placement="bottom", height_rows=10)
         buffers = _make_buffers()
         with self.assertLogs("c64cast.scenes.overlays._spectrum", level="WARNING"):
-            ov.compose(buffers, scene=_scene(), t=0.0)
+            for _ in range(SOURCELESS_FRAMES_BEFORE_WARNING):
+                ov.compose(buffers, scene=_scene(), t=0.0)
         self.assertTrue((buffers["screen"] == SC_SPACE).all())
 
 
@@ -434,7 +437,8 @@ class SpectrumBandsSourceTest(unittest.TestCase):
     def test_zeros_with_neither(self):
         ov = self._overlay(audio=None)
         with self.assertLogs("c64cast.scenes.overlays._spectrum", level="WARNING"):
-            bands = ov.bands_now(_scene())
+            for _ in range(SOURCELESS_FRAMES_BEFORE_WARNING):
+                bands = ov.bands_now(_scene())
         self.assertEqual(bands.shape, (8,))
         self.assertTrue((bands == 0).all())
 

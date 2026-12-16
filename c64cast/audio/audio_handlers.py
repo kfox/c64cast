@@ -253,6 +253,26 @@ def encode_floats_to_dac(
     return curve[idx]
 
 
+def dac_decode_levels(curve: np.ndarray | None) -> np.ndarray:
+    """The float sample each ``$D418`` byte stands for: a float32[256] lookup
+    that inverts :func:`encode_floats_to_dac` to within its quantization, with
+    the neutral byte at exactly 0.
+
+    A curve repeats a byte over a run of amplitude indexes, so the byte reads
+    as the middle of its run. The neutral byte's run need not be centered on
+    mid-scale, so it alone is set to 0: shifting every level by its offset
+    instead put a DC term in all sound, which filled the lowest spectrum bar."""
+    codes = np.arange(256, dtype=np.float64)
+    if curve is None:
+        levels = (codes - NEUTRAL_SAMPLE) / DAC_VOLUME_SCALE
+    else:
+        runs = np.bincount(curve, minlength=256)
+        middles = np.bincount(curve, weights=codes, minlength=256) / np.maximum(runs, 1)
+        levels = (middles + 0.5 - DAC_AMP_CENTER) / DAC_AMP_SCALE
+        levels[curve[DAC_AMP_CENTER]] = 0.0
+    return np.clip(levels, -1.0, 1.0).astype(np.float32)
+
+
 # One ring write's worth of samples, and the unit the worker's pace schedule is
 # quantized to (chunk_period = CHUNK_SIZE / effective_rate ≈ 85 ms at 12 kHz).
 # Must stay an exact divisor of RING_BUFFER_SIZE: that is what keeps write_addr
@@ -271,8 +291,8 @@ BACKPRESSURE_SPIN_S = 0.005  # sleep between full-queue retries
 # ~85 ms at the default; what this bounds is a ring write on a stalled link.
 WORKER_JOIN_TIMEOUT_S = 1.0
 
-# Pre-quantization float samples in [-1, 1] for FFT-based overlays. ~170 ms at
-# 12 kHz, giving a usable FFT down to ~45 Hz.
+# The widest window get_recent_samples returns to FFT-based overlays. ~170 ms
+# at 12 kHz, giving a usable FFT down to ~45 Hz.
 SAMPLE_TAP_SIZE = 2048
 
 

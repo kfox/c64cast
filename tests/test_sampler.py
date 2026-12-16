@@ -399,13 +399,6 @@ class StreamerTest(unittest.TestCase):
         )
         self.assertEqual(smp._prebuffer_target, smp._lead_target)
 
-    def test_get_recent_samples_returns_pushed(self):
-        smp = _make(_FakeBackend(), sample_rate=44100, bits=16)
-        smp.push_samples(np.ones(100, dtype=np.int16) * 16384)
-        recent = smp.get_recent_samples(50)
-        self.assertEqual(recent.shape, (50,))
-        self.assertTrue(np.all(recent > 0.4))
-
     def test_set_pre_emphasis_is_noop(self):
         # Scene.setup calls this on the audio object regardless of backend;
         # on the sampler it must neither raise nor touch the hardware.
@@ -489,7 +482,6 @@ class SamplerReuseTest(unittest.TestCase):
         self.assertEqual((smp._lead_min, smp._lead_max), (None, None))
         self.assertTrue(smp._q.empty())
         self.assertGreater(smp._flush_epoch, epoch)
-        self.assertFalse(np.any(smp.get_recent_samples(s.SAMPLE_TAP_SIZE)))
 
     def test_an_analyzer_failing_again_after_arm_is_logged_again(self):
         def broken(_floats: np.ndarray) -> None:
@@ -4013,6 +4005,135 @@ class SamplerBringUpDeliveryTest(unittest.TestCase):
         self.assertEqual(set(head), set(s.pack_pcm(tone, 8)))
 
 
+class SamplerRecentSamplesTest(unittest.TestCase):
+    """`get_recent_samples` reads what the FPGA has just played, however far
+    ahead of it the producer and the ring are."""
+
+    RATE = 8000
+    TWO_SECOND_RING = 2 * RATE * 2
+    QUIET, LOUD = 4096, 16384
+
+    def setUp(self):
+        self.clock = _frozen_monotonic(self)
+
+    def _playing(
+        self, *pushes: np.ndarray, bits: int = 16, ring_size: int = s.DEFAULT_RING_SIZE
+    ) -> s.UltimateAudioSampler:
+        smp = _make(_FakeBackend(), sample_rate=self.RATE, bits=bits, ring_size=ring_size)
+        for samples in pushes:
+            smp.push_samples(samples)
+        smp.start(hold=True)
+        smp._held = False
+        smp._running = True
+        smp._gate_time = self.clock.monotonic()
+        return smp
+
+    def _level(self, value: int, seconds: float) -> np.ndarray:
+        return np.full(int(self.RATE * seconds), value, dtype=np.int16)
+
+    def _run(self, smp: s.UltimateAudioSampler, seconds: float) -> None:
+        for _ in range(round(seconds / 0.05)):
+            self.clock.advance(0.05)
+            for _ in range(8):
+                smp._writer_step(smp._writer_gen)
+
+    def _assert_level(self, samples: np.ndarray, value: int) -> None:
+        np.testing.assert_allclose(samples, value / 32768, atol=1e-2)
+
+    def test_audio_staged_ahead_is_not_read_until_it_is_heard(self):
+        for bits in (8, 16):
+            with self.subTest(bits=bits):
+                smp = self._playing(
+                    self._level(self.QUIET, 0.3), self._level(self.LOUD, 0.7), bits=bits
+                )
+                self.clock.advance(0.25)
+                self._assert_level(smp.get_recent_samples(512), self.QUIET)
+                self.clock.advance(0.25)
+                self._assert_level(smp.get_recent_samples(512), self.LOUD)
+
+    def test_what_precedes_the_first_sample_reads_as_silence(self):
+        smp = self._playing(self._level(self.LOUD, 1.0))
+        self.assertFalse(np.any(smp.get_recent_samples(512)))
+        self.clock.advance(0.01)
+        recent = smp.get_recent_samples(512)
+        heard = smp._read_consumed_bytes() // smp.bps
+        self.assertFalse(np.any(recent[:-heard]))
+        self._assert_level(recent[-heard:], self.LOUD)
+
+    def test_the_window_reads_across_the_ring_s_wrap(self):
+        ramp = (np.arange(self.RATE * 4) % 30000).astype(np.int16)
+        smp = self._playing(ramp, ring_size=self.TWO_SECOND_RING)
+        self._run(smp, 2.0)
+        self.clock.advance(0.01)
+        head = smp._read_consumed_bytes()
+        self.assertIn(head - smp.ring_size, range(1, 512 * smp.bps))
+        heard = head // smp.bps
+        np.testing.assert_allclose(
+            smp.get_recent_samples(512) * 32768, ramp[heard - 512 : heard], atol=1.5
+        )
+
+    def test_a_window_longer_than_the_ring_starts_at_the_oldest_audio_held(self):
+        smp = self._playing(self._level(self.LOUD, 5.0), ring_size=self.TWO_SECOND_RING)
+        self._run(smp, 2.5)
+        samples = smp.ring_size // smp.bps + 100
+        staged = (smp._written - smp._read_consumed_bytes()) // smp.bps
+        recent = smp.get_recent_samples(samples)
+        self.assertEqual(recent.size, samples)
+        self.assertFalse(np.any(recent[: staged + 100]))
+        self._assert_level(recent[staged + 100 :], self.LOUD)
+
+    def test_a_splice_is_read_when_it_is_heard(self):
+        smp = self._playing(self._level(self.QUIET, 1.0))
+        self._run(smp, 0.2)
+        smp.flush()
+        smp.push_samples(self._level(self.LOUD, 1.0))
+        smp._writer_step(smp._writer_gen)
+        self.clock.advance(s.FLUSH_GUARD_S / 2)
+        self._assert_level(smp.get_recent_samples(256), self.QUIET)
+        self.clock.advance(s.FLUSH_GUARD_S)
+        self._assert_level(smp.get_recent_samples(256), self.LOUD)
+
+    def test_a_ring_the_writer_stopped_filling_reads_as_silence(self):
+        # An outage longer than the lead: the channel has stopped at its
+        # deadline, and the ring still holds the lap before.
+        smp = self._playing(self._level(self.LOUD, 5.0), ring_size=self.TWO_SECOND_RING)
+        self._run(smp, 2.5)
+        self._assert_level(smp.get_recent_samples(512), self.LOUD)
+        self.clock.advance(1.3)
+        self.assertFalse(np.any(smp.get_recent_samples(512)))
+
+    def test_a_restarted_channel_reads_nothing_from_before_the_restart(self):
+        smp = self._playing(self._level(self.LOUD, 5.0), ring_size=self.TWO_SECOND_RING)
+        self._run(smp, 2.5)
+        with quiet_logging():
+            smp._restart_channel(smp._writer_gen)
+        self.clock.advance(0.01)
+        self.assertFalse(np.any(smp.get_recent_samples(512)))
+
+    def test_a_replay_that_starts_late_reads_nothing_of_the_last_one(self):
+        # The producer missed the prebuffer, so the channel plays the prefill
+        # until the writer's first pad lands ahead of it.
+        smp = self._playing(self._level(self.LOUD, 1.0))
+        with quiet_logging():
+            smp.stop()
+        smp.arm()
+        smp.start(prebuffer_timeout=0.0, hold=True)
+        smp._held = False
+        smp._running = True
+        smp._gate_time = self.clock.monotonic()
+        self.clock.advance(0.02)
+        smp._writer_step(smp._writer_gen)
+        self.assertGreater(smp._written, smp._read_consumed_bytes())
+        self.assertFalse(np.any(smp.get_recent_samples(512)))
+
+    def test_a_stopped_sampler_reads_as_silence(self):
+        smp = self._playing(self._level(self.LOUD, 1.0))
+        self.clock.advance(0.3)
+        self._assert_level(smp.get_recent_samples(512), self.LOUD)
+        smp.stop()
+        self.assertFalse(np.any(smp.get_recent_samples(512)))
+
+
 class SamplerPushTest(unittest.TestCase):
     TONE = np.full(256, 8000, dtype=np.int16)
 
@@ -4037,12 +4158,6 @@ class SamplerPushTest(unittest.TestCase):
         smp.mark_eof()
         self.assertAlmostEqual(smp.position_seconds(), 1024 / smp._actual_rate, places=6)
 
-    def test_a_stopped_sampler_feeds_nothing_to_the_tap(self):
-        smp = _make(_FakeBackend(), sample_rate=8000, bits=8)
-        smp.stop()
-        smp.push_samples(self.TONE)
-        self.assertFalse(np.any(smp.get_recent_samples(256)))
-
     def test_stop_releases_the_queued_audio(self):
         smp = _make(_FakeBackend(), sample_rate=8000, bits=8)
         smp.push_samples(self.TONE)
@@ -4059,12 +4174,6 @@ class SamplerPushTest(unittest.TestCase):
         smp = _make(api, sample_rate=8000, bits=8)
         smp.stop()
         self.assertFalse(smp._running)
-
-    def test_the_tap_reads_back_across_its_wrap(self):
-        smp = _make(_FakeBackend(), sample_rate=8000, bits=8)
-        smp.push_samples(np.full(s.SAMPLE_TAP_SIZE - 10, -16384, dtype=np.int16))
-        smp.push_samples(np.full(30, 16384, dtype=np.int16))
-        np.testing.assert_allclose(smp.get_recent_samples(30), 0.5, rtol=1e-3)
 
     def test_the_read_head_counts_bytes_not_samples(self):
         smp = _make(_FakeBackend(), sample_rate=44100, bits=16)

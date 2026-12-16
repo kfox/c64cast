@@ -1,12 +1,11 @@
 #:schema ../data/c64cast.schema.json
 # Single-scene demo: PETSCII webcam + audio spectrum analyzer.
 #
-# Requires [audio] enabled = true and the `mic` extra:
+# The bars need [audio] enabled = true and the `mic` extra:
 #   uv tool install 'c64cast[mic]'
 #
 # Reads recent audio samples from the AudioStreamer, runs an FFT, and
 # paints 8 vertical color bars (~5 cols each) into screen + color RAM.
-# Will refuse to start if [audio] isn't on.
 #
 # Run:
 #   c64cast --config example:overlay-spectrum_petscii
@@ -18,7 +17,7 @@ url = "http://192.168.2.64"
 device = -1
 
 [audio]
-enabled = true                # required by spectrum_petscii
+enabled = true                # without it the bars stay empty
 device = -1                   # -1 = system default mic; -L lists indices
 mic_sensitivity = 1.5
 
