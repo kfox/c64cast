@@ -85,16 +85,16 @@ they are enforced by tests that fail late:
   deletes it, and a `uv sync` that moves the Python minor invalidates it.
   `make mutation-check` verifies the state — run it before believing a proof
   whose arming happened earlier in the session or in another directory.
-- **Findings are fixed, filed or dropped by [CLAUDE.md](../../../CLAUDE.md) →
+- **Findings are fixed or dropped by [CLAUDE.md](../../../CLAUDE.md) →
   "Findings"**, and so is every subagent this run starts: its prompt says
   "follow CLAUDE.md → Findings" rather than restating the rules. The ones that
   bite hardest:
   - **Grep for every other site before committing.** The finding reviews raise
     most often is a fix that covered the cited site and missed its sibling.
     Fix the other sites in the same commit.
-  - **Fix the related defect, don't file it.** One found in a file the change
-    touches, or in the same mechanism, is fixed here as its own commit with
-    its own failing-first test.
+  - **Fix the defect, don't file it.** One met along the way is fixed on this
+    branch as its own commit with its own failing-first test, related to the
+    change or not. No issue is filed unless Kelly said to.
   - **No guard without the input that reaches it** — an observed failure, an
     external contract or a trust boundary, and a test that fails without the
     guard. A guard for a failure never seen is neither committed nor filed.
@@ -174,7 +174,7 @@ done. That review is the final pass too, and step 4 is skipped.
 
 **The reviewer's fix commit gets one `low` review, and that ends the chain.**
 That second reviewer fixes what it finds, and its fixes are not reviewed again;
-anything that needs more depth goes to step 4 or to the user. Reviews deeper
+commits waiting for a review at the same time share one, as a single range. Reviews deeper
 than two links in a chain found less than one finding per pass.
 
 **Do not commit or edit in the worktree while a reviewer runs**, and run one
@@ -186,16 +186,15 @@ When it reports, confirm its fix commit is on your branch
 (`git -C <worktree> branch --contains <fix-sha>`), run `make check`, and route
 what it handed back:
 
-- **Advisory** — fix it here as its own commit, reviewed by the table above,
-  when the call is clearly yours. A design decision that is Kelly's goes to the
-  user in the step 7 report; it is not filed on their behalf.
-- **Outside this change** — fix it here if it is related (CLAUDE.md →
-  "Findings", rule 2). Otherwise file it as its own labeled GitHub issue,
-  linked back to the PR, only if it names the caller, the reaching input and
-  the wrong result; anything less is declined. Never list them in the PR
-  description.
+- **Needs a decision** — make the call and fix it here when it is yours to
+  make. One that is Kelly's is asked now, with a recommendation, not saved for
+  the step 7 report.
+- **Open questions** — run the check the reviewer names, then fix or decline.
 - **A commit-message finding** — the reviewer is told not to raise one; if one
   arrives anyway, drop it.
+
+Put everything this produces into the one review the reviewer's fix commit is
+due, as a single range. Don't start a second review or a second PR for it.
 
 ## 4. Final pass
 
@@ -211,8 +210,8 @@ its own review, and say why.
 
 This reviewer has the whole-branch view, so editorial calls across the branch
 are its to make. Its fix commit gets one `low` review, by step 3's rule, and
-nothing after that. A defect still open when it is done is a stop, not a pass:
-report what remains and ask the user before opening a PR.
+nothing after that. A defect still open when it is done is fixed
+before the PR opens, or asked about if it needs Kelly's decision.
 
 ## 5. Open the PR
 
@@ -235,8 +234,7 @@ and the `pr-body` workflow refuses the same bodies on GitHub.
 The body should say what the change does, why, and anything a reviewer should
 look at closely — and nothing else. Not the findings the review declined, not
 which review passes ran, not what this branch left for later: the declines
-go to the user in the step 7 report, and whatever was left for later is a
-labeled issue by now, which the body links rather than recounts.
+go to the user in the step 7 report, and nothing is left for later.
 
 ## 6. Watch until green
 
@@ -303,10 +301,7 @@ Report to the user:
 - The PR URL, its check status, and that it is marked ready for review.
 - Each review that ran: its target, its effort, and what it fixed and declined
   — with reasons for the declines.
-- Advisory findings and where each was routed — the commit that fixed it here,
-  or the decision it needs from the user.
-- The issues filed for "Outside this change" findings.
-- Anything still open, stated plainly.
+- Anything waiting on Kelly's decision, each already asked as a question.
 
 Then stop working, and leave step 6's monitor armed, re-arming it when it
 expires, for as long as the session is open. The merge is the user's, and they

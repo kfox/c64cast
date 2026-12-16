@@ -50,33 +50,29 @@
     media = {},
   }: Props = $props();
 
+  /** What a scene's `file =` field offers from one media kind: its live
+   *  search, or the whole listing. A search narrows the list only while the
+   *  text it was for is an unsaved edit, so a save, a revert or an upload
+   *  brings the listing back. */
+  function listing(sceneIndex: number, kind: string, edit?: ConfigEdit): MediaIndex | undefined {
+    const found = edit && !edit.reset ? searchResults[searchKey(sceneIndex, kind)] : null;
+    return found ?? media[kind];
+  }
+
   /** The datalist options a scene type's `file =` field offers: the union of
-   *  every media kind it browses, deduplicated. Cached by scene index — not by
-   *  scene type name, so two scenes sharing a type never share the other's
-   *  datalist. A kind with a live search overlays `media`'s unfiltered listing
-   *  entirely rather than merging with it. */
-  const mediaOptions = $derived.by(() => {
-    const cache = new Map<number, string[]>();
-    return (doc: SceneTypeDoc | undefined, sceneIndex: number): string[] => {
-      let options = cache.get(sceneIndex);
-      if (!options) {
-        const entries = kindsForScene(doc).flatMap(
-          (kind) => searchResults[searchKey(sceneIndex, kind)]?.entries ?? media[kind]?.entries ?? [],
-        );
-        options = [...new Set(pickerOptions(entries))];
-        cache.set(sceneIndex, options);
-      }
-      return options;
-    };
-  });
+   *  every media kind it browses, deduplicated. */
+  function mediaOptions(doc: SceneTypeDoc | undefined, sceneIndex: number, edit?: ConfigEdit): string[] {
+    const entries = kindsForScene(doc).flatMap(
+      (kind) => listing(sceneIndex, kind, edit)?.entries ?? [],
+    );
+    return [...new Set(pickerOptions(entries))];
+  }
 
   /** Whether any kind this scene type browses has stopped short of every
-   *  match on the host — a live search past `MAX_FILES`, or (with no search
-   *  live for that scene+kind) the unfiltered listing itself. */
-  function mediaTruncated(doc: SceneTypeDoc | undefined, sceneIndex: number): boolean {
-    return kindsForScene(doc).some(
-      (kind) => (searchResults[searchKey(sceneIndex, kind)] ?? media[kind])?.truncated === true,
-    );
+   *  match on the host — a live search past `MAX_FILES`, or the unfiltered
+   *  listing itself. */
+  function mediaTruncated(doc: SceneTypeDoc | undefined, sceneIndex: number, edit?: ConfigEdit): boolean {
+    return kindsForScene(doc).some((kind) => listing(sceneIndex, kind, edit)?.truncated === true);
   }
 
   const SEARCH_DEBOUNCE_MS = 250;
@@ -84,7 +80,7 @@
   // A live search's result per scene index + kind. Keyed by scene index as
   // well as kind, so searching in one scene never changes the datalist of
   // another that shares its type. `null` means no query is live for that
-  // scene+kind, so `mediaOptions` falls back to the unfiltered `media` prop.
+  // scene+kind, so `listing` falls back to the unfiltered `media` prop.
   let searchResults = $state<Record<string, MediaIndex | null>>({});
 
   function searchKey(sceneIndex: number, kind: string): string {
@@ -93,19 +89,15 @@
 
   // One debounced fetch per scene+kind, so a burst within one field coalesces
   // without a keystroke in a *different* field clobbering it.
-  // `searchGenerations` pairs with it: each firing bumps its key's generation,
-  // and a fetch resolving against a superseded generation is dropped, so a
-  // slow answer to a broad query cannot overwrite a fast answer to a narrower
-  // one already on screen.
-  const searchDebouncers = new Map<string, (q: string) => void>();
+  // `searchGenerations` pairs with it: each keystroke bumps its key's
+  // generation, and an answer to a superseded one is dropped.
+  const searchDebouncers = new Map<string, (q: string, generation: number) => void>();
   const searchGenerations = new Map<string, number>();
 
-  function debouncedSearch(key: string, kind: string): (q: string) => void {
+  function debouncedSearch(key: string, kind: string): (q: string, generation: number) => void {
     let debounced = searchDebouncers.get(key);
     if (!debounced) {
-      debounced = debounce((q: string) => {
-        const generation = (searchGenerations.get(key) ?? 0) + 1;
-        searchGenerations.set(key, generation);
+      debounced = debounce((q: string, generation: number) => {
         searchMedia(kind, q)
           .then((idx) => {
             if (searchGenerations.get(key) !== generation) return;
@@ -122,18 +114,34 @@
 
   /** Search every kind scene `sceneIndex` browses — a `file =` field's
    *  datalist is their union, so its search is too. An empty query clears
-   *  immediately rather than waiting out the debounce, and bumps the
-   *  generation so a fetch already in flight cannot land afterward. */
+   *  immediately rather than waiting out the debounce. */
   function searchScene(doc: SceneTypeDoc | undefined, sceneIndex: number, q: string): void {
     for (const kind of kindsForScene(doc)) {
       const key = searchKey(sceneIndex, kind);
-      if (!q.trim()) {
-        searchGenerations.set(key, (searchGenerations.get(key) ?? 0) + 1);
-        searchResults = { ...searchResults, [key]: null };
-      } else {
-        debouncedSearch(key, kind)(q);
-      }
+      const generation = (searchGenerations.get(key) ?? 0) + 1;
+      searchGenerations.set(key, generation);
+      if (!q.trim()) forgetSearch(key);
+      else debouncedSearch(key, kind)(q, generation);
     }
+  }
+
+  function forgetSearch(key: string): void {
+    searchResults = { ...searchResults, [key]: null };
+  }
+
+  /** Stage what was typed into a media field. A first keystroke starts from
+   *  the whole listing: a finished edit's matches are still held, and the
+   *  scene at this index may since have become another one. */
+  function stageMedia(
+    doc: SceneTypeDoc | undefined,
+    sceneIndex: number,
+    ...staged: Parameters<typeof stage>
+  ): void {
+    const edit = pending[staged[0]];
+    if (!edit || edit.reset) {
+      for (const kind of kindsForScene(doc)) forgetSearch(searchKey(sceneIndex, kind));
+    }
+    stage(...staged);
   }
 
   /** Hide every field still sitting at its baseline. On by default: a config
@@ -508,13 +516,16 @@
               choices={fd?.choices ?? []}
               vocabulary={fd?.vocabulary ?? ""}
               palette={docs.palette}
-              options={fd?.vocabulary === "media" ? mediaOptions(doc, row.index) : []}
-              truncated={fd?.vocabulary === "media" && mediaTruncated(doc, row.index)}
+              options={fd?.vocabulary === "media" ? mediaOptions(doc, row.index, pending[key]) : []}
+              truncated={fd?.vocabulary === "media" && mediaTruncated(doc, row.index, pending[key])}
               onsearch={fd?.vocabulary === "media"
                 ? (q) => searchScene(doc, row.index, q)
                 : undefined}
               live={fd?.apply === "live"}
-              onedit={(v, e) => stage(key, edit, field, v, e)}
+              onedit={(v, e) =>
+                fd?.vocabulary === "media"
+                  ? stageMedia(doc, row.index, key, edit, field, v, e)
+                  : stage(key, edit, field, v, e)}
               onclear={() => clear(key, edit, field)}
               onrevert={() => revert(key)}
               onunrefuse={() => unrefuse(key)}

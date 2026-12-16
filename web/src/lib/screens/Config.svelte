@@ -239,12 +239,11 @@
     }
   }
 
-  /** `media` is replaced rather than mutated, which is what rebuilds
-   *  ConfigForm's own cache (keyed off this same object). */
   async function refreshMedia(kinds: string[]): Promise<void> {
     for (const kind of kinds) {
       try {
-        media = { ...media, [kind]: await mediaOfKind(kind) };
+        const idx = await mediaOfKind(kind);
+        media = { ...media, [kind]: idx };
       } catch (e) {
         problem = describeError(e);
       }

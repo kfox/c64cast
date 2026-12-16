@@ -354,7 +354,7 @@ and reset when you are done.
   [the template](.github/PULL_REQUEST_TEMPLATE.md)** and no others. The
   `pr-body` check refuses any other heading, an attribution trailer, a LAN
   address or home-directory path, and a list of work the PR leaves undone. Fix
-  that work in the PR or open an issue for it. Check a draft locally with
+  that work in the PR or raise it with the maintainer. Check a draft locally with
   `python3 scripts/check_pr_body.py FILE`.
 - Do not commit user media, personal configs, or machine-specific details (IP
   addresses, capture-device names, local paths). `assets/` tracks only its

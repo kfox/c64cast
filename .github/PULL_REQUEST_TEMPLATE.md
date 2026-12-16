@@ -1,7 +1,7 @@
 <!--
 The `pr-body` check holds a description to these three headings and refuses
-any other. Work the change leaves undone is fixed in it or filed as an issue,
-never listed here. CONTRIBUTING.md → "Commits and pull requests" has the rest.
+any other. Work the change leaves undone is fixed in it or raised with the
+maintainer, never listed here. CONTRIBUTING.md → "Commits and pull requests" has the rest.
 -->
 
 ## What changed and why

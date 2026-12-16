@@ -105,7 +105,7 @@ UV_PROJECT_ENVIRONMENT=<worktree>/.venv`) while git needs it as a prefix
 trailing `VAR=value` as a pathspec. A write driven through Bash (`sed -i`, a
 redirection) reaches neither hook, so there it rests on this rule alone.
 
-### Findings: fix it, file it, or drop it
+### Findings: fix it or drop it
 
 These rules bind every session and subagent that works here: a land run, a
 one-off fix, a finder, a review lane, the `reviewer`. An agent's definition or
@@ -121,9 +121,12 @@ a subagent says "follow CLAUDE.md → Findings" rather than paraphrasing them.
    the class the change fixes — the same mechanism one call away — is fixed in
    this change as its own commit with its own failing-first test, not filed.
    "Small" is a reason to fix it, never to file it; a two-line fix costs less
-   than the issue describing it. A defect outside that class stays out of this
-   change's commits and PR, even when it sits in a file the change touches:
-   file it under rule 4 or decline it under rule 5.
+   than the issue describing it. An unrelated defect met along the way is fixed
+   too, on the same branch and in the same PR, as its own commit with its own
+   failing-first test. It joins the review the branch is already due; it does
+   not start another PR or another round. "Unrelated", "pre-existing",
+   "bigger" and "riskier" are not reasons to leave it. Fix what the work runs
+   into; don't go looking for more.
 3. **A guard ships only with the input that reaches it.** A check, clamp,
    retry, fallback, `try`/`except`, `None` test or validation names the caller
    at `file:line`, the value, and the wrong result without it. That value comes
@@ -135,14 +138,14 @@ a subagent says "follow CLAUDE.md → Findings" rather than paraphrasing them.
    At a trust boundary the bar is reachability, not likelihood: cite the path
    from entry point to sink, and validate once where the value enters, not
    again at each layer it passes.
-4. **File it** only when it cannot be fixed here *and* it names (1) the caller
-   at `file:line`, (2) the input that reaches it — observed, from an external
-   contract, or chosen across a trust boundary — and (3) the wrong result.
-   "Cannot be fixed here" means it is outside the class the change fixes, or
-   it needs a design decision that is Kelly's, hardware nobody authorized,
-   files another in-flight branch is changing, or would make this change
-   materially bigger or riskier. One labeled issue per
-   item, linked to the PR — never a list in a PR description.
+4. **Never file an issue unless Kelly said to file that one.** Three things can
+   stop a fix: a design decision that is Kelly's, hardware nobody authorized,
+   or files another session's branch is changing. Ask Kelly then, with a
+   recommendation, and keep working on the rest; the answer is fix, file or
+   drop. An issue Kelly asks for is labeled, and names the caller at
+   `file:line`, the input that reaches it and the wrong result. A run never
+   ends by reporting a defect as "filed" or "still open" that nobody asked
+   Kelly about.
 5. **Drop it — everything else.** Suspicions no input reaches, latent traps
    ("would become real if…"), guards for failures never seen, design opinions,
    behavior that matches its docs, flake risks never seen failing. Each gets one

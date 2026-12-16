@@ -58,6 +58,13 @@ const INTROSPECTION: Introspection = {
       fields: [field("file", "str", "media")],
       media_kinds: ["video"],
     },
+    {
+      name: "generative",
+      help: "",
+      displays: [],
+      fields: [field("file", "str", "media")],
+      media_kinds: ["sid", "audio"],
+    },
   ],
   overlays: [],
   palette: [],
@@ -80,7 +87,14 @@ class FakeHost {
     [A]: { file: "a.mp4", device: "cam-a" },
     [B]: { file: "b.mp4", device: "cam-b" },
   };
+  sceneType: Record<string, string> = { [A]: "video", [B]: "video" };
   mediaSpecs = ["videos/old.mp4"];
+  music: Record<string, string[]> = { sid: ["sids/old.sid"], audio: ["audio/old.mp3"] };
+  /** Held before an unsearched listing answers, per media kind. */
+  listingGate: Record<string, Promise<unknown>> = {};
+  /** What a search answers, by query, and what it waits for first. */
+  searches: Record<string, string[]> = {};
+  searchGate: Record<string, Promise<unknown>> = {};
   upload = deferred<MediaUploaded>();
   progress: NonNullable<UploadOptions["onProgress"]> = () => {};
   patches: [string, ConfigEdit[]][] = [];
@@ -104,7 +118,7 @@ class FakeHost {
       error: null,
       form: {
         sections: [{ name: "video", fields: [row("device", device)] }],
-        scenes: [{ type: "video", name: "", fields: [row("file", file)], overlays: [] }],
+        scenes: [{ type: this.sceneType[ref], name: "", fields: [row("file", file)], overlays: [] }],
       },
     };
   }
@@ -241,12 +255,17 @@ beforeEach(async () => {
   vi.spyOn(api, "library").mockResolvedValue({ favorites: [], recents: [] });
   vi.spyOn(api, "screen").mockRejectedValue(new Error("no screen"));
   vi.spyOn(api, "introspect").mockResolvedValue(INTROSPECTION);
-  vi.spyOn(api, "media").mockImplementation(async (kind) => ({
-    kind,
-    roots: [],
-    entries: fake.mediaSpecs.map((spec) => ({ spec, name: spec, is_dir: false, size: 1, mtime: 1 })),
-    truncated: false,
-  }));
+  vi.spyOn(api, "media").mockImplementation(async (kind, q = "") => {
+    await (q ? fake.searchGate[q] : fake.listingGate[kind]);
+    const listing = fake.music[kind] ?? fake.mediaSpecs;
+    const specs = q ? (fake.searches[q] ?? []) : listing;
+    return {
+      kind,
+      roots: [],
+      entries: specs.map((spec) => ({ spec, name: spec, is_dir: false, size: 1, mtime: 1 })),
+      truncated: false,
+    };
+  });
   vi.spyOn(api, "config").mockImplementation(async (ref) => {
     await fake.readGate[ref];
     return fake.detail(ref);
@@ -842,5 +861,123 @@ describe("a config edited in both editors", () => {
     await type("Configuration source", "# fixed\n");
 
     expect(button("Save")?.disabled).toBe(false);
+  });
+});
+
+describe("the suggestions under a scene's file box", () => {
+  const LISTING = ["videos/old.mp4"];
+  const MUSIC = ["audio/old.mp3", "sids/old.sid"];
+
+  /** Past ConfigForm's search debounce. */
+  async function debounced(): Promise<void> {
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await settled();
+  }
+
+  async function search(text: string): Promise<void> {
+    await type("file", text);
+    await debounced();
+  }
+
+  async function clearFile(): Promise<void> {
+    const clear = [...document.querySelectorAll("button")].find(
+      (b) =>
+        b.textContent?.trim() === "Clear" &&
+        b.compareDocumentPosition(control("file")) & Node.DOCUMENT_POSITION_PRECEDING,
+    );
+    clear!.click();
+    await settled();
+  }
+
+  beforeEach(() => {
+    fake.searches = { cat: ["videos/cat.mp4"], dog: ["videos/dog.mp4"] };
+  });
+
+  it("appear once the host's listing arrives", () => {
+    expect(mediaSuggestions()).toEqual(LISTING);
+  });
+
+  it("follow each search, and are the whole listing once the box is empty", async () => {
+    await search("cat");
+    expect(mediaSuggestions()).toEqual(["videos/cat.mp4"]);
+    await search("dog");
+    expect(mediaSuggestions()).toEqual(["videos/dog.mp4"]);
+    await type("file", "");
+    expect(mediaSuggestions()).toEqual(LISTING);
+  });
+
+  it("ignore a search for text erased before it was sent", async () => {
+    await type("file", "cat");
+    await type("file", "");
+    await debounced();
+    expect(mediaSuggestions()).toEqual(LISTING);
+  });
+
+  it("ignore an answer to text since typed over", async () => {
+    const slow = deferred<void>();
+    fake.searchGate.cat = slow.promise;
+    await search("cat");
+    await type("file", "dog");
+    slow.resolve();
+    await settled();
+    expect(mediaSuggestions()).toEqual(LISTING);
+    await debounced();
+    expect(mediaSuggestions()).toEqual(["videos/dog.mp4"]);
+  });
+
+  it("are the whole listing again once the edit is discarded", async () => {
+    await search("cat");
+    await click("Discard");
+    expect(mediaSuggestions()).toEqual(LISTING);
+  });
+
+  it("are the whole listing again once the field is cleared", async () => {
+    await search("cat");
+    await clearFile();
+    expect(control("file").value).toBe("");
+    expect(mediaSuggestions()).toEqual(LISTING);
+  });
+
+  it("offer a file uploaded after a searched edit was saved", async () => {
+    await search("cat");
+    await click("Save 1 change");
+    fake.mediaSpecs = [CLIP.spec, ...LISTING];
+    await startUpload();
+    await finishUpload();
+    expect(mediaSuggestions()).toEqual(fake.mediaSpecs);
+  });
+
+  it.each(["Discard", "Save 1 change", "Clear"])(
+    "forget a search once its edit ends with %s, whatever is typed next",
+    async (end) => {
+      await search("cat");
+      if (end === "Clear") await clearFile();
+      else await click(end);
+      await type("file", "dog");
+      expect(mediaSuggestions()).toEqual(LISTING);
+    },
+  );
+
+  it("narrow every kind the scene browses, and widen them together", async () => {
+    fake.sceneType[B] = "generative";
+    await open(B);
+    expect(mediaSuggestions()).toEqual(MUSIC);
+    await search("cat");
+    expect(mediaSuggestions()).toEqual(["videos/cat.mp4"]);
+    await click("Discard");
+    expect(mediaSuggestions()).toEqual(MUSIC);
+  });
+
+  it("keep the kinds that were listed while an uploaded file's kind was listed again", async () => {
+    fake.sceneType[B] = "generative";
+    const slow = deferred<void>();
+    await startUpload();
+    fake.listingGate.video = slow.promise;
+    await finishUpload();
+    await open(B);
+    expect(mediaSuggestions()).toEqual(MUSIC);
+    slow.resolve();
+    await settled();
+    expect(mediaSuggestions()).toEqual(MUSIC);
   });
 });
