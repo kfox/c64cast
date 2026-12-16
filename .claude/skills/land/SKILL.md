@@ -135,9 +135,9 @@ commits that only make sense together, reviewed as one `BASE..TIP` range.
 |---|---|
 | Prose-only: `git diff <base> <tip> -- ':!*.md'` is empty | none |
 | Trivial: ≤10 changed code lines, mechanical (rename, typo, a line the user dictated, a dependency bump), no pinned path | none — the gate covers it, and the final pass sees it if one runs |
-| ≤50 changed code lines, a merge or conflict resolution, or a reviewer's fix commit | `low` |
+| ≤50 changed code lines, a merge or conflict resolution, or a reviewer's fix commit, no pinned path | `low` |
 | Anything else | `medium` |
-| Touches a pinned path ([CLAUDE.md](../../../CLAUDE.md) → Workflow) | `high` |
+| Touches a pinned path ([CLAUDE.md](../../../CLAUDE.md) → High-risk paths), a reviewer's fix commit included; the Dependabot exception is stated there | `high` |
 | Eligible for a panel by the thresholds in `/panel-review`'s "When a panel is an option" (50+ changed code lines plus a trust boundary, contract, concurrency or pinned-path behavior change; or an unsplittable 400+) | optionally `/panel-review <sha>` *instead of* the reviewer at `high`, never in addition |
 
 **A change that turns a feature on by default is reviewed one level above what
@@ -172,7 +172,8 @@ never commit it.
 about 300 changed code lines, review it once as `origin/main..HEAD` when it is
 done. That review is the final pass too, and step 4 is skipped.
 
-**The reviewer's fix commit gets one `low` review, and that ends the chain.**
+**The reviewer's fix commit gets one review, and that ends the chain:** `low`,
+or `high` when it touches a pinned path.
 That second reviewer fixes what it finds, and its fixes are not reviewed again;
 commits waiting for a review at the same time share one, as a single range. Reviews deeper
 than two links in a chain found less than one finding per pass.
@@ -203,13 +204,13 @@ what a single-change review cannot see — how the changes interact, a guarantee
 one made and a later one dropped — not for a second reading of each diff.
 
     Agent(subagent_type="reviewer", description="<branch-slug> final",
-          prompt="Worktree: <absolute worktree path>\nTarget: origin/main..HEAD\nEffort: medium\nEvery change on this branch has had its own review. Look for interactions between them, not for defects inside one diff.")
+          prompt="Worktree: <absolute worktree path>\nTarget: origin/main..HEAD\nEffort: low\nEvery change on this branch has had its own review. Look for interactions between them, not for defects inside one diff.")
 
-`medium` is the level. Raise it to `high` only when a pinned path changed after
+`low` is the level. Raise it to `high` only when a pinned path changed after
 its own review, and say why.
 
 This reviewer has the whole-branch view, so editorial calls across the branch
-are its to make. Its fix commit gets one `low` review, by step 3's rule, and
+are its to make. Its fix commit gets one review, by step 3's rule, and
 nothing after that. A defect still open when it is done is fixed
 before the PR opens, or asked about if it needs Kelly's decision.
 
