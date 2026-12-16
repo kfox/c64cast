@@ -25,7 +25,7 @@
           {
             "type": "command",
             "command": "f=\"$CLAUDE_PROJECT_DIR/.claude/hooks/redirect-bash-search.py\"; [ -f \"$f\" ] || exit 0; exec python3 \"$f\"",
-            "statusMessage": "Checking for file-search commands that belong in Grep/Read"
+            "statusMessage": "Checking for unbounded recursive searches"
           },
           {
             "type": "command",
