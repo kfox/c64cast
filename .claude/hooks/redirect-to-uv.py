@@ -21,7 +21,7 @@ Left alone: a `python3` one-liner that does not import `c64cast`,
 read, wherever it sits in a compound — `_shell.read` finds the ones a glued
 separator hides. Sibling hooks own the neighboring cases:
 `redirect-to-make-test.py` for raw `unittest`/`pytest`, and
-`redirect-bash-search.py` for unbounded searches and whole-file `cat`.
+`redirect-bash-search.py` for unbounded searches.
 """
 
 from __future__ import annotations

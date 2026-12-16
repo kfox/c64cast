@@ -368,7 +368,6 @@ class GluedSeparatorTest(unittest.TestCase):
             "echo hi; grep -rn needle docs/",
             "echo hi&&grep -rn needle docs/",
             "echo hi\ngrep -rn needle docs/",
-            "echo hi;cat pyproject.toml",
         ):
             self.assertIsNotNone(bash_search.line_verdict(cmd), cmd)
 
@@ -376,9 +375,12 @@ class GluedSeparatorTest(unittest.TestCase):
         for cmd in (
             "grep -rn needle docs/ | head -20",
             "grep -rn needle docs/ > /dev/null",
-            "cat pyproject.toml | head -5",
             "echo hi;grep -rn needle docs/ | head -20",
         ):
+            self.assertIsNone(bash_search.line_verdict(cmd), cmd)
+
+    def test_the_search_hook_passes_a_file_read_with_cat(self):
+        for cmd in ("cat pyproject.toml", "echo hi;cat pyproject.toml"):
             self.assertIsNone(bash_search.line_verdict(cmd), cmd)
 
     def test_the_search_hook_passes_a_grep_that_prints_nothing(self):

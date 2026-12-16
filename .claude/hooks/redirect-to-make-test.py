@@ -40,9 +40,7 @@ DENY = (
     "  whole suite      -> make test\n"
     "  one module       -> make test T=tests.test_foo\n"
     "  class/method     -> make test T=tests.test_foo.ClassName.test_x\n"
-    '  module w/ _fakes -> make test T="discover -s tests -p test_foo.py"\n'
-    "(test_waveform and other modules that import sibling _fakes need the "
-    "discover form.) Also: make lint / make typecheck / make check."
+    "Also: make lint / make typecheck / make check."
 )
 
 
