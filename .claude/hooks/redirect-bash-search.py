@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
-"""PreToolUse(Bash) hook — deny file searches and dumps that can spill unbounded
-text into the context window.
+"""PreToolUse(Bash) hook — deny recursive searches that can spill unbounded text
+into the context window.
 
 Trips on an unbounded recursive grep (`grep -r …`, or ripgrep/ag/ack, which
-recurse by default) with no `-l`/`-c`/`-m`/`-q` bound, and on a whole-file
-`cat <file>`. Every command on the line is read, wherever it sits in a
-compound — `_shell.read` finds the ones a glued separator hides. A
-non-recursive grep, an already-bounded one, a command whose output goes to a
+recurse by default) with no `-l`/`-c`/`-m`/`-q` bound. Every command on the
+line is read, wherever it sits in a compound — `_shell.read` finds the ones a
+glued separator hides. A non-recursive grep, an already-bounded one, a command whose output goes to a
 pipe or a file, and a line carrying a command substitution pass untouched.
 Every deny offers an alternative: add a bound, pipe to `head`, narrow the
-path, use Read for a file, or use the Grep tool if this session has one.
+path, or use the Grep tool if this session has one.
 """
 
 from __future__ import annotations
@@ -74,16 +73,6 @@ def verdict(argv: list[str]) -> str | None:
                 "file names), `-c` (counts), `-m N` (max matches), or `| head -N`; "
                 "narrow the path; or use the Grep tool if this session exposes one. "
                 "A non-recursive or already-bounded grep won't trip this check."
-            )
-        return None
-    if cmd == "cat":
-        non_flag = [a for a in args if not a.startswith("-")]
-        if len(non_flag) == 1:
-            return (
-                "Use the Read tool instead of `cat <file>`. It adds line numbers, "
-                "takes `offset`/`limit` so you can read just the region you need, "
-                "and lets the harness track the file for later edits. (Multiple "
-                "files, `cat … | …`, and heredocs are unaffected.)"
             )
     return None
 

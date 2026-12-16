@@ -105,6 +105,12 @@ UV_PROJECT_ENVIRONMENT=<worktree>/.venv`) while git needs it as a prefix
 trailing `VAR=value` as a pathspec. A write driven through Bash (`sed -i`, a
 redirection) reaches neither hook, so there it rests on this rule alone.
 
+### Bash commands the hooks refuse
+
+Never combine `cd` with `grep`; pass absolute paths. Limit every recursive
+`grep` with `-l`, `-c`, `-m N` or `| head`. Run tests only with
+`make test T=tests.test_foo`.
+
 ### Findings: fix it or drop it
 
 These rules bind every session and subagent that works here: a land run, a
