@@ -285,7 +285,12 @@ explicitly escalated to Kelly — never self-dismissed as a false positive.
 A CI failure that is a real defect gets its fix reviewed by step 3's table,
 rather than quietly patched.
 
-Once every check is green and nothing is left to commit — no unrouted finding,
+The macOS test job does not block the merge. When it is cancelled without ever
+getting a runner, name that in the step 7 report and carry on; when it runs and
+fails, treat it like any other failure.
+
+Once every other check is green, the macOS job has finished or been cancelled,
+and nothing is left to commit — no unrouted finding,
 no verification still to run — mark the PR ready:
 
 ```bash

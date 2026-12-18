@@ -122,10 +122,8 @@ jobs:
             python-version: "3.12"
           - os: windows-latest
             python-version: "3.15"
-          - os: macos-latest
-            python-version: "3.14"
 
-    steps:
+    steps: &test-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up uv + Python ${{ matrix.python-version }}
@@ -155,6 +153,20 @@ jobs:
         env:
           PYTHONPATH: tests
         run: uv run python -m unittest_parallel -s tests -b
+
+  # Left out of the `ci` job's `needs:` on purpose. GitHub often has no macOS
+  # runner to give, and `timeout-minutes` counts the wait, so the job is
+  # cancelled without starting.
+  test-macos:
+    name: test (${{ matrix.os }}, py${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest]
+        python-version: ["3.14"]
+    steps: *test-steps
 
   coverage:
     name: coverage (${{ matrix.os }}, py${{ matrix.python-version }})

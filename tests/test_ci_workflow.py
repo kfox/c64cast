@@ -43,6 +43,7 @@ _CI = wf.load(_WORKFLOW)
 _JOBS = wf.jobs(_CI)
 
 _GATE = "ci"
+_NON_BLOCKING = {"test-macos"}
 
 
 def _with_blocks(job: object) -> list[object]:
@@ -76,12 +77,12 @@ def _oidc_uploaders() -> list[str]:
 
 
 class AggregateGateTest(unittest.TestCase):
-    def test_the_gate_needs_every_other_job(self):
+    def test_the_gate_needs_every_blocking_job(self):
         needs = wf.needs_of(_JOBS[_GATE])
         self.assertIsNotNone(needs, f"the `{_GATE}` job's `needs:` cannot be read")
         assert needs is not None
         self.assertEqual(
-            set(_JOBS) - {_GATE},
+            set(_JOBS) - {_GATE} - _NON_BLOCKING,
             set(needs),
             "a job outside the gate's `needs:` can go red without blocking a merge",
         )

@@ -143,6 +143,12 @@ What that job leaves out is `pyright` and `unittest`, which other jobs own, and
 `commit-message-shape`, a `commit-msg` hook that runs only where the message is
 written. `make preflight` is that set run once on one platform; what it leaves
 to CI is the coverage job and the other `os` and `python-version` legs.
+
+Every job in that workflow but the macOS tests has to pass before a PR can
+merge. GitHub often has no macOS runner free, and the job is then cancelled
+after 15 minutes without having started. A macOS run that starts and fails is a
+real failure: fix it before merging.
+
 Type-checking is deliberately two-tiered: `pyright` in basic mode across the
 whole tree (including tests), matching Pylance's VS Code defaults so editor
 diagnostics align with CI, plus `mypy --strict` on the state-bearing modules
