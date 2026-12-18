@@ -111,9 +111,8 @@ trailing `VAR=value` as a pathspec.
 
 ### Bash commands the hooks refuse
 
-Never combine `cd` with `grep`; pass absolute paths. Limit every recursive
-`grep` with `-l`, `-c`, `-m N` or `| head`. Run tests only with
-`make test T=tests.test_foo`.
+Limit every recursive `grep` with `-l`, `-c`, `-m N` or `| head`. Run tests
+only with `make test T=tests.test_foo`.
 
 ### Findings: fix it or drop it
 

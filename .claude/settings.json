@@ -29,11 +29,6 @@
           },
           {
             "type": "command",
-            "command": "f=\"$CLAUDE_PROJECT_DIR/.claude/hooks/require-resolvable-search-target.py\"; [ -f \"$f\" ] || exit 0; exec python3 \"$f\"",
-            "statusMessage": "Checking that the search target resolves"
-          },
-          {
-            "type": "command",
             "command": "f=\"$CLAUDE_PROJECT_DIR/.claude/hooks/redirect-to-make-test.py\"; [ -f \"$f\" ] || exit 0; exec python3 \"$f\"",
             "statusMessage": "Checking that tests run via make"
           },

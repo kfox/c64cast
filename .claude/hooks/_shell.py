@@ -10,8 +10,6 @@ copies of that split and the copies had drifted; this is the one copy.
 `read()` returns one `Command` per command on the line, each carrying the
 facts about its wiring that some hook needs:
 
-* `stdin_from_pipe` — a search fed by a pipe has no filesystem target at all,
-  so it can never be the unresolvable-target shape.
 * `stdout_to_pipe` / `stdout_to_file` — output that goes to `head` or to a
   file does not reach the context window, whatever its volume.
 * `in_substitution` — the command inside `$(…)` or backticks. The enclosing
@@ -91,7 +89,6 @@ class Command:
     """One command on a line, and how the shell wired it up."""
 
     argv: list[str] = field(default_factory=list)
-    stdin_from_pipe: bool = False
     stdout_to_pipe: bool = False
     stdout_to_file: bool = False
     in_substitution: bool = False
@@ -338,9 +335,7 @@ def _read_line(line_tokens: list[str], pending: _Pending) -> None:
                     pending.substitution = False
                 else:
                     pending.closed_group = None
-                commands.append(
-                    Command(stdin_from_pipe=part in PIPES, in_substitution=pending.substitution)
-                )
+                commands.append(Command(in_substitution=pending.substitution))
             elif part in REDIRECTS:
                 descriptor = ""
                 if commands[-1].argv and commands[-1].argv[-1].endswith(DESCRIPTOR_MARK):

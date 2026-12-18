@@ -72,7 +72,6 @@ import _shell  # noqa: E402
 to_uv = _load("redirect-to-uv.py", "redirect_to_uv")
 to_make_test = _load("redirect-to-make-test.py", "redirect_to_make_test")
 bash_search = _load("redirect-bash-search.py", "redirect_bash_search")
-search_target = _load("require-resolvable-search-target.py", "require_resolvable_search_target")
 worktrees = _load("require-worktrees-in-checkout.py", "require_worktrees_in_checkout")
 
 # The working directory the hooks are asked from. It is not the one running
@@ -150,10 +149,9 @@ class ReadingTest(unittest.TestCase):
         self.assertEqual(_shell.split_cluster("docs/"), ["docs/"])
         self.assertEqual(_shell.split_cluster(""), [""])
 
-    def test_a_pipe_marks_both_sides(self):
+    def test_a_pipe_marks_the_command_that_writes_to_it(self):
         left, right = _shell.read("grep -r x docs/ | head -20").commands
-        self.assertEqual((left.stdout_to_pipe, left.stdin_from_pipe), (True, False))
-        self.assertEqual((right.stdout_to_pipe, right.stdin_from_pipe), (False, True))
+        self.assertEqual((left.stdout_to_pipe, right.stdout_to_pipe), (True, False))
 
     def test_a_redirect_of_stdout_is_told_from_a_redirect_of_stderr(self):
         # `2>` is the file descriptor and the operator lexed apart, and the
@@ -435,22 +433,6 @@ class GluedSeparatorTest(unittest.TestCase):
         # The same search with nothing carrying its output away is a spill.
         self.assertIsNotNone(bash_search.line_verdict("rg needle /abs/path -A 3"))
 
-    def test_the_resolvable_target_hook_sees_a_glued_search_after_a_cd(self):
-        for cmd in (
-            "cd /private/tmp;grep -rn foo src/",
-            "cd /private/tmp&&grep -rn foo src/",
-            "cd /private/tmp\ngrep -rn foo src/",
-        ):
-            self.assertIsNotNone(search_target.verdict(cmd), cmd)
-
-    def test_the_resolvable_target_hook_still_passes_a_resolvable_one(self):
-        for cmd in (
-            "cd /private/tmp && grep -rn foo /abs/path",
-            "grep -rn foo src/",
-            "cd /private/tmp && cat f | grep foo",
-        ):
-            self.assertIsNone(search_target.verdict(cmd), cmd)
-
     def test_the_worktree_hook_sees_a_glued_add(self):
         for cmd in (
             "echo hi;git worktree add /private/tmp/x",
@@ -495,7 +477,6 @@ class HookProtocolTest(unittest.TestCase):
             (to_uv, "echo hi;uv pip install foo"),
             (to_make_test, "echo hi;pytest tests"),
             (bash_search, "echo hi;grep -rn needle docs/"),
-            (search_target, "cd /private/tmp;grep -rn foo src/"),
         ):
             with self.subTest(hook=module.__name__):
                 code, printed = self._main(module, cmd)
@@ -504,7 +485,7 @@ class HookProtocolTest(unittest.TestCase):
                 self.assertEqual(decision["permissionDecision"], "deny")
 
     def test_an_allowed_command_prints_nothing(self):
-        for module in (to_uv, to_make_test, bash_search, search_target):
+        for module in (to_uv, to_make_test, bash_search):
             with self.subTest(hook=module.__name__):
                 self.assertEqual(self._main(module, "make check"), (0, ""))
 
