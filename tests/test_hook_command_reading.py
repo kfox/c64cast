@@ -11,9 +11,9 @@ substitution, in the glued spelling and the spaced one alike.
 The failure directions differ by hook, which is why the reader hands back the
 wiring rather than deciding anything with it. For `require-worktrees-in-
 checkout.py` a miss is a stray worktree and the costly direction is the false
-allow; for the three redirect hooks a miss costs a nudge and the costly
-direction is the false deny, so they pass over output that goes to a pipe or
-a file and decline to read a line carrying a substitution at all.
+allow. For `redirect-bash-search.py` a miss costs a nudge and the costly
+direction is the false deny, so it passes over output that goes to a pipe or
+a file and declines to read a line carrying a substitution at all.
 
 The hooks are loaded by path: `.claude/hooks/` is not a package, and the
 filenames are not identifiers.
