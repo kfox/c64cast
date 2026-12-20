@@ -135,17 +135,17 @@ all = [
 ]
 [dependency-groups]
 dev = [
-    "ruff==0.17.7",
+    "ruff==0.17.8",
     "pre-commit==4.7.0",
     "coverage==7.18.0",
-    "mypy==2.4.1",
+    "mypy==2.5.0",
     "types-requests==2.33.0.20261030",
     "pyright==1.1.414",
     "jsonschema==4.26.0",
     # scripts/lint_workflows.py and the workflow guards parse
     # .github/workflows as YAML. It arrives transitively through pre-commit,
     # which is not a dependency the suite should rest on.
-    "pyyaml==6.0.4",
+    "pyyaml==6.0.5",
     # fastapi.testclient (Starlette's TestClient) needs it, and FastAPI
     # declares it optional, so the `control` extra does not pull it.
     "httpx==0.29.0",
