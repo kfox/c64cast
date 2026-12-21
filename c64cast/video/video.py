@@ -990,7 +990,7 @@ def scan_video_samples(
         deadline = None if budget_s is None else time.monotonic() + budget_s
         try:
             v_stream = container.streams.video[0]
-            v_stream.thread_type = "AUTO"
+            v_stream.codec_context.thread_type = "AUTO"
             duration_s = _source_duration_s(container, v_stream)
             seeked = False
             if duration_s is not None and duration_s > 0:
@@ -1026,7 +1026,7 @@ def scan_video_samples(
                 container.close()
                 container = av_open(path)
                 v_stream = container.streams.video[0]
-                v_stream.thread_type = "AUTO"
+                v_stream.codec_context.thread_type = "AUTO"
                 _decode_sample_frames(
                     container,
                     path,

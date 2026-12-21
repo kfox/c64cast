@@ -3615,9 +3615,9 @@ def _write_synthetic_video(path: str, *, seconds: int = 3, fps: int = 30) -> Non
     container = av.open(path, "w")
     try:
         stream = container.add_stream("mpeg4", rate=fps)
-        stream.width, stream.height = 64, 64
-        stream.pix_fmt = "yuv420p"
-        stream.gop_size = 6
+        stream.codec_context.width, stream.codec_context.height = 64, 64
+        stream.codec_context.pix_fmt = "yuv420p"
+        stream.codec_context.gop_size = 6
         total = seconds * fps
         colors_rgb = [(255, 0, 0), (0, 255, 0), (0, 0, 255)]  # red, green, blue thirds
         for i in range(total):
@@ -4201,9 +4201,13 @@ def _ts_with_a_silent_audio_track() -> bytes:
     buf = io.BytesIO()
     container = av.open(buf, "w", format="mpegts")
     video = container.add_stream("mpeg2video", rate=30)
-    video.width, video.height, video.pix_fmt = 64, 40, "yuv420p"
+    video.codec_context.width, video.codec_context.height, video.codec_context.pix_fmt = (
+        64,
+        40,
+        "yuv420p",
+    )
     audio = container.add_stream("mp2", rate=48000)
-    audio.layout = "stereo"
+    audio.codec_context.layout = "stereo"
     for _ in range(30):
         frame = av.VideoFrame.from_ndarray(np.zeros((40, 64, 3), np.uint8), format="rgb24")
         for packet in video.encode(frame):
@@ -4223,9 +4227,13 @@ def _ts_with_a_silent_video_track() -> bytes:
     buf = io.BytesIO()
     container = av.open(buf, "w", format="mpegts")
     video = container.add_stream("mpeg2video", rate=30)
-    video.width, video.height, video.pix_fmt = 64, 40, "yuv420p"
+    video.codec_context.width, video.codec_context.height, video.codec_context.pix_fmt = (
+        64,
+        40,
+        "yuv420p",
+    )
     audio = container.add_stream("mp2", rate=48000)
-    audio.layout = "stereo"
+    audio.codec_context.layout = "stereo"
     for i in range(20):
         frame = av.AudioFrame.from_ndarray(
             np.zeros((1, 2 * 1152), np.int16), format="s16", layout="stereo"
@@ -4322,12 +4330,12 @@ def _write_av_mkv(
     container = av.open(path, "w", format="matroska")
     try:
         video = container.add_stream("mpeg4", rate=fps)
-        video.width, video.height = 64, 64
-        video.pix_fmt = "yuv420p"
-        video.gop_size = 6
-        video.bit_rate = 4_000_000
+        video.codec_context.width, video.codec_context.height = 64, 64
+        video.codec_context.pix_fmt = "yuv420p"
+        video.codec_context.gop_size = 6
+        video.codec_context.bit_rate = 4_000_000
         audio = container.add_stream("pcm_s16le", rate=rate)
-        audio.layout = "mono"
+        audio.codec_context.layout = "mono"
         for _ in range(seconds * fps):
             img = rng.integers(0, 255, (64, 64, 3), dtype=np.uint8)
             for packet in video.encode(av.VideoFrame.from_ndarray(img, "rgb24")):

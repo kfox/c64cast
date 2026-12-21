@@ -2291,12 +2291,12 @@ def _write_av_clip(
         video = container.add_stream(
             "mpeg4", rate=fps, options={"sc_threshold": "0"} if gop is not None else None
         )
-        video.width, video.height = 64, 64
-        video.pix_fmt = "yuv420p"
+        video.codec_context.width, video.codec_context.height = 64, 64
+        video.codec_context.pix_fmt = "yuv420p"
         if gop is not None:
-            video.gop_size = gop
+            video.codec_context.gop_size = gop
         sound = container.add_stream("pcm_s16le", rate=rate)
-        sound.layout = "mono"
+        sound.codec_context.layout = "mono"
         grey = np.full((64, 64, 3), 128, dtype=np.uint8)
         first = round(video_start_s * fps)
         for i in range(int(seconds * fps)):
@@ -2906,11 +2906,11 @@ class ExactSeekTest(unittest.TestCase):
         container = av.open(clip, "w", format="matroska")
         try:
             video = container.add_stream("mpeg4", rate=1)
-            video.width, video.height = 64, 64
-            video.pix_fmt = "yuv420p"
+            video.codec_context.width, video.codec_context.height = 64, 64
+            video.codec_context.pix_fmt = "yuv420p"
             video.codec_context.time_base = Fraction(1, 1)
             sound = container.add_stream("pcm_s16le", rate=self.RATE)
-            sound.layout = "mono"
+            sound.codec_context.layout = "mono"
             events = [(float(t), "v") for t in range(0, seconds, gap_s)]
             events += [(k / 4, "a") for k in range(seconds * 4)]
             for at, kind in sorted(events, key=lambda e: (e[0], e[1] == "a")):

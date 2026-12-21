@@ -128,7 +128,7 @@ def iter_frames(
     target = mhires_target(aspect_mode)
     try:
         stream = container.streams.video[0]
-        stream.thread_type = "AUTO"
+        stream.codec_context.thread_type = "AUTO"
         time_base = float(stream.time_base) if stream.time_base else 0.0
         if t0 > 0:
             container.seek(int(t0 * av.time_base))
