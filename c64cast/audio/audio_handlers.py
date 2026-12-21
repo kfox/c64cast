@@ -245,12 +245,13 @@ def encode_floats_to_dac(
         d = rng.random(floats.shape, dtype=np.float32) - rng.random(floats.shape, dtype=np.float32)
         d[floats == 0] = 0.0
         code_float = code_float + d
-    idx = np.clip(code_float, 0, code_max).astype(np.uint8)
+    idx: np.ndarray = np.clip(code_float, 0, code_max).astype(np.uint8)
     if curve is None:
         return idx
     # Amplitude index → measured $D418 byte. curve is uint8[256]; fancy-index
     # is bounds-safe because idx was clipped to [0, 255].
-    return curve[idx]
+    codes: np.ndarray = curve[idx]
+    return codes
 
 
 def dac_decode_levels(curve: np.ndarray | None) -> np.ndarray:

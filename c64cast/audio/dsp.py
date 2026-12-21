@@ -167,7 +167,8 @@ class Compressor:
         level_db = 20.0 * np.log10(np.maximum(env, _EPS))
         gain_db = self._gain_db(level_db) + self.makeup_db
         gain = np.power(10.0, gain_db / 20.0).astype(np.float32)
-        return (x * gain).astype(np.float32, copy=False)
+        y: np.ndarray = (x * gain).astype(np.float32, copy=False)
+        return y
 
 
 class Limiter:
@@ -196,8 +197,10 @@ class Limiter:
         gain = np.where(env > self.ceiling, self.ceiling / np.maximum(env, _EPS), 1.0).astype(
             np.float32
         )
-        y = x * gain
-        return np.clip(y, -self.ceiling, self.ceiling).astype(np.float32, copy=False)
+        clipped: np.ndarray = np.clip(x * gain, -self.ceiling, self.ceiling).astype(
+            np.float32, copy=False
+        )
+        return clipped
 
 
 class Expander:
