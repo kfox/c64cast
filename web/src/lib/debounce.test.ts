@@ -47,4 +47,14 @@ describe("debounce", () => {
     expect(fn).toHaveBeenCalledTimes(2);
     expect(fn).toHaveBeenLastCalledWith("b");
   });
+
+  it("drops a pending call once canceled", () => {
+    const fn = vi.fn();
+    const debounced = debounce(fn, 100);
+
+    debounced("a");
+    debounced.cancel();
+    vi.advanceTimersByTime(100);
+    expect(fn).not.toHaveBeenCalled();
+  });
 });

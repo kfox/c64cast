@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { onDestroy } from "svelte";
+
   import { api } from "$lib/api";
   import Button from "$lib/components/Button.svelte";
   import Diagnostics from "$lib/components/Diagnostics.svelte";
@@ -91,8 +93,12 @@
   // without a keystroke in a *different* field clobbering it.
   // `searchGenerations` pairs with it: each keystroke bumps its key's
   // generation, and an answer to a superseded one is dropped.
-  const searchDebouncers = new Map<string, (q: string, generation: number) => void>();
+  const searchDebouncers = new Map<string, ReturnType<typeof debounce<[string, number]>>>();
   const searchGenerations = new Map<string, number>();
+
+  onDestroy(() => {
+    for (const debounced of searchDebouncers.values()) debounced.cancel();
+  });
 
   function debouncedSearch(key: string, kind: string): (q: string, generation: number) => void {
     let debounced = searchDebouncers.get(key);
