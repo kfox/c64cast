@@ -77,7 +77,7 @@ def _decode_mono(path: str) -> tuple[np.ndarray, int]:
 
     cont = av.open(path)
     a = cont.streams.audio[0]
-    sr = a.sample_rate
+    sr = a.codec_context.sample_rate
     rs = av.AudioResampler(format="s16", layout="mono", rate=sr)
     chunks = []
     for fr in cont.decode(a):

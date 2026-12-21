@@ -28,8 +28,8 @@ def _write_wide_clip(path: str, frames: int = 3) -> None:
     container = av.open(path, "w")
     try:
         stream = container.add_stream("mpeg4", rate=25)
-        stream.width, stream.height = WIDE
-        stream.pix_fmt = "yuv420p"
+        stream.codec_context.width, stream.codec_context.height = WIDE
+        stream.codec_context.pix_fmt = "yuv420p"
         for _ in range(frames):
             frame = av.VideoFrame.from_ndarray(_wide_image()[..., ::-1].copy(), "rgb24")
             for packet in stream.encode(frame):
