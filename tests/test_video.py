@@ -1,5 +1,8 @@
 """Tests for the video module's pure helpers (no PyAV / no real file)."""
 
+# PyAV 19.1 compiles av.error and av.rational into one _bundle extension and
+# ships only their stubs, so pyright finds no source behind them.
+# pyright: reportMissingModuleSource=false
 from __future__ import annotations
 
 import math
