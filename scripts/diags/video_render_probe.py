@@ -142,10 +142,10 @@ def main() -> int:
     container = av.open(args.video)
     v = container.streams.video[0]
     if args.threads:
-        v.thread_type = "NONE"
-        v.thread_count = args.threads
+        v.codec_context.thread_type = "NONE"
+        v.codec_context.thread_count = args.threads
     else:
-        v.thread_type = "AUTO"
+        v.codec_context.thread_type = "AUTO"
     fps = float(v.average_rate) if v.average_rate else 30.0
 
     bg: list[int | None] = []

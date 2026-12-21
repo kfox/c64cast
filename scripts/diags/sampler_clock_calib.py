@@ -67,7 +67,7 @@ def measure_pitch(wav: Path, nominal_freq: float) -> tuple[float, float] | None:
 
     cont = av.open(str(wav))
     a = cont.streams.audio[0]
-    sr = a.sample_rate
+    sr = a.codec_context.sample_rate
     rs = av.AudioResampler(format="s16", layout="mono", rate=sr)
     chunks = []
     for fr in cont.decode(a):

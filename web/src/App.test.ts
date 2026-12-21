@@ -947,6 +947,14 @@ describe("the suggestions under a scene's file box", () => {
     expect(mediaSuggestions()).toEqual(fake.mediaSpecs);
   });
 
+  it("send no search still waiting when the form is left", async () => {
+    const { api } = await import("$lib/api");
+    await type("file", "dog");
+    await visit("/live");
+    await debounced();
+    expect(api.media).not.toHaveBeenCalledWith("video", "dog");
+  });
+
   it.each(["Discard", "Save 1 change", "Clear"])(
     "forget a search once its edit ends with %s, whatever is typed next",
     async (end) => {
