@@ -557,8 +557,8 @@ class TransportEvent:
     ``"loop_toggle"``, ``"rw"``, ``"ff"``, ``"jog"``, ``"seek"``,
     ``"loop_slot"`` — the cc_map action string with any ``"transport."``
     prefix stripped; plain ``loop_slot`` has no prefix to strip). ``pressed``
-    distinguishes a note-on from a note-off for the hold-aware rw/ff actions
-    (ignored by the others). ``value`` is the raw MIDI value/velocity
+    distinguishes a press from a release for the hold-aware rw/ff/record/stop
+    actions (the others act on a press alone). ``value`` is the raw MIDI value/velocity
     (0-127) — used by ``jog``. ``mode`` is jog's ``"abs"``/``"rel"``
     (default ``"rel"``), from the cc_map entry. ``slot`` is the pad number
     for ``loop_slot`` (unused otherwise). ``target`` is an absolute
@@ -569,7 +569,7 @@ class TransportEvent:
     sends instead; ``None`` (the MIDI default) falls back to the chord.
     ``leased`` marks an rw/ff press from a surface that repeats it while held
     (the web console): the hold lapses ``_HOLD_LEASE_S`` after the last one,
-    since a closed tab never sends the release. A MIDI note-off always
+    since a closed tab never sends the release. A MIDI release always
     arrives, so a MIDI hold is not leased."""
 
     action: str

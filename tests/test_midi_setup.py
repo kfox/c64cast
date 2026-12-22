@@ -234,6 +234,20 @@ class WizardHelperTests(unittest.TestCase):
         entry = midi_setup.build_transport_entry("transport.play_pause", c[0], c[1])
         self.assertEqual(entry, {"type": "mmc", "number": 2, "action": "transport.play_pause"})
 
+    def test_a_hold_action_is_never_marked_latching(self):
+        self.assertNotIn(
+            "latching", midi_setup.build_transport_entry("transport.rw", "cc", 1, True)
+        )
+
+    def test_the_review_line_shows_the_latching_setting(self):
+        for latching, word in ((True, "latching"), (False, "momentary")):
+            entry = midi_setup.build_jump_entry("cc", 20, 3, latching)
+            self.assertEqual(midi_setup.describe_mapping(entry), f"cc 20 → jump scene=3 ({word})")
+        self.assertEqual(
+            midi_setup.describe_mapping(midi_setup.build_jump_entry("note", 40, 3)),
+            "note 40 → jump scene=3",
+        )
+
     def test_dedupe_last_wins(self):
         maps = [
             {"type": "note", "number": 60, "action": "skip"},
@@ -269,10 +283,13 @@ class WizardHelperTests(unittest.TestCase):
         # saved profile can't produce an invalid cc_map at load time.
         maps = [
             midi_setup.build_transport_entry("transport.stop", "note", 60),
-            midi_setup.build_transport_entry("osd.position", "cc", 80),
+            midi_setup.build_transport_entry("osd.position", "cc", 80, True),
+            midi_setup.build_transport_entry("transport.rw", "cc", 81, True),
+            midi_setup.build_transport_entry("transport.record", "cc", 82, False),
             midi_setup.build_param_entry(13, "mode.dither_strength"),
             midi_setup.build_jog_entry(20),
             midi_setup.build_jump_entry("pc", 3, 5),
+            midi_setup.build_jump_entry("cc", 83, 6, True),
         ]
         cfg = cfgmod.MidiControlCfg(enabled=True, cc_map=maps)
         scene_factory.validate_midi_control_cfg(cfg)  # must not raise
@@ -355,7 +372,159 @@ class ReviewTests(unittest.TestCase):
                 self.assertIn("(bad index)", out.getvalue())
 
 
+class _FakeController:
+    """An input port on virtual time. Each `press` is a list of (seconds after
+    the prompt to press it, cc value); a burst that is told to press starts the
+    next one, and `let_go` runs the clock past the end of the current press."""
+
+    def __init__(self, *presses: list[tuple[float, int]], number: int = 20) -> None:
+        self.now = 0.0
+        self._number = number
+        self._presses = list(presses)
+        self._queued: list[tuple[float, int]] = []
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+    def start_press(self) -> None:
+        press = self._presses.pop(0) if self._presses else []
+        self._queued += [(self.now + after, value) for after, value in press]
+
+    def let_go(self) -> None:
+        if self._queued:
+            self.now = max(self.now, *(at for at, _ in self._queued))
+
+    def iter_pending(self):
+        due = [value for at, value in self._queued if at <= self.now]
+        self._queued = [(at, value) for at, value in self._queued if at > self.now]
+        return iter(
+            [
+                types.SimpleNamespace(type="control_change", control=self._number, value=value)
+                for value in due
+            ]
+        )
+
+
+class LearnButtonTests(unittest.TestCase):
+    def _learn(self, controller, let_go_answers=(True,)):
+        q = mock.MagicMock()
+        answers = list(let_go_answers)
+
+        def answer():
+            released = answers.pop(0) if answers else True
+            if released:
+                controller.let_go()
+            return released
+
+        q.confirm.return_value.unsafe_ask.side_effect = answer
+        real_drain = midi_setup._drain
+
+        def drain_then_press(port):
+            real_drain(port)
+            controller.start_press()
+
+        out = io.StringIO()
+        with (
+            mock.patch.object(midi_setup, "time", controller),
+            mock.patch.object(midi_setup, "_drain", drain_then_press),
+            contextlib.redirect_stdout(out),
+        ):
+            button = midi_setup._learn_button(q, controller)
+        return button, q.confirm.return_value.unsafe_ask.call_count, out.getvalue()
+
+    def test_a_tapped_momentary_button_is_not_latching_and_asks_nothing(self):
+        button, asked, _ = self._learn(_FakeController([(1.0, 127), (1.2, 0)]))
+        self.assertEqual(button, ("cc", 20, False))
+        self.assertEqual(asked, 0)
+
+    def test_a_momentary_button_held_past_the_burst_is_not_latching(self):
+        button, asked, _ = self._learn(_FakeController([(1.0, 127), (9.0, 0)]))
+        self.assertEqual(button, ("cc", 20, False))
+        self.assertEqual(asked, 1)
+
+    def test_answering_that_the_button_is_still_down_asks_again(self):
+        button, asked, _ = self._learn(_FakeController([(1.0, 127), (9.0, 0)]), (False, True))
+        self.assertEqual(button, ("cc", 20, False))
+        self.assertEqual(asked, 2)
+
+    def test_the_let_go_prompt_defaults_to_no(self):
+        q = mock.MagicMock()
+        midi_setup._wait_until_let_go(q)
+        self.assertIs(q.confirm.call_args.kwargs["default"], False)
+
+    def test_a_button_silent_on_letting_go_is_latching(self):
+        button, asked, _ = self._learn(_FakeController([(1.0, 127)]))
+        self.assertEqual(button, ("cc", 20, True))
+        self.assertEqual(asked, 1)
+
+    def test_a_latching_button_learned_on_its_off_press_is_latching(self):
+        button, _, out = self._learn(_FakeController([(1.0, 0)], [(1.0, 127)]))
+        self.assertEqual(button, ("cc", 20, True))
+        self.assertIn("press it once more", out)
+
+    def test_a_momentary_button_already_down_at_the_prompt_is_not_latching(self):
+        button, _, _ = self._learn(_FakeController([(1.0, 0)], [(1.0, 127), (1.2, 0)]))
+        self.assertEqual(button, ("cc", 20, False))
+
+    def test_a_lone_zero_with_no_second_press_is_skipped_rather_than_guessed(self):
+        button, _, _ = self._learn(_FakeController([(1.0, 0)]))
+        self.assertIsNone(button)
+
+    def test_a_note_pad_has_no_latching_setting(self):
+        q = mock.MagicMock()
+        with (
+            mock.patch.object(midi_setup, "_drain"),
+            mock.patch.object(midi_setup, "_read_burst", return_value=[("note", 40, 100, True)]),
+        ):
+            self.assertEqual(midi_setup._learn_button(q, mock.Mock()), ("note", 40, None))
+        q.confirm.assert_not_called()
+
+
+class LearnTransportTests(unittest.TestCase):
+    def test_a_latching_button_is_saved_latching_except_on_a_hold(self):
+        q = mock.MagicMock()
+        q.confirm.return_value.ask.return_value = True
+        out = io.StringIO()
+        with (
+            mock.patch.object(
+                midi_setup, "_learn_button", return_value=midi_setup.LearnedButton("cc", 20, True)
+            ),
+            contextlib.redirect_stdout(out),
+        ):
+            learned = midi_setup._learn_transport(q, mock.Mock())
+        self.assertEqual(
+            {m["action"]: m.get("latching") for m in learned},
+            {
+                "transport.play_pause": True,
+                "transport.stop": True,
+                "transport.record": True,
+                "transport.rw": None,
+                "transport.ff": None,
+                "transport.loop_toggle": True,
+                "osd.position": True,
+            },
+        )
+        self.assertIn("learned cc 20 → transport.stop (latching)", out.getvalue())
+
+
 class LearnSceneJumpsTests(unittest.TestCase):
+    def test_a_latching_pad_is_saved_latching(self):
+        q = mock.MagicMock()
+        q.confirm.return_value.ask.side_effect = [True, True, False]
+        q.text.return_value.ask.return_value = "4"
+        with (
+            mock.patch.object(
+                midi_setup, "_learn_button", return_value=midi_setup.LearnedButton("cc", 20, True)
+            ),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            learned = midi_setup._learn_scene_jumps(q, mock.Mock())
+        self.assertEqual(learned, [midi_setup.build_jump_entry("cc", 20, 4, True)])
+        self.assertIs(learned[0]["latching"], True)
+
     def test_a_negative_scene_index_is_reported_and_not_learned(self):
         q = mock.MagicMock()
         q.confirm.return_value.ask.side_effect = [True, True, False]

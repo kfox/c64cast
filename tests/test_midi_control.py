@@ -40,6 +40,7 @@ from _fakes import (
 
 from c64cast import _midi
 from c64cast.app import config as cfgmod
+from c64cast.app import scene_factory
 from c64cast.control import midi_control
 from c64cast.control.midi_control import (
     MidiControlListener,
@@ -47,7 +48,8 @@ from c64cast.control.midi_control import (
     _parse_cc_map,
     _parse_mmc_sysex,
 )
-from c64cast.control.transport import TransportEvent
+from c64cast.control.performance import ClipEvent
+from c64cast.control.transport import TransportEvent, TransportSession
 
 
 def _fake_playlist(name: str, *, scene_count: int = 16) -> Any:
@@ -236,6 +238,11 @@ class MidiActionChoicesDriftTest(unittest.TestCase):
     def test_mmc_commands_match(self):
         self.assertEqual(midi_control._MMC_COMMANDS, set(cfgmod._MIDI_MMC_COMMAND_CHOICES))
 
+    def test_actions_refusing_latching_match(self):
+        self.assertEqual(
+            set(midi_control._NO_LATCHING_ACTIONS), set(cfgmod._MIDI_NO_LATCHING_ACTION_CHOICES)
+        )
+
     def test_mouse_move_scale_bounds_match(self):
         self.assertEqual(midi_control._PAD_MAX_SCALE, cfgmod._MIDI_MOUSE_MAX_SCALE)
         self.assertEqual(midi_control._PAD_DEFAULT_SCALE, cfgmod._MIDI_MOUSE_DEFAULT_SCALE)
@@ -379,6 +386,159 @@ class JoystickDispatchTests(_MidiControlTestCase):
         ):
             with self.subTest(entry=entry), self.assertRaises(ValueError):
                 _parse_cc_map([entry])
+
+
+class CcButtonTests(_MidiControlTestCase):
+    """A cc on a button-style action: 64 and up is a press, anything lower a
+    release, unless the entry is `latching`, where every message is a press."""
+
+    def _listener(self, action, **extra) -> tuple[MidiControlListener, Any]:
+        pl = _fake_playlist("system")
+        entry = {"type": "cc", "number": 20, "action": action, **extra}
+        return MidiControlListener({"system": pl}, [entry]), pl
+
+    def _send(self, listener, *values) -> None:
+        for value in values:
+            listener._dispatch(mido.Message("control_change", control=20, value=value))
+
+    def test_a_momentary_button_skips_once(self):
+        listener, pl = self._listener("skip")
+        self._send(listener, 127)
+        self.assertTrue(pl.skip_event.is_set())
+        pl.skip_event.clear()
+        self._send(listener, 0)
+        self.assertFalse(pl.skip_event.is_set())
+
+    def test_the_press_threshold_is_64(self):
+        listener, pl = self._listener("skip")
+        self._send(listener, 63)
+        self.assertFalse(pl.skip_event.is_set())
+        self._send(listener, 64)
+        self.assertTrue(pl.skip_event.is_set())
+
+    def test_a_momentary_button_toggles_pause_once(self):
+        listener, pl = self._listener("toggle_pause")
+        self._send(listener, 127, 0)
+        self.assertTrue(pl.pause_event.is_set())
+        self.assertFalse(pl.resume_event.is_set())
+
+    def test_letting_go_of_ff_or_rw_ends_the_scrub(self):
+        for verb in ("ff", "rw"):
+            with self.subTest(verb=verb):
+                listener, pl = self._listener(f"transport.{verb}")
+                pl.transport = TransportSession()
+                pl.on_card = False
+                pl.current.transport_position.return_value = 50.0
+                self._send(listener, 127)
+                pl.transport.tick(pl, 1.0)
+                pl.transport.tick(pl, 1.1)
+                pl.current.transport_scrub.assert_called_once()
+                self._send(listener, 0)
+                pl.transport.tick(pl, 1.2)
+                pl.current.transport_scrub.assert_called_once()
+
+    def test_record_and_stop_enqueue_their_release(self):
+        for verb in ("record", "stop"):
+            with self.subTest(verb=verb):
+                listener, pl = self._listener(f"transport.{verb}")
+                self._send(listener, 127, 0)
+                self.assertEqual(
+                    [c.args[0].pressed for c in pl.transport.enqueue.call_args_list],
+                    [True, False],
+                )
+
+    def test_a_clip_button_enqueues_its_release(self):
+        listener, pl = self._listener("clip_launch", slot=2)
+        self._send(listener, 127, 0)
+        self.assertEqual(
+            [c.args[0] for c in pl.performance.enqueue.call_args_list],
+            [ClipEvent(slot=2, pressed=True), ClipEvent(slot=2, pressed=False)],
+        )
+
+    def test_a_latching_button_acts_on_every_press(self):
+        listener, pl = self._listener("jump", scene=3, latching=True)
+        self._send(listener, 127, 0)
+        self.assertEqual(pl.request_jump.call_count, 2)
+
+    def test_a_latching_stop_or_clip_never_releases(self):
+        listener, pl = self._listener("transport.stop", latching=True)
+        self._send(listener, 127, 0)
+        self.assertEqual(
+            [c.args[0].pressed for c in pl.transport.enqueue.call_args_list], [True, True]
+        )
+        listener, pl = self._listener("clip_launch", slot=2, latching=True)
+        self._send(listener, 127, 0)
+        self.assertEqual(
+            [c.args[0].pressed for c in pl.performance.enqueue.call_args_list], [True, True]
+        )
+
+    def test_a_jog_below_64_still_moves(self):
+        listener, pl = self._listener("transport.jog")
+        self._send(listener, 1)
+        pl.transport.enqueue.assert_called_once_with(
+            TransportEvent(action="jog", pressed=True, value=1, mode="rel")
+        )
+
+
+class LatchingValidationTests(unittest.TestCase):
+    """The runtime parser and the config validator accept and refuse the same
+    `latching` entries."""
+
+    def _check_both(self, entry) -> None:
+        _parse_cc_map([entry])
+        scene_factory.validate_midi_control_cfg(cfgmod.MidiControlCfg(enabled=True, cc_map=[entry]))
+
+    def _assert_both_refuse(self, entry, message) -> None:
+        with self.assertRaisesRegex(ValueError, message):
+            _parse_cc_map([entry])
+        with self.assertRaisesRegex(cfgmod.ConfigError, message):
+            scene_factory.validate_midi_control_cfg(
+                cfgmod.MidiControlCfg(enabled=True, cc_map=[entry])
+            )
+
+    def test_accepted_on_a_cc_button_and_off_by_default(self):
+        entry = {"type": "cc", "number": 20, "action": "skip"}
+        self.assertFalse(_parse_cc_map([entry])[("cc", 20)].latching)
+        self._check_both({**entry, "latching": True})
+        self.assertTrue(_parse_cc_map([{**entry, "latching": True}])[("cc", 20)].latching)
+
+    def test_false_is_the_default_and_goes_with_anything(self):
+        self._check_both({"type": "note", "number": 20, "action": "skip", "latching": False})
+        self._check_both({"type": "cc", "number": 20, "action": "transport.ff", "latching": False})
+
+    def test_not_a_boolean_is_refused(self):
+        for value in (1, "yes", None):
+            with self.subTest(value=value):
+                self._assert_both_refuse(
+                    {"type": "cc", "number": 20, "action": "skip", "latching": value},
+                    "latching must be true or false",
+                )
+
+    def test_only_a_cc_can_latch(self):
+        for kind, number in (("note", 20), ("pc", 20), ("mmc", 1)):
+            with self.subTest(kind=kind):
+                self._assert_both_refuse(
+                    {"type": kind, "number": number, "action": "skip", "latching": True},
+                    "latching = true needs type 'cc'",
+                )
+
+    def test_actions_that_follow_the_value_or_need_a_release_are_refused(self):
+        entries: tuple[dict[str, Any], ...] = (
+            {"action": "param", "target": "effect.decay"},
+            {"action": "transport.jog"},
+            {"action": "mouse_move", "axis": "x"},
+            {"action": "transport.rw"},
+            {"action": "transport.ff"},
+            {"action": "joystick", "input": "fire"},
+            {"action": "mouse_button", "input": "left"},
+        )
+        self.assertEqual({e["action"] for e in entries}, set(midi_control._NO_LATCHING_ACTIONS))
+        for entry in entries:
+            with self.subTest(action=entry["action"]):
+                self._assert_both_refuse(
+                    {"type": "cc", "number": 20, "latching": True, **entry},
+                    "does not take latching = true",
+                )
 
 
 class PadAxisTest(unittest.TestCase):
@@ -966,6 +1126,11 @@ class ParamActionTests(_MidiControlTestCase):
         listener, pl, effect = self._listener_with_effect()
         listener._dispatch(mido.Message("control_change", control=13, value=0))
         self.assertAlmostEqual(effect.decay, 0.0, places=4)
+
+    def test_cc_below_the_press_threshold_still_sweeps(self):
+        listener, pl, effect = self._listener_with_effect(decay_range=(0.0, 1.0))
+        listener._dispatch(mido.Message("control_change", control=13, value=20))
+        self.assertAlmostEqual(effect.decay, 20 / 127.0, places=4)
 
     def test_cc_midpoint_scales_linearly(self):
         listener, pl, effect = self._listener_with_effect(decay_range=(0.0, 1.0))

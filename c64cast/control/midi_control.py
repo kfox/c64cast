@@ -106,10 +106,10 @@ _ACTIONS = (
 # seconds hides the OSD instead of toggling its corner).
 _OSD_DOUBLE_TAP_S = 0.4
 
-# Actions where a note release (note_off / note_on velocity==0) carries meaning;
-# a release for anything else is dropped in _dispatch. Covers the transport hold
-# actions (a held rw/ff ramp, a Record/Stop hold for the loop_slot pad chords),
-# clip_launch (a gate clip plays while held) and joystick (a held direction).
+# Actions where a release carries meaning; a release for anything else is dropped
+# in _dispatch. Covers the transport hold actions (a held rw/ff ramp, a
+# Record/Stop hold for the loop_slot pad chords), clip_launch (a gate clip plays
+# while held), joystick and mouse_button (a held direction or button).
 _RELEASE_AWARE_ACTIONS = (
     "transport.rw",
     "transport.ff",
@@ -120,11 +120,25 @@ _RELEASE_AWARE_ACTIONS = (
     "mouse_button",
 )
 
+# A cc value at or above this is a press, below it a release: the MIDI spec's
+# on/off split for switch controllers.
+CC_PRESS_MIN = 64
+
+# Actions that read a cc's value as a position or a delta, so a low value is
+# not a release.
+_POSITION_ACTIONS = ("param", "transport.jog", "mouse_move")
+
+# Actions that do nothing but last until their release, so a mapping that never
+# releases would leave them on for good.
+_HELD_ACTIONS = ("transport.rw", "transport.ff", "joystick", "mouse_button")
+
+_NO_LATCHING_ACTIONS = _POSITION_ACTIONS + _HELD_ACTIONS
+
 # MMC (MIDI Machine Control) transport command bytes, from the SysEx frame
 # `F0 7F <dev> 06 <cmd> F7`: 01 stop, 02 play, 04 FF, 05 RW, 06 record,
 # 09 pause. Shared between cc_map validation and the runtime SysEx parser. An
 # MMC frame never carries a release, so a record/stop mapped to `mmc` cannot
-# drive the loop_slot pad chords — those need a `note` mapping.
+# drive the loop_slot pad chords — those need a `note` or a momentary `cc`.
 _MMC_COMMANDS = frozenset({0x01, 0x02, 0x04, 0x05, 0x06, 0x09})
 
 # 1ms poll — mirrors MidiScene._reader's interval ("keeps note latency
@@ -182,6 +196,20 @@ class _CCMapping:
     axis: str | None = None  # mouse_move: "x" | "y"
     scale: float = _PAD_DEFAULT_SCALE  # mouse_move: HID counts per pad step
     invert: bool = False  # mouse_move: against the pad's direction
+    latching: bool = False  # cc button: every message is a press, whatever its value
+
+
+def accepts_latching(action: str) -> bool:
+    """Whether a ``cc`` entry for `action` may set ``latching = true``."""
+    return action not in _NO_LATCHING_ACTIONS
+
+
+def _is_press(mapping: _CCMapping, value: int, pressed: bool) -> bool:
+    """Whether a message is a press for `mapping`. `pressed` is
+    :func:`classify_message`'s verdict, which stands for every kind but ``cc``."""
+    if mapping.kind != "cc" or mapping.latching or mapping.action in _POSITION_ACTIONS:
+        return pressed
+    return value >= CC_PRESS_MIN
 
 
 def _parse_cc_map(raw: list[dict[str, Any]]) -> dict[tuple[str, int], _CCMapping]:
@@ -273,6 +301,16 @@ def _parse_cc_map(raw: list[dict[str, Any]]) -> dict[tuple[str, int], _CCMapping
                 )
             if not isinstance(invert, bool):
                 raise ValueError(f"cc_map[{i}] action 'mouse_move' invert must be true or false")
+        latching = entry.get("latching", False)
+        if not isinstance(latching, bool):
+            raise ValueError(f"cc_map[{i}].latching must be true or false, got {latching!r}")
+        if latching and kind != "cc":
+            raise ValueError(f"cc_map[{i}] latching = true needs type 'cc', got {kind!r}")
+        if latching and not accepts_latching(action):
+            raise ValueError(
+                f"cc_map[{i}] action {action!r} does not take latching = true: it follows the "
+                "cc's value, or lasts until a release that latching would discard"
+            )
         out[(kind, number)] = _CCMapping(
             kind=kind,
             number=number,
@@ -286,6 +324,7 @@ def _parse_cc_map(raw: list[dict[str, Any]]) -> dict[tuple[str, int], _CCMapping
             axis=axis,
             scale=float(scale),
             invert=invert,
+            latching=latching,
         )
     if any(m.action == "joystick" and m.port == 1 for m in out.values()) and any(
         m.action.startswith("mouse_") for m in out.values()
@@ -327,6 +366,8 @@ def classify_message(msg: Any) -> tuple[str, int, int, bool] | None:
     - ``number`` is the CC/note/PC number, or the MMC command byte;
     - ``value`` is the CC value / note velocity / PC program (127 for MMC);
     - ``pressed`` is False only for a note release (note_off or note_on vel 0).
+      A CC is always True here: whether its value is a button state or a knob
+      position is the mapping's to say (:func:`_is_press`).
 
     Shared by :meth:`MidiControlListener._dispatch` and the ``--midi-setup``
     learn loop (:mod:`c64cast.control.midi_setup`) so the two read a controller
@@ -1052,6 +1093,7 @@ class MidiControlListener:
         mapping = self._mapping.get((kind, number))
         if mapping is None:
             return
+        pressed = _is_press(mapping, value, pressed)
         if not pressed and mapping.action not in _RELEASE_AWARE_ACTIONS:
             return
         for pl in self._targets(msg):
@@ -1112,10 +1154,6 @@ class MidiControlListener:
             # Only a launcher scene has a program to drive. It queues the
             # event for its own sender thread, so no REST runs here.
             inject = getattr(pl.current, "inject_joystick", None)
-            # A momentary CC button sends a high value down and 0 up; only a
-            # note's release reaches here as pressed=False.
-            if mapping.kind == "cc":
-                pressed = value >= 64
             if inject is not None and mapping.input is not None:
                 joystick_port = mapping.port or 2
                 inject(joystick_port, mapping.input, pressed)
@@ -1128,8 +1166,6 @@ class MidiControlListener:
                 )
         elif action == "mouse_button":
             press = getattr(pl.current, "inject_mouse_button", None)
-            if mapping.kind == "cc":
-                pressed = value >= 64
             if press is not None and mapping.input is not None:
                 press(mapping.input, pressed)
                 self._note_held(

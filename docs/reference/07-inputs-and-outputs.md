@@ -229,12 +229,42 @@ switch or a scene-type change costs real setup time, and is categorically wrong
 for a control that fires on a beat. Launching a whole scene from a pad is what
 the clip grid below is for, and it hides that cost behind a count-in.
 
+### Buttons That Send a CC
+
+Many controllers have buttons that send a `cc` rather than a note. On every
+action but `param`, `transport.jog` and `mouse_move`, which read the value
+itself, a `cc` of 64 or more is a press and anything lower is a release. A
+**momentary** button, which sends 127 going down and 0 coming up, therefore
+works like a note with no further settings.
+
+A **latching** button sends 127 on one press and 0 on the next, and nothing when
+you let go. Give it `latching = true`, which counts every message as a press;
+without it, the button would act only on every other press:
+
+```toml
+[[midi_control.cc_map]]
+type = "cc"
+number = 20
+action = "skip"
+latching = true      # false when left out
+```
+
+| Action | On a latching button |
+|---|---|
+| Anything done once per press: `skip`, `jump`, `toggle_pause`, `fx_toggle`, `loop_slot` and the like | Set `latching = true` |
+| `transport.stop`, `transport.record` | Set `latching = true`; the pad chords below need a momentary button or a note |
+| `clip_launch` | Set `latching = true` for a `trigger` or `toggle` clip. Leave it out for a `gate` clip: one press starts it and the next ends it |
+| `transport.rw`, `transport.ff`, `joystick`, `mouse_button` | Leave it out: one press starts the hold and the next ends it. `latching = true` is refused |
+| `param`, `transport.jog`, `mouse_move` | `latching = true` is refused: these follow a knob, not a button |
+
+If the controller lets you choose, set its buttons to momentary. `latching`
+applies to `type = "cc"` alone.
+
 ### Driving the Machine's Joystick
 
 A `joystick` entry holds one joystick input for as long as its note or pad is
-down. Its `type` is `note` or `cc` — a `cc` button counts as held while it
-sends 64 or more — because a `pc` or `mmc` message has no release. It acts
-on the program a `launcher` scene is running, and in any other scene it does
+down. Its `type` is `note` or `cc`, because a `pc` or `mmc` message has no
+release. It acts on the program a `launcher` scene is running, and in any other scene it does
 nothing.
 
 ```toml
@@ -349,7 +379,7 @@ the rest of the scene, which is the escape valve if a splice ever misbehaves.
 > [!NOTE]
 > MMC frames have no release. An MMC-mapped Record or Stop still fires its
 > one-shot action, but it cannot drive the pad chords above, which need a real
-> note-off. Map those to notes.
+> release. Map those to notes or momentary `cc` buttons.
 
 ### Learning a Controller
 
@@ -361,7 +391,9 @@ watches your controller and writes a reusable profile: press the buttons it asks
 about, sweep each knob, pick each knob's target from a list generated from the
 same registry Appendix F is, and optionally teach it how your grid lights its
 pads. Endless encoders are detected by their value pattern and offered as a jog
-control. It needs the `midi` and `wizard` extras, and it runs instead of
+control. For a button that sends a `cc`, it works out from what arrives when you
+let go whether the button is momentary or latching, asking you to confirm that
+the button is up when it has to, and sets `latching` to match. It needs the `midi` and `wizard` extras, and it runs instead of
 playback.
 
 `[midi_control].controller_profile` then layers that profile in. `"auto"` picks

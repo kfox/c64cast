@@ -2811,6 +2811,17 @@ _MIDI_MOUSE_DEFAULT_SCALE = 2.0
 # mirrors midi_control._MMC_COMMANDS (kept independent per the module's
 # "config stays import-light" rule; see scene_factory.validate_midi_control_cfg).
 _MIDI_MMC_COMMAND_CHOICES = (0x01, 0x02, 0x04, 0x05, 0x06, 0x09)
+# Actions a cc_map entry may not combine with `latching = true` — mirrors
+# midi_control._NO_LATCHING_ACTIONS, on the same import-light rule.
+_MIDI_NO_LATCHING_ACTION_CHOICES = (
+    "param",
+    "transport.jog",
+    "mouse_move",
+    "transport.rw",
+    "transport.ff",
+    "joystick",
+    "mouse_button",
+)
 
 # Shipped out of the box so MIDI control works with no config edits, per a typical
 # 16-pad-grid + knob-bank live controller (Launch Control XL / APC style). See
@@ -2926,7 +2937,7 @@ class MidiControlCfg:
             "knob (cc) sweeps a scalar or bucket-selects a choice; a note/pad "
             "cycles a choice. The transport.* actions give DJ-style control of "
             "a playing video scene (pause-in-place, seek, RW/FF with "
-            "acceleration while a note is held, an A/B loop, and a rotary "
+            "acceleration while a note or button is held, an A/B loop, and a rotary "
             "jog — 'mode' 'abs'|'rel', default 'rel'); once touched, that "
             "scene's audio follows every seek/pause/loop by default (see "
             "loop_audio, and docs/architecture.md's transport note). A 'mmc' "
@@ -2936,15 +2947,14 @@ class MidiControlCfg:
             "border while armed); 'loop_slot' also needs an int 'slot' >= 1 "
             "(a pad number) and recalls that per-video saved loop on a plain "
             "press, saves the current loop into it while Stop is held, or "
-            "clears it while Record is held (note mappings only — an mmc "
-            "record/stop can't reliably hold for the chord, since MMC has no "
-            "release event). 'look_save'/'look_recall' (Phase 6) each need an "
+            "clears it while Record is held (note or momentary cc mappings "
+            "only — an mmc record/stop can't reliably hold for the chord, since "
+            "MMC has no release event). 'look_save'/'look_recall' (Phase 6) each need an "
             "int 'slot' >= 1 — a look captures the active clip + effect-chain "
             "state on save and re-fires it on recall. 'joystick' holds one joystick "
             "'input' (up/down/left/right/fire/fire2/fire3) on 'port' 1 or 2 "
             "(default 2) of a program a launcher scene is running, for as long "
-            "as the note or pad is held (type 'note' or 'cc' only; a cc counts "
-            "as held at a value of 64 or more); it needs an Ultimate 64 on firmware "
+            "as the note or pad is held (type 'note' or 'cc' only); it needs an Ultimate 64 on firmware "
             "3.15 or newer or a C64 Ultimate on 1.2.1 or newer, and does nothing "
             "in any other scene. 'mouse_button' "
             "holds mouse button 'input' (left/right/middle) the same way, and "
@@ -2957,7 +2967,14 @@ class MidiControlCfg:
             "and 'invert' = true reverses the axis; a pad's y grows upward. "
             "The mouse is on control port 1, so a 'joystick' on port 1 cannot "
             "be mapped with it; it needs a C64 Ultimate on firmware 1.2.1 or "
-            "newer."
+            "newer. A cc button is pressed at a value of 64 or more and released "
+            "below it, except for 'param', 'transport.jog' and 'mouse_move', "
+            "which read the value itself. 'latching' = true (type 'cc' only, "
+            "default false) counts every message as a press, for a button that "
+            "sends 127 on one press and 0 on the next. Leave it out for "
+            "'transport.rw', 'transport.ff', 'joystick' and 'mouse_button', "
+            "where such a button already switches on and off, and for a clip "
+            "launched as 'gate', which would never see its release."
         },
     )
     controller_profile: str = field(

@@ -24,12 +24,12 @@ from __future__ import annotations
 import math
 import time
 from collections import Counter
-from typing import Any
+from typing import Any, NamedTuple
 
 from c64cast._midi import MIDI_AVAILABLE, mido
 from c64cast.app import introspect
 
-from .midi_control import FeedbackMap, classify_message
+from .midi_control import CC_PRESS_MIN, FeedbackMap, accepts_latching, classify_message
 from .transport import make_controller_profile_store
 
 # The transport / OSD buttons the wizard offers to learn, in prompt order.
@@ -48,6 +48,16 @@ _TRANSPORT_BUTTONS: tuple[tuple[str, str], ...] = (
 # A learned knob detected as a relative encoder can drive the jog/scrub instead
 # of sweeping a param — offered as an extra target for encoders.
 _JOG_TARGET_LABEL = "transport.jog (DJ scrub — relative encoder)"
+
+# How long to wait for a release still in flight once the user says the button
+# is up.
+_LATE_RELEASE_S = 0.3
+
+
+class LearnedButton(NamedTuple):
+    kind: str
+    number: int
+    latching: bool | None  # None for a kind other than "cc", which has no such setting
 
 
 def detect_encoder(values: list[int]) -> bool:
@@ -85,10 +95,27 @@ def values_for(events: list[tuple[str, int, int, bool]], kind: str, number: int)
     return [v for k, n, v, _p in events if k == kind and n == number]
 
 
-def build_transport_entry(action: str, kind: str, number: int) -> dict[str, Any]:
+def sends_a_release(values: list[int]) -> bool:
+    """Whether one press-and-let-go of a CC button sent both a pressed and a
+    released value. In either order: a button wired the other way round sends 0
+    going down and 127 coming up, and is momentary all the same."""
+    return any(v >= CC_PRESS_MIN for v in values) and any(v < CC_PRESS_MIN for v in values)
+
+
+def _with_latching(entry: dict[str, Any], latching: bool | None) -> dict[str, Any]:
+    if latching is None or not accepts_latching(entry["action"]):
+        return entry
+    return {**entry, "latching": latching}
+
+
+def build_transport_entry(
+    action: str, kind: str, number: int, latching: bool | None = None
+) -> dict[str, Any]:
     """A cc_map entry for a learned transport/OSD button. An MMC button records
-    ``type: "mmc"`` with the command byte; otherwise the raw kind/number."""
-    return {"type": kind, "number": number, "action": action}
+    ``type: "mmc"`` with the command byte; otherwise the raw kind/number.
+    `latching` is left out for a hold (rw/ff), where a latching button switches
+    the scrub on and off without it."""
+    return _with_latching({"type": kind, "number": number, "action": action}, latching)
 
 
 def build_param_entry(number: int, target: str, *, kind: str = "cc") -> dict[str, Any]:
@@ -99,8 +126,11 @@ def build_jog_entry(number: int) -> dict[str, Any]:
     return {"type": "cc", "number": number, "action": "transport.jog", "mode": "rel"}
 
 
-def build_jump_entry(kind: str, number: int, scene: int) -> dict[str, Any]:
-    return {"type": kind, "number": number, "action": "jump", "scene": scene}
+def build_jump_entry(
+    kind: str, number: int, scene: int, latching: bool | None = None
+) -> dict[str, Any]:
+    entry = {"type": kind, "number": number, "action": "jump", "scene": scene}
+    return _with_latching(entry, latching)
 
 
 def build_feedback_block(
@@ -135,6 +165,8 @@ def describe_mapping(m: dict[str, Any]) -> str:
     for extra in ("target", "scene", "mode", "slot"):
         if extra in m and m[extra] is not None:
             head += f" {extra}={m[extra]}"
+    if "latching" in m:
+        head += " (latching)" if m["latching"] else " (momentary)"
     return head
 
 
@@ -174,6 +206,47 @@ def _read_burst(
     return events
 
 
+def _wait_until_let_go(q: Any) -> None:
+    # Defaults to no, so an Enter left over from the previous prompt asks again
+    # instead of answering while the button is still down.
+    while not q.confirm(
+        "    Let go of the button. Is your finger off it?", default=False
+    ).unsafe_ask():
+        pass
+
+
+def _read_press(q: Any, port: Any) -> list[tuple[str, int, int, bool]]:
+    """One press of a control, through the user letting go of it. A CC burst
+    with no release in it is either a latching button or a momentary one still
+    held down, and only the user can say when that ended."""
+    _drain(port)
+    events = _read_burst(port)
+    ctrl = dominant_control(events)
+    if ctrl is None or ctrl[0] != "cc" or sends_a_release(values_for(events, *ctrl)):
+        return events
+    _wait_until_let_go(q)
+    return events + _read_burst(port, timeout_s=_LATE_RELEASE_S)
+
+
+def _learn_button(q: Any, port: Any) -> LearnedButton | None:
+    events = _read_press(q, port)
+    ctrl = dominant_control(events)
+    if ctrl is None:
+        return None
+    kind, number = ctrl
+    if kind != "cc":
+        return LearnedButton(kind, number, None)
+    values = values_for(events, kind, number)
+    if max(values) < CC_PRESS_MIN:
+        # A latching button switching off, or the release of a momentary one
+        # that was already down before the prompt: the next press tells.
+        print("  → press it once more…")
+        values = values_for(_read_press(q, port), kind, number)
+        if not values:
+            return None
+    return LearnedButton(kind, number, latching=not sends_a_release(values))
+
+
 def _ensure_questionary():  # type: ignore[no-untyped-def]
     try:
         import questionary
@@ -202,24 +275,21 @@ def _learn_transport(q: Any, port: Any) -> list[dict[str, Any]]:
         "\nTransport / OSD buttons. Press the control when prompted, or Enter to "
         "skip it. A dedicated transport button that sends MMC is recognized "
         "automatically.\n"
-        "(Tip: map Record/Stop to real MIDI notes — not MMC — if you want the "
-        "loop-preset pad chords, which need a held button.)\n"
+        "(Tip: map Record/Stop to MIDI notes or momentary buttons — not MMC — if "
+        "you want the loop-preset pad chords, which need a held button.)\n"
     )
     out: list[dict[str, Any]] = []
     for label, action in _TRANSPORT_BUTTONS:
         if not q.confirm(f"Learn '{label}'?", default=True).ask():
             continue
         print(f"  → press '{label}' now…")
-        _drain(port)
-        events = _read_burst(port)
-        ctrl = dominant_control(events)
-        if ctrl is None:
+        button = _learn_button(q, port)
+        if button is None:
             print("    (nothing received — skipped)")
             continue
-        kind, number = ctrl
-        out.append(build_transport_entry(action, kind, number))
-        tag = "MMC" if kind == "mmc" else f"{kind} {number}"
-        print(f"    learned {tag} → {action}")
+        entry = build_transport_entry(action, *button)
+        out.append(entry)
+        print(f"    learned {describe_mapping(entry)}")
     return out
 
 
@@ -300,13 +370,10 @@ def _learn_scene_jumps(q: Any, port: Any) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     while q.confirm("Learn a scene-jump pad?", default=True).ask():
         print("  → press the pad now…")
-        _drain(port)
-        events = _read_burst(port)
-        ctrl = dominant_control(events)
-        if ctrl is None:
+        button = _learn_button(q, port)
+        if button is None:
             print("    (nothing received — skipped)")
             continue
-        kind, number = ctrl
         scene_raw = q.text("    jump to scene index (0-based)", default="0").ask()
         if scene_raw is None:
             continue
@@ -314,8 +381,9 @@ def _learn_scene_jumps(q: Any, port: Any) -> list[dict[str, Any]]:
         if scene is None:
             print("    (not a scene index — skipped)")
             continue
-        out.append(build_jump_entry(kind, number, scene))
-        print(f"    learned {kind} {number} → jump scene {scene}")
+        entry = build_jump_entry(button.kind, button.number, scene, button.latching)
+        out.append(entry)
+        print(f"    learned {describe_mapping(entry)}")
     return out
 
 
