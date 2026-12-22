@@ -209,9 +209,8 @@ def _read_burst(
 def _wait_until_let_go(q: Any) -> None:
     # Defaults to no, so an Enter left over from the previous prompt asks again
     # instead of answering while the button is still down.
-    while not q.confirm(
-        "    Let go of the button. Is your finger off it?", default=False
-    ).unsafe_ask():
+    question = "    Let go of the button. Is your finger off it?"
+    while not _ask_or_cancel(q.confirm(question, default=False)):
         pass
 
 
@@ -256,6 +255,14 @@ def _ensure_questionary():  # type: ignore[no-untyped-def]
         return None
 
 
+def _ask_or_cancel(question: Any) -> Any:
+    """questionary's ``ask()`` answers None on Ctrl-C, which reads as "no"."""
+    answer = question.ask()
+    if answer is None:
+        raise KeyboardInterrupt
+    return answer
+
+
 def _pick_port(q: Any) -> str | None:
     names = mido.get_input_names()
     if not names:
@@ -272,15 +279,15 @@ def _pick_port(q: Any) -> str | None:
 
 def _learn_transport(q: Any, port: Any) -> list[dict[str, Any]]:
     print(
-        "\nTransport / OSD buttons. Press the control when prompted, or Enter to "
-        "skip it. A dedicated transport button that sends MMC is recognized "
+        "\nTransport / OSD buttons. Answer y, then press the control; n skips "
+        "it. A dedicated transport button that sends MMC is recognized "
         "automatically.\n"
         "(Tip: map Record/Stop to MIDI notes or momentary buttons — not MMC — if "
         "you want the loop-preset pad chords, which need a held button.)\n"
     )
     out: list[dict[str, Any]] = []
     for label, action in _TRANSPORT_BUTTONS:
-        if not q.confirm(f"Learn '{label}'?", default=True).ask():
+        if not _ask_or_cancel(q.confirm(f"Learn '{label}'?", default=True)):
             continue
         print(f"  → press '{label}' now…")
         button = _learn_button(q, port)
@@ -298,7 +305,7 @@ def _learn_knobs(q: Any, port: Any) -> list[tuple[int, bool]]:
     pairs, deduped by CC number (last sweep wins the encoder verdict)."""
     print("\nKnobs / faders. Twist one fully when prompted; repeat for each.\n")
     learned: dict[int, bool] = {}
-    while q.confirm("Learn a knob/fader?", default=not learned).ask():
+    while _ask_or_cancel(q.confirm("Learn a knob/fader?", default=not learned)):
         print("  → sweep the knob now…")
         _drain(port)
         events = _read_burst(port)
@@ -340,11 +347,13 @@ def _bind_knobs(q: Any, knobs: list[tuple[int, bool]]) -> list[dict[str, Any]]:
             choices.append(_JOG_TARGET_LABEL)
         for group in ("Color pipeline", "Effect", "Generator", "Scope"):
             choices.extend(choices_by_group.get(group, []))
-        pick = q.select(
-            f"CC {number} ({'encoder' if is_enc else 'knob'}) →",
-            choices=choices,
-        ).ask()
-        if pick in (None, "(skip)"):
+        pick = _ask_or_cancel(
+            q.select(
+                f"CC {number} ({'encoder' if is_enc else 'knob'}) →",
+                choices=choices,
+            )
+        )
+        if pick == "(skip)":
             continue
         if pick == _JOG_TARGET_LABEL:
             out.append(build_jog_entry(number))
@@ -362,21 +371,19 @@ def _parse_index(raw: str) -> int | None:
 
 
 def _learn_scene_jumps(q: Any, port: Any) -> list[dict[str, Any]]:
-    if not q.confirm("Learn scene-jump pads?", default=False).ask():
+    if not _ask_or_cancel(q.confirm("Learn scene-jump pads?", default=False)):
         return []
     print(
         "\nScene-jump pads. Press a pad, then enter the scene index it should jump to (0-based).\n"
     )
     out: list[dict[str, Any]] = []
-    while q.confirm("Learn a scene-jump pad?", default=True).ask():
+    while _ask_or_cancel(q.confirm("Learn a scene-jump pad?", default=True)):
         print("  → press the pad now…")
         button = _learn_button(q, port)
         if button is None:
             print("    (nothing received — skipped)")
             continue
-        scene_raw = q.text("    jump to scene index (0-based)", default="0").ask()
-        if scene_raw is None:
-            continue
+        scene_raw = _ask_or_cancel(q.text("    jump to scene index (0-based)", default="0"))
         scene = _parse_index(scene_raw)
         if scene is None:
             print("    (not a scene index — skipped)")
@@ -399,8 +406,8 @@ def _pick_output_port(q: Any) -> str | None:
         print("  (no MIDI output ports found — feedback will auto-select at run time)")
         return None
     choices = ["(auto — match the input device)"] + list(names)
-    pick = q.select("Which MIDI OUTPUT port lights the pads?", choices=choices).ask()
-    if pick is None or pick.startswith("(auto"):
+    pick = _ask_or_cancel(q.select("Which MIDI OUTPUT port lights the pads?", choices=choices))
+    if pick.startswith("(auto"):
         return None
     return str(pick)
 
@@ -412,10 +419,12 @@ def _learn_feedback(q: Any, existing: dict[str, Any] | None) -> dict[str, Any] |
     None to leave feedback unset. `existing` (a re-run's current block) is the
     starting point so skipping keeps what's already there."""
     default_new = not existing
-    if not q.confirm(
-        "Set up grid-controller LED feedback (light pads for clips + effects)?",
-        default=default_new,
-    ).ask():
+    if not _ask_or_cancel(
+        q.confirm(
+            "Set up grid-controller LED feedback (light pads for clips + effects)?",
+            default=default_new,
+        )
+    ):
         return existing  # unchanged — preserve any prior block
     print(
         "\nLED feedback lights your controller's pads: loaded clips dim, the "
@@ -423,10 +432,12 @@ def _learn_feedback(q: Any, existing: dict[str, Any] | None) -> dict[str, Any] |
     )
     port = _pick_output_port(q)
     overrides: dict[str, int] = {}
-    if q.confirm(
-        "Customize the pad colors? (velocity values — controller-specific)",
-        default=False,
-    ).ask():
+    if _ask_or_cancel(
+        q.confirm(
+            "Customize the pad colors? (velocity values — controller-specific)",
+            default=False,
+        )
+    ):
         base = FeedbackMap().to_dict()
         prompts = {
             "loaded": "loaded clip (dim) velocity",
@@ -436,9 +447,7 @@ def _learn_feedback(q: Any, existing: dict[str, Any] | None) -> dict[str, Any] |
             "channel": "LED MIDI channel (0-based)",
         }
         for key, label in prompts.items():
-            raw = q.text(f"  {label}", default=str(base[key])).ask()
-            if raw is None:
-                continue
+            raw = _ask_or_cancel(q.text(f"  {label}", default=str(base[key])))
             try:
                 value = int(raw)
             except ValueError:

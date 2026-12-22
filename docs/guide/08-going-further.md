@@ -76,17 +76,295 @@ motion smoothing, and any parameter of the current generator or effect. The
 `osd` setting puts a brief readout on the Commodore's screen as you turn
 something, so you can see what you are changing without looking away.
 
-Mapping a controller by hand means knowing both its control numbers and
-c64cast's internal names. Do not do that. Run:
+Leaving `port` empty opens the first MIDI input c64cast finds. If you have more
+than one, put part of your controller's name there: `port = "launchpad"`.
+
+> [!TIP]
+> There is more here than one section can cover: a tempo and beat grid, a
+> clip-launch grid with lit pads on controllers that support it, and a layerable
+> effect chain. You can also drive the whole thing from a phone across the room —
+> that is [The Browser Console](#the-browser-console), later in this chapter. The
+> [Programmer's Reference Guide](https://github.com/kfox/c64cast/tree/main/docs/reference)
+> documents each in full, and its
+> [Performance Card](https://github.com/kfox/c64cast/tree/main/docs/card)
+> is two printed pages of the same thing for the desk beside your controller.
+
+## Mapping Your Controller
+
+Every pad, knob and fader sends a numbered MIDI message. Mapping is deciding
+what c64cast does when each one arrives. There are two ways to do it, and they
+work together: a wizard that learns your controller, and entries you write
+yourself for the things the wizard does not cover.
+
+You need the `midi` and `wizard` features, which `[all]` in Chapter 1 already
+installed. You do not need the Commodore: all of this can be done with the
+controller and a computer.
+
+### Before You Start
+
+A few settings on the controller itself, usually changed in its maker's editor
+program, save trouble later:
+
+- **Pads and buttons should be *momentary***: on while you hold them, off when
+  you let go. Send notes if you can: c64cast can light only pads that send
+  notes, and a clip's `pad` cannot be a control change (CC). A button that sends
+  a CC works otherwise: a value of 64 or more is the press, and anything lower
+  is the release.
+- **A *latching* CC button** sends 127 on one press and 0 on the next. If yours
+  cannot be made momentary, it needs one extra setting, `latching = true`. The
+  wizard adds it for you.
+- **Knobs and faders should send CCs with absolute values**, 0 at one end and
+  127 at the other.
+- **An endless encoder set to relative** is good for one job, scrubbing a video.
+  For anything else, set it to absolute.
+- **Every control needs its own number.** Two pads sending the same note are the
+  same pad as far as c64cast can tell.
+
+### Let the Wizard Learn It
+
+Connect the controller, close any other program that is using it, and run:
 
 ```bash
 c64cast --midi-setup
 ```
 
-and c64cast asks you to move each control in turn, learning your layout and
-writing the mapping out for you.
+It goes through these steps, and you can skip any of them:
 
-The pads can also play a game a `launcher` scene is running. Each `joystick`
+1. **The port.** Pick your controller, if more than one MIDI input is connected.
+2. **Transport buttons.** For each of play, stop, record, rewind, fast-forward,
+   loop and the on-screen display, answer `y` and press the button you want, or
+   `n` to go on to the next. These work on a video scene, apart from the last.
+   For a button that sends a CC, the wizard may ask whether your finger is off
+   it, or have you press it once more. That is how it tells a momentary button
+   from a latching one.
+3. **Knobs and faders.** Answer `y`, then sweep one all the way from end to end.
+   Repeat for each, and answer `n` when you have done them all.
+4. **What each knob does.** Pick a target for each from a list. The names
+   beginning `mode.` adjust the color pipeline, `effect.` the first effect,
+   `source.` the generator, and `scene.` an oscilloscope.
+5. **Scene-jump pads.** Press a pad, then type the number of the scene it should
+   jump to. The first scene in the playlist is 0.
+6. **Review.** Remove anything that came out wrong, then choose **Save these**.
+   CC buttons are marked `(momentary)` or `(latching)`, except rewind and
+   fast-forward, which do not take the `latching` setting.
+7. **Pad lights.** If your controller has pads that can be lit by notes, pick the
+   output port that lights them.
+
+As it learns each control, it prints what the control sent:
+
+```
+    learned note 36 → transport.play_pause
+    learned cc 20 → transport.stop (latching)
+    learned CC 21 (absolute knob)
+```
+
+The result is saved as a *profile* for that controller. Any playlist with
+`[midi_control]` enabled picks it up when that controller is connected, so
+there is nothing to copy into your files.
+
+> [!NOTE]
+> Running the wizard again for the same controller replaces the mappings it
+> saved before, so learn everything you want in one sitting. Leaving without
+> saving keeps the old ones.
+
+### What You Map by Hand
+
+The wizard does not offer these. Each is a short entry in your playlist file:
+
+| To do this | Use the action | And add |
+|---|---|---|
+| Skip to the next scene | `skip` | |
+| Change the scene's style | `cycle_style` | |
+| Pause or resume the show | `toggle_pause` | |
+| Tap the tempo | `tempo_tap` | |
+| Switch an effect on or off | `fx_toggle` | `slot`, counting from 0 |
+| Recall a video loop, or save it with **Stop** held | `loop_slot` | `slot`, counting from 1 |
+| Save a look | `look_save` | `slot`, counting from 1 |
+| Recall a look | `look_recall` | `slot`, counting from 1 |
+
+Clips have a shorter way: give the clip itself a `pad` number, as in the
+example below. Joystick and mouse mappings have
+[their own section](#playing-the-machine-from-your-pads).
+
+### Finding a Control's Number
+
+An entry needs the number the control sends. The wizard will tell you:
+
+1. Run `c64cast --midi-setup` and answer `n` until it asks
+   **Learn scene-jump pads?** Answer `y` to that, and to the next question.
+2. Press the pad, or sweep the knob from end to end. Type `0` when it asks for a
+   scene, and it prints a line such as `learned note 60 → jump scene=0`. The
+   part you want is `note 60`. A CC button's line also ends in `(momentary)` or
+   `(latching)`; ignore that for a knob.
+3. Repeat for each control, writing the numbers down.
+4. At the review, choose **Discard all**. Nothing is saved, and a profile you
+   made earlier is left alone.
+
+If you have a checkout of the source, there is a quicker way. This prints every
+message as it arrives, with the text to paste, and a summary when you press
+<kbd>CTRL</kbd>+<kbd>C</kbd>:
+
+```bash
+uv run python scripts/diags/midi_monitor.py
+```
+
+### Writing an Entry
+
+An entry says which message to listen for, and what to do about it:
+
+```toml
+[[midi_control.cc_map]]
+type = "note"           # a pad; "cc" for a knob or fader
+number = 48             # the number you found
+action = "tempo_tap"
+```
+
+For a knob, the action is `param` and the `target` is what it turns:
+
+```toml
+[[midi_control.cc_map]]
+type = "cc"
+number = 21
+action = "param"
+target = "mode.dither_strength"
+```
+
+The knob's full travel is fitted to whatever range the target has. Where a
+target is a list of choices rather than an amount, a knob picks from the list
+and a pad steps through it. Turning a knob whose target the current scene does
+not have does nothing, so one mapping can serve a whole playlist. Every target
+is listed in the Reference Guide's
+[live targets appendix](../reference/25-appendix-f-live-targets.md).
+
+A button that sends a CC is written like a pad, with `type = "cc"`. If it is a
+latching one, add `latching = true`, or it will act only on every other press:
+
+```toml
+[[midi_control.cc_map]]
+type = "cc"
+number = 20
+action = "skip"
+latching = true         # 127 on one press, 0 on the next
+```
+
+Leave `latching` out for anything that lasts while you hold it: `transport.rw`,
+`transport.ff`, `joystick`, `mouse_button`, and a clip with `launch = "gate"`.
+There a latching button starts it on one press and ends it on the next.
+
+> [!WARNING]
+> c64cast comes with a few mappings of its own: notes 36 to 39 skip, change
+> style, pause and return to the first scene, and notes 40 to 55 jump to scenes.
+> Your first `cc_map` entry switches **all** of them off. Add back the ones you
+> want. What the wizard learned stays on, and where the two disagree about a
+> control, your entry wins.
+
+### A Worked Example
+
+Say you have a pad grid with a row of knobs, and the numbers you found are notes
+60 to 65 for six pads and CCs 21 to 23 for three knobs. This file puts two clips
+on the first two pads, an effect switch on the third, tempo on the fourth, skip
+and pause on the last two, and something to turn on each knob:
+
+```toml
+[midi_control]
+enabled = true
+
+[performance]
+bpm = 120.0
+
+[[performance.clips]]
+slot = 1
+type = "generative"
+source = "tunnel"
+pad = 60                # fires on the next bar
+
+[[performance.clips]]
+slot = 2
+type = "generative"
+source = "fire"
+pad = 61
+launch = "gate"         # plays only while you hold the pad
+
+[[midi_control.cc_map]]
+type = "note"
+number = 62
+action = "fx_toggle"
+slot = 0                # the first effect
+
+[[midi_control.cc_map]]
+type = "note"
+number = 63
+action = "tempo_tap"
+
+[[midi_control.cc_map]]
+type = "note"
+number = 64
+action = "skip"
+
+[[midi_control.cc_map]]
+type = "note"
+number = 65
+action = "toggle_pause"
+
+[[midi_control.cc_map]]
+type = "cc"
+number = 21
+action = "param"
+target = "source.speed"
+
+[[midi_control.cc_map]]
+type = "cc"
+number = 22
+action = "param"
+target = "effect.decay"
+
+[[midi_control.cc_map]]
+type = "cc"
+number = 23
+action = "param"
+target = "mode.dither_strength"
+
+[[scenes]]
+type = "generative"
+source = "plasma"
+effects = ["trails"]    # what the third pad switches
+duration_s = 0          # stay here until told otherwise
+```
+
+Change the numbers to yours, save it as `live.toml`, and check it before you
+play it. This needs neither the controller nor the Commodore, and it names the first
+entry it cannot use:
+
+```bash
+c64cast --config live.toml --doctor --skip-probe
+```
+
+You can also edit the entries in [the browser console](#the-browser-console),
+in the *Source* tab of its editor. The console has no learn button of its own,
+so find the numbers first. A running show does not pick up changed mappings;
+stop it and start it again.
+
+### If a Control Does Nothing
+
+Work down this list:
+
+- **Is the right port open?** When the show starts, the log says
+  `midi_control: opened MIDI port` and a name. If it is not your controller, set
+  `port`.
+- **Is another program holding the controller?** On some systems only one
+  program can open it at a time.
+- **Is the number right?** Many controllers have several banks or presets, and
+  each sends different numbers.
+- **Does this scene have that target?** `source.speed` does nothing during a
+  video, and `effect.decay` needs an effect that has it.
+- **Does it work only on every other press?** The button is latching. Add
+  `latching = true` to its entry, or run the wizard again.
+- **Is something else using that note?** A clip's `pad` gives way to any other
+  mapping of the same note, including the ones c64cast comes with.
+
+### Playing the Machine From Your Pads
+
+Your pads can play a game that a `launcher` scene is running. Each `joystick`
 mapping holds one direction or the fire button for as long as the pad is down:
 
 ```toml
@@ -127,16 +405,6 @@ input = "left"        # left, right, middle
 ```
 
 The mouse is on control port 1, so keep any `joystick` mappings on port 2.
-
-> [!TIP]
-> There is more here than one section can cover: a tempo and beat grid, a
-> clip-launch grid with lit pads on controllers that support it, and a layerable
-> effect chain. You can also drive the whole thing from a phone across the room —
-> that is [The Browser Console](#the-browser-console), later in this chapter. The
-> [Programmer's Reference Guide](https://github.com/kfox/c64cast/tree/main/docs/reference)
-> documents each in full, and its
-> [Performance Card](https://github.com/kfox/c64cast/tree/main/docs/card)
-> is two printed pages of the same thing for the desk beside your controller.
 
 ## Controlling It From Other Things
 
