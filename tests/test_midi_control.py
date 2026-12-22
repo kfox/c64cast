@@ -1004,6 +1004,171 @@ class ClockPortWatchTests(_MidiControlTestCase):
         self.assertFalse(listener._clock_port_watch.is_running())
 
 
+class ScrubFromAControlWithNoReleaseTests(_MidiControlTestCase):
+    """MMC and program change send one message per press and nothing on letting
+    go, so the second press is the only thing that can end their rw/ff."""
+
+    CC_MAP = [
+        {"type": "mmc", "number": 0x05, "action": "transport.rw"},
+        {"type": "mmc", "number": 0x04, "action": "transport.ff"},
+        {"type": "pc", "number": 7, "action": "transport.ff"},
+        {"type": "note", "number": 43, "action": "transport.ff"},
+    ]
+    MMC_RW = mido.Message("sysex", data=(0x7F, 0x7F, 0x06, 0x05))
+    MMC_FF = mido.Message("sysex", data=(0x7F, 0x7F, 0x06, 0x04))
+    PC_FF = mido.Message("program_change", program=7)
+    NOTE_FF = mido.Message("note_on", note=43, velocity=100)
+    NOTE_FF_UP = mido.Message("note_off", note=43)
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.pl = _fake_playlist("system")
+        self.pl.transport = TransportSession()
+        self.pl.on_card = False
+        self.pl.current = self._scene()
+        self.listener = MidiControlListener({"system": self.pl}, self.CC_MAP)
+        self.now = 1.0
+        self._tick()
+
+    @staticmethod
+    def _scene() -> Any:
+        scene = mock.MagicMock()
+        scene.transport_position.return_value = 50.0
+        return scene
+
+    def _tick(self) -> None:
+        self.now += 0.1
+        self.pl.transport.tick(self.pl, self.now)
+
+    def _press(self, msg) -> None:
+        self.listener._dispatch(msg)
+        self._tick()
+
+    def _direction(self) -> int:
+        """-1 rewinding, 1 fast-forwarding, 0 still, over the next frame."""
+        scrub = self.pl.current.transport_scrub
+        scrub.reset_mock()
+        self._tick()
+        if not scrub.called:
+            return 0
+        self.assertEqual(scrub.call_count, 1)
+        return 1 if scrub.call_args.args[0] > 50.0 else -1
+
+    def test_the_second_press_stops_the_scrub_and_the_third_starts_it(self):
+        for msg, direction in ((self.MMC_RW, -1), (self.MMC_FF, 1), (self.PC_FF, 1)):
+            with self.subTest(msg=msg):
+                self._press(msg)
+                self.assertEqual(self._direction(), direction)
+                self._press(msg)
+                self.assertEqual(self._direction(), 0)
+                self._press(msg)
+                self.assertEqual(self._direction(), direction)
+                self._press(msg)
+
+    def test_the_stopped_scrub_settles_on_its_exact_position(self):
+        self._press(self.MMC_FF)
+        self._press(self.MMC_FF)
+        self._tick()
+        self._tick()
+        self.pl.current.transport_settle.assert_called_once_with()
+
+    def test_the_other_direction_switches_and_then_stops_on_its_own_second_press(self):
+        for first, second, direction in (
+            (self.MMC_FF, self.MMC_RW, -1),
+            (self.MMC_RW, self.MMC_FF, 1),
+        ):
+            with self.subTest(second=second):
+                self._press(first)
+                self._press(second)
+                self.assertEqual(self._direction(), direction)
+                self._press(second)
+                self.assertEqual(self._direction(), 0)
+
+    def test_two_controls_on_one_action_share_the_scrub(self):
+        self._press(self.MMC_FF)
+        self._press(self.PC_FF)
+        self.assertEqual(self._direction(), 0)
+
+    def test_a_note_takes_over_the_scrub_and_its_release_ends_it(self):
+        self._press(self.MMC_FF)
+        self._press(self.NOTE_FF)
+        self.assertEqual(self._direction(), 1)
+        self._press(self.NOTE_FF_UP)
+        self.assertEqual(self._direction(), 0)
+
+    def test_a_note_that_took_over_the_scrub_keeps_it_across_a_scene_change(self):
+        self._press(self.MMC_FF)
+        self._press(self.NOTE_FF)
+        self.pl.current = self._scene()
+        self.assertEqual(self._direction(), 1)
+
+    def test_a_held_note_direction_switches_a_scrub_the_other_way(self):
+        self._press(self.MMC_RW)
+        self._press(self.NOTE_FF)
+        self.assertEqual(self._direction(), 1)
+
+    def test_a_held_note_still_repeats_without_stopping(self):
+        self._press(self.NOTE_FF)
+        self._press(self.NOTE_FF)
+        self.assertEqual(self._direction(), 1)
+
+    def test_a_scene_change_ends_the_scrub_and_the_next_press_starts_one(self):
+        self._press(self.MMC_FF)
+        self.pl.current = self._scene()
+        self.assertEqual(self._direction(), 0)
+        self._press(self.MMC_FF)
+        self.assertEqual(self._direction(), 1)
+
+    def test_the_up_next_card_ends_the_scrub_even_when_the_same_scene_returns(self):
+        scene = self.pl.current
+        self._press(self.MMC_FF)
+        self.pl.current, self.pl.on_card = mock.MagicMock(), True
+        self._tick()
+        self.pl.current, self.pl.on_card = scene, False
+        self.assertEqual(self._direction(), 0)
+
+    def test_a_press_with_no_video_on_screen_starts_nothing_later(self):
+        scene = self.pl.current
+        for current, on_card in ((None, False), (mock.MagicMock(), True)):
+            with self.subTest(on_card=on_card):
+                self.pl.current, self.pl.on_card = current, on_card
+                self._press(self.MMC_FF)
+                self.pl.current, self.pl.on_card = scene, False
+                self.assertEqual(self._direction(), 0)
+
+    def test_unplugging_ends_the_scrub_and_the_next_press_starts_one(self):
+        self.listener._opened_port_name = "Deck MIDI 1"
+        self._press(self.MMC_FF)
+        with (
+            mock.patch.object(_midi, "mido") as fake,
+            self.assertLogs("c64cast.control.midi_control", level="WARNING"),
+        ):
+            fake.get_input_names.return_value = []
+            self.listener._port_watch.check()
+        self._tick()
+        self.assertEqual(self._direction(), 0)
+        self._press(self.MMC_FF)
+        self.assertEqual(self._direction(), 1)
+
+    def test_a_console_release_ends_the_scrub_and_the_next_press_starts_one(self):
+        self._press(self.MMC_FF)
+        self.pl.transport.enqueue(TransportEvent(action="ff", pressed=False))
+        self._tick()
+        self.assertEqual(self._direction(), 0)
+        self._press(self.MMC_FF)
+        self.assertEqual(self._direction(), 1)
+
+    def test_a_lapsed_console_hold_leaves_the_next_press_starting_one(self):
+        self._press(self.MMC_FF)
+        self.pl.transport.enqueue(TransportEvent(action="ff", leased=True))
+        self._tick()
+        self.now += 5.0
+        self._tick()
+        self.assertEqual(self._direction(), 0)
+        self._press(self.MMC_FF)
+        self.assertEqual(self._direction(), 1)
+
+
 class TransportDispatchTests(_MidiControlTestCase):
     """transport.* actions enqueue a TransportEvent on pl.transport instead
     of mutating scene state directly on the MIDI reader thread — see

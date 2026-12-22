@@ -520,14 +520,14 @@ _RAMP_DOUBLE_S = 0.75
 # Relative jog: media-seconds moved per encoder tick.
 _JOG_SECONDS_PER_TICK = 1.0
 
-_HOLD_ACTIONS = ("rw", "ff")
+HOLD_ACTIONS = ("rw", "ff")
 # A scrub that has gone this long without a step is over, and its position is
 # sought exactly.
 _SCRUB_SETTLE_S = 0.15
 
 # Record/Stop are single-button hold-tracked modifiers for the loop_slot pad
 # chords (Stop-held+pad = save, Record-held+pad = clear) — distinct from
-# _HOLD_ACTIONS above. A held flag auto-expires after this many seconds even
+# HOLD_ACTIONS above. A held flag auto-expires after this many seconds even
 # with no release, because an MMC-sourced Record/Stop press never generates a
 # release event at all, and one such press would otherwise wedge every later
 # pad press as a chord for the rest of the session.
@@ -570,7 +570,11 @@ class TransportEvent:
     ``leased`` marks an rw/ff press from a surface that repeats it while held
     (the web console): the hold lapses ``_HOLD_LEASE_S`` after the last one,
     since a closed tab never sends the release. A MIDI hold is not leased: the
-    MIDI listener sends the release itself when the controller is unplugged."""
+    MIDI listener sends the release itself when the controller is unplugged.
+    ``toggle`` marks an rw/ff press from a control that never sends a release
+    (MMC, program change): it stops a scrub already running in that direction,
+    and otherwise starts one that lasts until the next such press or until its
+    scene leaves the screen."""
 
     action: str
     pressed: bool = True
@@ -581,6 +585,7 @@ class TransportEvent:
     save: bool | None = None
     clear: bool | None = None
     leased: bool = False
+    toggle: bool = False
 
 
 def _decode_relative_jog(value: int) -> int:
@@ -618,6 +623,8 @@ class TransportSession:
         self._held: dict[str, float] = {}
         # action name -> time of the last press of a leased hold.
         self._lease_renewed: dict[str, float] = {}
+        # action name -> the scene a toggled hold started on.
+        self._toggled_on: dict[str, Any] = {}
         self._last_tick: float | None = None
         # Record/Stop hold state for the loop_slot pad chords — wall-time the
         # button was pressed, or None when released/expired.
@@ -663,6 +670,7 @@ class TransportSession:
         ``scene.process_frame``."""
         dt = now - self._last_tick if self._last_tick is not None else 0.0
         self._last_tick = now
+        self._end_toggled_holds_off_screen(pl)
         while self._queue:
             self._dispatch(pl, self._queue.popleft(), now)
         self._expire_leases(now)
@@ -686,23 +694,44 @@ class TransportSession:
     def _expire_leases(self, now: float) -> None:
         for action, renewed in list(self._lease_renewed.items()):
             if now - renewed > _HOLD_LEASE_S:
-                del self._lease_renewed[action]
-                self._held.pop(action, None)
+                self._end_hold(action)
+
+    def _end_toggled_holds_off_screen(self, pl: Playlist) -> None:
+        for action, scene in list(self._toggled_on.items()):
+            if pl.current is not scene:
+                self._end_hold(action)
+
+    def _end_hold(self, action: str) -> None:
+        self._held.pop(action, None)
+        self._lease_renewed.pop(action, None)
+        self._toggled_on.pop(action, None)
+
+    def _press_hold(self, pl: Playlist, event: TransportEvent, now: float) -> None:
+        action = event.action
+        for other in [a for a in self._toggled_on if a != action]:
+            self._end_hold(other)
+        if event.toggle:
+            if action in self._held:
+                self._end_hold(action)
+                return
+            self._toggled_on[action] = pl.current
+        else:
+            self._toggled_on.pop(action, None)
+        self._held.setdefault(action, now)
+        if event.leased:
+            self._lease_renewed[action] = now
+        else:
+            self._lease_renewed.pop(action, None)
 
     def _dispatch(self, pl: Playlist, event: TransportEvent, now: float) -> None:
-        if event.action in _HOLD_ACTIONS:
-            # Hold bookkeeping happens regardless of whether a scene is
+        if event.action in HOLD_ACTIONS:
+            # A button physically held is tracked whether or not a scene is
             # currently on screen — if one becomes current mid-hold, the
             # ramp in tick() picks it up from wherever the hold started.
             if event.pressed:
-                self._held.setdefault(event.action, now)
-                if event.leased:
-                    self._lease_renewed[event.action] = now
-                else:
-                    self._lease_renewed.pop(event.action, None)
+                self._press_hold(pl, event, now)
             else:
-                self._held.pop(event.action, None)
-                self._lease_renewed.pop(event.action, None)
+                self._end_hold(event.action)
             return
         # Record/Stop chord bookkeeping — same "survives no current scene" rule
         # as rw/ff above, but these ALSO have a one-shot press action, so they

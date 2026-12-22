@@ -249,7 +249,9 @@ latching = true         # 127 on one press, 0 on the next
 
 Leave `latching` out for anything that lasts while you hold it: `transport.rw`,
 `transport.ff`, `joystick`, `mouse_button`, and a clip with `launch = "gate"`.
-There a latching button starts it on one press and ends it on the next.
+There a latching button starts it on one press and ends it on the next. So does
+a transport button that sends MMC, or a program change, mapped to `transport.rw`
+or `transport.ff`: neither message says when you let go.
 
 > [!WARNING]
 > c64cast comes with a few mappings of its own: notes 36 to 39 skip, change

@@ -77,7 +77,8 @@ releases.
 | `loop_slot` + **Record** | Clear it |
 
 MMC frames have no release, so they cannot hold a chord. Map these to notes or
-momentary `cc` buttons.
+momentary `cc` buttons. `rw` and `ff` on an `mmc` or `pc` start on one press and
+stop on the next.
 
 ## Pad Lights
 

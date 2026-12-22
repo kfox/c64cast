@@ -487,6 +487,8 @@ A **latching** button sends 127 on one press and 0 on the next, with nothing on 
 
 > **MMC has no release concept at all.** A SysEx frame always dispatches `pressed=True, value=127`, since `_dispatch`'s sysex branch has no note-off equivalent. So an MMC-mapped Record or Stop still fires its one-shot action correctly, but cannot reliably drive the pad chords — those need a `note` or a momentary `cc` mapping. `TransportSession`'s `_CHORD_HOLD_WINDOW_S` auto-expiry keeps this from wedging future presses; it just can't make MMC-sourced holds meaningful.
 
+`transport.rw`/`ff` do nothing but last until a release, so from a kind that has none (`_KINDS_WITHOUT_RELEASE`: `pc` and `mmc`) the listener marks the press `TransportEvent.toggle`, and a second one stops the scrub. The listener only marks it: whether a press starts or stops is decided in `TransportSession` (below), because the scrub can end without the listener knowing, and a press counted on the listener's side would then stop nothing.
+
 **Duplicated vocabulary, pinned by a test.** `config.py` keeps its own copy — `_MIDI_ACTION_CHOICES` / `_MIDI_CC_TYPE_CHOICES` / `_MIDI_MMC_COMMAND_CHOICES`, validated in `scene_factory.validate_midi_control_cfg`. The duplication is deliberate, on the same "config stays import-light" rationale as the existing `_parse_cc_map` split, and `tests/test_midi_control.py::MidiActionChoicesDriftTest` pins the two copies together.
 
 **Side effect.** Mapping any `transport.*` action in `[midi_control].cc_map` forces `[audio].use_reu_pump` off process-wide via `cli._coerce_reu_for_transport` — see the [`scenes.py` transport note](scenes.md#videoscenes-transport-surface-midi-live-tune-phase-2) for why.
@@ -714,6 +716,8 @@ Phase 1 of the MIDI live-tune feature shipped the pieces that don't need a trans
   **Immediate actions.** `play_pause`, `loop_toggle`, and `record` dispatch immediately. `stop` does too, but its `bool` return decides whether `pl.stop_event.set()` fires (Phase 3).
 
   **The hold ramp.** `rw`/`ff` press and release update `_held: dict[str, float]`, mapping action → the wall-time the hold started. These are tracked **regardless of whether a scene is current**, so a hold starting before a scene becomes current still ramps once one does.
+
+  **A toggled hold** (`TransportEvent.toggle`, from MMC or a program change) is the exception, because no release will ever end it. `_toggled_on` records the scene it started on, and `tick` ends it before draining the queue once that scene is off screen, the "UP NEXT" card included; otherwise it would scrub through every later video. A toggle press made on the card belongs to the card, so it moves nothing and ends with it. `_press_hold` holds the rest of the rules: a toggle press stops whatever hold is running in its direction, whichever control started it; any press in the other direction ends a toggled hold, so the scrub switches rather than the two canceling out; and a press from a control that does release takes a toggled hold over, so its release ends it. Two directions physically held at once still cancel out.
 
   Each `tick()` then applies:
 

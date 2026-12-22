@@ -380,6 +380,10 @@ the rest of the scene, which is the escape valve if a splice ever misbehaves.
 > MMC frames have no release. An MMC-mapped Record or Stop still fires its
 > one-shot action, but it cannot drive the pad chords above, which need a real
 > release. Map those to notes or momentary `cc` buttons.
+>
+> With no release to end it, `rw` or `ff` on an `mmc` or a `pc` (program change)
+> starts on one press and stops on the next. Pressing the other direction
+> switches to it, and the scrub ends by itself when its scene leaves the screen.
 
 ### Learning a Controller
 

@@ -44,7 +44,7 @@ from c64cast._wire_log import LogThrottle
 from c64cast.hw.machine_input import JOYSTICK_INPUTS, MOUSE_BUTTONS, is_joystick_port
 
 from . import live_tune
-from .transport import TransportEvent
+from .transport import HOLD_ACTIONS, TransportEvent
 
 if TYPE_CHECKING:
     from c64cast.app.config import MidiControlCfg
@@ -53,6 +53,8 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 _CC_TYPES = ("cc", "note", "pc", "mmc")
+# One message per press and nothing on letting go.
+_KINDS_WITHOUT_RELEASE = ("pc", "mmc")
 # Mirrors config._MIDI_ACTION_CHOICES; tests/test_midi_control.py asserts the
 # two sets match.
 _ACTIONS = (
@@ -1215,6 +1217,7 @@ class MidiControlListener:
                     pressed=pressed,
                     value=value,
                     mode=mapping.mode or "rel",
+                    toggle=verb in HOLD_ACTIONS and mapping.kind in _KINDS_WITHOUT_RELEASE,
                 )
             )
             if action in _RELEASE_AWARE_ACTIONS:
