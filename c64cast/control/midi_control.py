@@ -387,13 +387,14 @@ def classify_message(msg: Any) -> tuple[str, int, int, bool] | None:
     return None
 
 
-def _matching_profile_store(opened_port_name: str, profiles_dir: Path) -> Any:
+def matching_profile_store(opened_port_name: str, profiles_dir: Path) -> Any:
     """Return the :class:`~c64cast.control.transport.ControllerProfileStore` whose learned
     port name matches the currently-opened MIDI port (case-insensitive substring,
     either direction — OS port names sometimes gain/lose an index suffix between
     runs). The port's own name wins outright, then the most-specific match
-    (longest stored port name); no match → None. Shared by the mapping and LED-feedback profile loaders so both resolve
-    the *same* profile for a port."""
+    (longest stored port name); no match → None. Shared by the mapping and
+    LED-feedback profile loaders and the web console, so all resolve the *same*
+    profile for a port."""
     from .transport import ControllerProfileStore
 
     opened = opened_port_name.lower()
@@ -417,8 +418,8 @@ def _matching_profile_store(opened_port_name: str, profiles_dir: Path) -> Any:
 
 def _find_profile_for_port(opened_port_name: str, profiles_dir: Path) -> list[dict[str, Any]]:
     """The cc_map mappings contributed by the profile matching `opened_port_name`
-    (see :func:`_matching_profile_store`); ``[]`` when none matches."""
-    store = _matching_profile_store(opened_port_name, profiles_dir)
+    (see :func:`matching_profile_store`); ``[]`` when none matches."""
+    store = matching_profile_store(opened_port_name, profiles_dir)
     return store.mappings() if store is not None else []
 
 
@@ -440,7 +441,7 @@ def _load_profile_feedback(
     if controller_profile == "auto":
         if not opened_port_name:
             return {}
-        store = _matching_profile_store(opened_port_name, base)
+        store = matching_profile_store(opened_port_name, base)
     else:
         store = ControllerProfileStore(base / f"{controller_profile}.json")
     return store.feedback() if store is not None else {}
@@ -552,6 +553,14 @@ class FeedbackMap:
         range mido accepts for it — a channel, or a velocity."""
         top = _MIDI_CHANNEL_MAX if field == "channel" else _MIDI_DATA_MAX
         return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= top
+
+    @classmethod
+    def settings(cls) -> list[tuple[str, int, int]]:
+        """Every field as ``(name, highest value, default)``."""
+        return [
+            (k, _MIDI_CHANNEL_MAX if k == "channel" else _MIDI_DATA_MAX, getattr(cls(), k))
+            for k in _FEEDBACK_KEYS
+        ]
 
     def to_dict(self) -> dict[str, int]:
         return {k: getattr(self, k) for k in _FEEDBACK_KEYS}
@@ -669,6 +678,10 @@ class MidiControlListener:
         # (id(playlist), what holds it, which one) -> the call that releases it
         self._held_inputs: dict[tuple[int, int | str, int | str], Callable[[], None]] = {}
         self._held_inputs_lock = threading.Lock()
+        self._borrower: Callable[[Any], None] | None = None
+        # Held across a dispatch, so a press already under way is noted as held
+        # before `lend` releases what is.
+        self._borrower_lock = threading.Lock()
         # Reader thread only, so unlocked.
         self._pad_axes: dict[tuple[int, int], _PadAxis] = {}
         self._warned_channels: set[int] = set()
@@ -700,6 +713,23 @@ class MidiControlListener:
         self._led_state: dict[int, int] = {}
         self._led_clip_pads: list[tuple[int, int]] = []  # (note, clip slot)
         self._led_fx_pads: list[tuple[int, int]] = []  # (note, effect layer)
+
+    @property
+    def opened_port(self) -> str | None:
+        """The input port the control surface was opened on; None before
+        :meth:`start`."""
+        return self._opened_port_name
+
+    def lend(self, borrower: Callable[[Any], None]) -> None:
+        """Hand `borrower` every message but the clock until :meth:`reclaim`.
+        What is held down is released, since its release now goes elsewhere."""
+        with self._borrower_lock:
+            self._borrower = borrower
+        self._release_held_inputs()
+
+    def reclaim(self) -> None:
+        with self._borrower_lock:
+            self._borrower = None
 
     def _open_port(self) -> None:
         self._midi_port, self._opened_port_name = open_input_port(
@@ -1089,6 +1119,13 @@ class MidiControlListener:
     def _dispatch(self, msg: Any) -> None:
         if self._feed_tempo(msg):
             return
+        with self._borrower_lock:
+            if self._borrower is not None:
+                self._borrower(msg)
+            else:
+                self._act_on(msg)
+
+    def _act_on(self, msg: Any) -> None:
         classified = classify_message(msg)
         if classified is None:
             return  # pitchwheel, non-MMC sysex, unmapped real-time, etc.

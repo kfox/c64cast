@@ -564,6 +564,12 @@ class IntrospectionDocumentTest(unittest.TestCase):
             "overlays": (introspect.OverlayDoc, doc["overlays"]),
             "modes": (introspect.ModeDoc, doc["modes"]),
             "live_targets": (introspect.LiveTargetDoc, doc["live_targets"]),
+            "midi_actions": (introspect.MidiActionDoc, doc["midi_actions"]),
+            "midi_types": (introspect.MidiTypeDoc, doc["midi_types"]),
+            "midi_fields": (
+                introspect.MidiFieldDoc,
+                next(a["fields"] for a in doc["midi_actions"] if a["fields"]),
+            ),
             "fields": (introspect.FieldDoc, doc["sections"][0]["fields"]),
             "params": (
                 introspect.ParamDoc,
@@ -573,6 +579,71 @@ class IntrospectionDocumentTest(unittest.TestCase):
         for key, (doc_type, rows) in entries.items():
             expected = {f.name for f in dataclasses.fields(doc_type)}
             self.assertLessEqual(expected, set(rows[0]), key)
+
+
+class MidiActionDocTest(unittest.TestCase):
+    """The mapping form offers what these docs say, so they are held to the
+    check a saved mapping has to pass."""
+
+    @staticmethod
+    def _sample(field: introspect.MidiFieldDoc) -> object:
+        if field.kind == "target":
+            return introspect.live_targets()[0].target
+        if field.kind == "choice":
+            return field.choices[-1]
+        if field.kind == "bool":
+            return True
+        return field.hi if field.hi is not None else int(field.lo or 0)
+
+    def _entry(self, action: introspect.MidiActionDoc, kind: str) -> dict:
+        number = {t.name: t.numbers for t in introspect.midi_types()}[kind] or (1,)
+        fields = {f.name: self._sample(f) for f in action.fields}
+        return {"type": kind, "number": number[0], "action": action.name, **fields}
+
+    @staticmethod
+    def _accepted(entry: dict) -> bool:
+        cfg = cfgmod.MidiControlCfg(enabled=True, cc_map=[entry])
+        try:
+            scene_factory.validate_midi_control_cfg(cfg)
+        except cfgmod.ConfigError:
+            return False
+        return True
+
+    def test_every_action_is_described(self):
+        names = [a.name for a in introspect.midi_actions()]
+        self.assertCountEqual(names, cfgmod._MIDI_ACTION_CHOICES)
+
+    def test_the_documented_types_are_the_accepted_ones(self):
+        for action in introspect.midi_actions():
+            for kind in cfgmod._MIDI_CC_TYPE_CHOICES:
+                with self.subTest(action=action.name, kind=kind):
+                    accepted = self._accepted(self._entry(action, kind))
+                    self.assertEqual(accepted, kind in action.types)
+
+    def test_required_fields_are_required_and_the_others_are_not(self):
+        for action in introspect.midi_actions():
+            for field in action.fields:
+                with self.subTest(action=action.name, field=field.name):
+                    entry = self._entry(action, "cc")
+                    del entry[field.name]
+                    self.assertEqual(self._accepted(entry), not field.required)
+
+    def test_a_field_takes_every_choice_and_no_number_below_its_least(self):
+        for action in introspect.midi_actions():
+            for field in action.fields:
+                entry = self._entry(action, "cc")
+                for choice in field.choices:
+                    with self.subTest(action=action.name, field=field.name, choice=choice):
+                        self.assertTrue(self._accepted({**entry, field.name: choice}))
+                if field.lo is not None:
+                    with self.subTest(action=action.name, field=field.name, below=field.lo):
+                        self.assertFalse(self._accepted({**entry, field.name: int(field.lo) - 1}))
+
+    def test_latching(self):
+        for action in introspect.midi_actions():
+            with self.subTest(action=action.name):
+                entry = {**self._entry(action, "cc"), "latching": True}
+                self.assertEqual(self._accepted(entry), action.accepts_latching)
 
 
 class PaletteSwatchTest(unittest.TestCase):

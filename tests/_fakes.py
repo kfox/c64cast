@@ -1141,3 +1141,27 @@ def wait_for(condition: Callable[[], object], timeout_s: float = 2.0) -> bool:
             return False
         time.sleep(0.005)
     return True
+
+
+class FakeMidiSystem:
+    """Stands in for `mido` as the host's MIDI system: which ports it lists, and
+    every port it opened."""
+
+    def __init__(self, *inputs: str, outputs: tuple[str, ...] = ()) -> None:
+        self.inputs = list(inputs)
+        self.outputs = list(outputs)
+        self.opened: list[FakeMidiPort] = []
+        self.failure: Exception | None = None
+
+    def get_input_names(self) -> list[str]:
+        if self.failure is not None:
+            raise self.failure
+        return self.inputs
+
+    def get_output_names(self) -> list[str]:
+        return self.outputs
+
+    def open_input(self, _name: str) -> FakeMidiPort:
+        port = FakeMidiPort()
+        self.opened.append(port)
+        return port

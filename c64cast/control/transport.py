@@ -1007,7 +1007,11 @@ class ControllerProfileStore:
     def save(
         self, port: str, mappings: list[dict[str, Any]], *, feedback: dict[str, Any] | None = None
     ) -> None:
-        payload: dict[str, Any] = {"schema": self.SCHEMA, "port": port, "mappings": mappings}
+        """Replace the port, mappings and feedback, keeping any other key the
+        file already holds."""
+        payload = self._load_raw()
+        payload.pop("feedback", None)
+        payload |= {"schema": self.SCHEMA, "port": port, "mappings": mappings}
         if feedback:
             payload["feedback"] = feedback
         atomic_write_text(self._path, json.dumps(payload, indent=2, sort_keys=True))

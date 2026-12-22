@@ -600,11 +600,16 @@ shows those routes answer `503`: the machine is idle, not broken.
 | `PATCH /api/configs/{path}/scenes/{index}` | Reorder a scene |
 | `DELETE /api/configs/{path}/scenes/{index}` | Remove a scene — refused for the last one |
 | `POST /api/configs/{path}/validate` | Check text without saving it — or, with no text, check the file as it stands on disk |
-| `GET /api/introspect` | Every configuration section, scene type, overlay, display mode and live target, as JSON |
+| `GET /api/introspect` | Every configuration section, scene type, overlay, display mode, live target and MIDI action, as JSON |
 | `GET /api/library` | Favorites and recently-launched configurations |
 | `POST /api/library/favorites` | Star or unstar a configuration |
 | `GET /api/media` | Media a `file =` field could name — browsable by kind, with an optional search |
 | `PUT /api/media/{name}` | Upload a file, streamed straight to disk |
+| `GET /api/midi` | The host's MIDI ports, and each controller's saved profile — full token only |
+| `PUT /api/midi/profile` | Save a controller's profile, checked the way a `cc_map` is |
+| `POST /api/midi/learn` | Start listening to a controller — one browser at a time |
+| `POST /api/midi/learn/{id}` | What was heard so far; polling this keeps the session open |
+| `DELETE /api/midi/learn/{id}` | Stop listening and give the port back |
 | `GET /api/screen` | Which systems can show a picture, without starting anything |
 | `GET /api/screen.png` | One still frame of the machine's actual screen |
 | `GET /api/screen/stream` | The screen as a live `multipart/x-mixed-replace` stream, which one `<img>` renders with no script |
