@@ -288,8 +288,7 @@ class _FakeQ:
         return _Resp(self._write_path if "Write to" in label else ans)
 
     def confirm(self, label, default=False, instruction=None):
-        v = self._answer(label)
-        return _Resp(v if isinstance(v, bool) else bool(v))
+        return _Resp(self._answer(label))
 
     def checkbox(self, label, choices=None, instruction=None):
         return _Resp(self._answer(label, choices))
@@ -308,6 +307,32 @@ class PromptAudioBackendTest(unittest.TestCase):
         self.assertEqual(
             self._ask("auto", "32000"), {"backend": "sampler", "sampler_sample_rate": 32000}
         )
+
+
+class CtrlCTest(unittest.TestCase):
+    """questionary's ask() answers None on Ctrl-C rather than raising."""
+
+    def test_cancels_at_each_optional_scene_question(self):
+        answered = {
+            "Scene type": lambda choices: next(c for c in choices if c.startswith("webcam")),
+            "Display mode": "petscii",
+            "Scene name": "",
+            "advanced": False,
+            "Add overlays": True,
+            "Select overlays": [[]],
+        }
+        for label, canceled in (
+            ("advanced", None),
+            ("Add overlays", None),
+            ("Select overlays", [None]),
+        ):
+            with self.subTest(label=label):
+                q = _FakeQ({**answered, label: canceled}, "")
+                self.assertIsNone(wizard._prompt_one_scene(q, audio_enabled=False, ask_audio=False))
+
+    def test_cancels_at_the_interstitial_question(self):
+        q = _FakeQ({"Loop": True, "Interleave": False, "Customize": None}, "")
+        self.assertIsNone(wizard._prompt_playlist_opts(q, []))
 
 
 class FixedDisplayOverlayTest(unittest.TestCase):
