@@ -94,6 +94,23 @@ class ControllerProfileStoreTests(unittest.TestCase):
             self.assertEqual(make_controller_profile_store("鍵盤").mappings()[0]["number"], 2)
             self.assertEqual(second.path.name, "controller-2.json")
 
+    def test_relearning_updates_the_numbered_file_after_the_first_is_deleted(self):
+        with (
+            tempfile.TemporaryDirectory() as d,
+            mock.patch.object(paths, "controllers_dir", return_value=Path(d)),
+        ):
+            first = make_controller_profile_store("マイク")
+            first.save("マイク", [{"type": "note", "number": 1, "action": "skip"}])
+            make_controller_profile_store("鍵盤").save(
+                "鍵盤", [{"type": "note", "number": 2, "action": "skip"}]
+            )
+            first.path.unlink()
+            make_controller_profile_store("鍵盤").save(
+                "鍵盤", [{"type": "note", "number": 3, "action": "skip"}]
+            )
+            loaded = mc._load_profile_mappings("auto", "鍵盤", Path(d))
+            self.assertEqual([m["number"] for m in loaded], [3])
+
     def test_feedback_block_round_trip(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "grid.json"

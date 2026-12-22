@@ -929,12 +929,19 @@ def slugify_port(port_name: str) -> str:
 def controller_profile_path(port_name: str) -> Path:
     """The file holding `port_name`'s profile. Different ports can share a slug
     (every name written without Latin letters or digits does), so a file that
-    already belongs to another port is left to it and the next number taken."""
+    already belongs to another port is left to it and the next number taken.
+    The port's own numbered file is looked for first, because the user may have
+    deleted a lower one."""
     base = paths.controllers_dir()
     slug = slugify_port(port_name)
+    wanted = port_name.lower()
+    for numbered in sorted(base.glob(f"{slug}-*.json")):
+        number = numbered.stem.removeprefix(f"{slug}-")
+        if number.isdecimal() and ControllerProfileStore(numbered).port().lower() == wanted:
+            return numbered
     path = base / f"{slug}.json"
     suffix = 2
-    while ControllerProfileStore(path).port().lower() not in ("", port_name.lower()):
+    while ControllerProfileStore(path).port().lower() not in ("", wanted):
         path = base / f"{slug}-{suffix}.json"
         suffix += 1
     return path
