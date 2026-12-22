@@ -355,6 +355,91 @@ class ReviewTests(unittest.TestCase):
                 self.assertIn("(bad index)", out.getvalue())
 
 
+class LearnTransportTests(unittest.TestCase):
+    def test_the_hint_names_the_key_that_skips(self):
+        q = mock.MagicMock()
+        q.confirm.return_value.ask.return_value = False
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            midi_setup._learn_transport(q, mock.Mock())
+        self.assertIn("n skips it", out.getvalue())
+
+
+class CtrlCTests(unittest.TestCase):
+    """questionary's ask() answers None on Ctrl-C rather than raising."""
+
+    def _assert_cancels(self, step, q: mock.MagicMock) -> None:
+        with (
+            mock.patch.object(midi_setup, "_drain"),
+            mock.patch.object(midi_setup, "_read_burst", return_value=[("note", 40, 100, True)]),
+            contextlib.redirect_stdout(io.StringIO()),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            step(q)
+
+    def test_at_the_first_question_of_each_learn_step(self):
+        for step in (
+            midi_setup._learn_transport,
+            midi_setup._learn_knobs,
+            midi_setup._learn_scene_jumps,
+        ):
+            with self.subTest(step=step.__name__):
+                q = mock.MagicMock()
+                q.confirm.return_value.ask.return_value = None
+                self._assert_cancels(lambda q, step=step: step(q, mock.Mock()), q)
+
+    def test_at_the_repeat_question_for_a_scene_jump(self):
+        q = mock.MagicMock()
+        q.confirm.return_value.ask.side_effect = [True, None]
+        self._assert_cancels(lambda q: midi_setup._learn_scene_jumps(q, mock.Mock()), q)
+
+    def test_at_the_scene_index(self):
+        q = mock.MagicMock()
+        q.confirm.return_value.ask.side_effect = [True, True, False]
+        q.text.return_value.ask.return_value = None
+        self._assert_cancels(lambda q: midi_setup._learn_scene_jumps(q, mock.Mock()), q)
+
+    def test_at_a_knob_target(self):
+        q = mock.MagicMock()
+        q.select.return_value.ask.return_value = None
+        self._assert_cancels(lambda q: midi_setup._bind_knobs(q, [(21, False)]), q)
+
+    def test_at_each_feedback_question_the_saved_feedback_is_kept(self):
+        saved = {"port": "Launchpad", "loaded": 7}
+        mappings = [midi_setup.build_jump_entry("note", 40, 0)]
+        for confirms, port, velocity in (
+            ([None], "Launchpad", "1"),
+            ([True, None], "Launchpad", "1"),
+            ([True, False], None, "1"),
+            ([True, True], "Launchpad", None),
+        ):
+            with self.subTest(confirms=confirms, port=port, velocity=velocity):
+                q = mock.MagicMock()
+                q.confirm.return_value.ask.side_effect = confirms
+                q.select.return_value.ask.return_value = port
+                q.text.return_value.ask.return_value = velocity
+                store = mock.Mock()
+                store.feedback.return_value = saved
+                fake_mido = mock.Mock()
+                fake_mido.get_output_names.return_value = ["Launchpad"]
+                with (
+                    mock.patch.object(midi_setup, "MIDI_AVAILABLE", True),
+                    mock.patch.object(midi_setup, "mido", fake_mido),
+                    mock.patch.object(midi_setup, "_ensure_questionary", return_value=q),
+                    mock.patch.object(midi_setup, "_pick_port", return_value="Launchpad"),
+                    mock.patch.object(
+                        midi_setup, "make_controller_profile_store", return_value=store
+                    ),
+                    mock.patch.object(midi_setup, "_learn_transport", return_value=mappings),
+                    mock.patch.object(midi_setup, "_learn_knobs", return_value=[]),
+                    mock.patch.object(midi_setup, "_learn_scene_jumps", return_value=[]),
+                    mock.patch.object(midi_setup, "_review", return_value=mappings),
+                    contextlib.redirect_stdout(io.StringIO()),
+                ):
+                    self.assertEqual(midi_setup.run_setup(), 0)
+                store.save.assert_called_once_with("Launchpad", mappings, feedback=saved)
+
+
 class LearnSceneJumpsTests(unittest.TestCase):
     def test_a_negative_scene_index_is_reported_and_not_learned(self):
         q = mock.MagicMock()
@@ -392,7 +477,7 @@ class LearnFeedbackTests(unittest.TestCase):
     def test_a_non_number_keeps_the_default_rather_than_the_previous_answer(self):
         q = mock.MagicMock()
         q.confirm.return_value.ask.return_value = True
-        q.text.return_value.ask.side_effect = ["5", "not a number", None, None, None]
+        q.text.return_value.ask.side_effect = ["5", "not a number", "21", "21", "0"]
         out = io.StringIO()
         with (
             mock.patch.object(midi_setup, "_pick_output_port", return_value=None),
@@ -407,7 +492,7 @@ class LearnFeedbackTests(unittest.TestCase):
     def test_only_the_velocity_prompts_say_velocity(self):
         q = mock.MagicMock()
         q.confirm.return_value.ask.return_value = True
-        q.text.return_value.ask.return_value = None
+        q.text.return_value.ask.return_value = "0"
         out = io.StringIO()
         with (
             mock.patch.object(midi_setup, "_pick_output_port", return_value=None),

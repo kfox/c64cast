@@ -362,7 +362,9 @@ about, sweep each knob, pick each knob's target from a list generated from the
 same registry Appendix F is, and optionally teach it how your grid lights its
 pads. Endless encoders are detected by their value pattern and offered as a jog
 control. It needs the `midi` and `wizard` extras, and it runs instead of
-playback.
+playback. The User's Guide walks through it, and through finding a control's
+number and writing the entries the wizard does not offer, in
+[Mapping Your Controller](../guide/08-going-further.md#mapping-your-controller).
 
 `[midi_control].controller_profile` then layers that profile in. `"auto"` picks
 the profile whose learned port name matches the port that opened; `"off"` ignores
