@@ -365,6 +365,46 @@ class LearnTransportTests(unittest.TestCase):
         self.assertIn("n skips it", out.getvalue())
 
 
+class CtrlCTests(unittest.TestCase):
+    """questionary's ask() answers None on Ctrl-C rather than raising."""
+
+    def _assert_cancels(self, step, q: mock.MagicMock) -> None:
+        with (
+            mock.patch.object(midi_setup, "_drain"),
+            mock.patch.object(midi_setup, "_read_burst", return_value=[("note", 40, 100, True)]),
+            contextlib.redirect_stdout(io.StringIO()),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            step(q)
+
+    def test_at_the_first_question_of_each_learn_step(self):
+        for step in (
+            midi_setup._learn_transport,
+            midi_setup._learn_knobs,
+            midi_setup._learn_scene_jumps,
+        ):
+            with self.subTest(step=step.__name__):
+                q = mock.MagicMock()
+                q.confirm.return_value.ask.return_value = None
+                self._assert_cancels(lambda q, step=step: step(q, mock.Mock()), q)
+
+    def test_at_the_repeat_question_for_a_scene_jump(self):
+        q = mock.MagicMock()
+        q.confirm.return_value.ask.side_effect = [True, None]
+        self._assert_cancels(lambda q: midi_setup._learn_scene_jumps(q, mock.Mock()), q)
+
+    def test_at_the_scene_index(self):
+        q = mock.MagicMock()
+        q.confirm.return_value.ask.side_effect = [True, True, False]
+        q.text.return_value.ask.return_value = None
+        self._assert_cancels(lambda q: midi_setup._learn_scene_jumps(q, mock.Mock()), q)
+
+    def test_at_a_knob_target(self):
+        q = mock.MagicMock()
+        q.select.return_value.ask.return_value = None
+        self._assert_cancels(lambda q: midi_setup._bind_knobs(q, [(21, False)]), q)
+
+
 class LearnSceneJumpsTests(unittest.TestCase):
     def test_a_negative_scene_index_is_reported_and_not_learned(self):
         q = mock.MagicMock()

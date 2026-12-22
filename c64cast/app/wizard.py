@@ -533,7 +533,10 @@ def _prompt_one_scene(
                 scene_fields["audio"] = False
         audio_for_overlays = bool(audio_enabled) and scene_fields.get("audio") is not False
 
-    if q.confirm(f"Configure advanced {scene_type} options?", default=False).ask():
+    advanced = q.confirm(f"Configure advanced {scene_type} options?", default=False).ask()
+    if advanced is None:
+        return None
+    if advanced:
         adv = _prompt_scene_fields(q, scene_type)
         if adv is None:
             return None
@@ -545,10 +548,15 @@ def _prompt_one_scene(
         if display_for_overlays
         else []
     )
-    if candidates and q.confirm("Add overlays?", default=False).ask():
+    add_overlays = q.confirm("Add overlays?", default=False).ask() if candidates else False
+    if add_overlays is None:
+        return None
+    if add_overlays:
         labels = {f"{ov.name}  —  {ov.help}": ov for ov in candidates}
         picked = q.checkbox("Select overlays (space to toggle)", choices=list(labels)).ask()
-        for lbl in picked or []:
+        if picked is None:
+            return None
+        for lbl in picked:
             ov = labels[lbl]
             params = _prompt_overlay_params(q, ov)
             if params is None:
@@ -719,7 +727,10 @@ def _prompt_playlist_opts(
         playlist["interleave_videos"] = True
         playlist["videos_dir"] = videos_dir.strip()
 
-    if q.confirm("Customize the 'UP NEXT' interstitial?", default=False).ask():
+    customize = q.confirm("Customize the 'UP NEXT' interstitial?", default=False).ask()
+    if customize is None:
+        return None
+    if customize:
         inter = _prompt_section_fields(q, "interstitial")
         if inter is None:
             return None
