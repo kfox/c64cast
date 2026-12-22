@@ -239,9 +239,12 @@ class LearnSessionTest(LearnerTestCase):
             with (
                 self.subTest(failure=failure),
                 mock.patch.object(self.midi, "open_input", side_effect=failure),
-                self.assertRaisesRegex(PortUnavailable, "could not open"),
+                self.assertLogs("c64cast.control.midi_learn", "WARNING") as logs,
+                self.assertRaisesRegex(PortUnavailable, "could not open") as refused,
             ):
                 self.start()
+            self.assertNotIn(str(failure), str(refused.exception))
+            self.assertIn(str(failure), logs.output[0])
 
     def test_without_the_midi_extra(self) -> None:
         with (

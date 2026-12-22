@@ -361,8 +361,10 @@ def _opener(port_name: str, show: ShowState) -> Callable[[Callable[[Any], None]]
                 raise PortUnavailable("that controller is not connected to the host any more")
             return _OpenedPort(mido.open_input(port_name), hear)
         except PORT_ERRORS as e:
+            log.warning("could not open the MIDI port %r: %s", port_name, e)
             raise PortUnavailable(
-                f"the host could not open that MIDI port; another program may be using it ({e})"
+                "the host could not open that MIDI port; another program may be using it, "
+                "and the host's log has the reason"
             ) from e
 
     return open_source
