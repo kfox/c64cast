@@ -189,9 +189,9 @@ export interface OverlayDoc {
   params: ParamDoc[];
 }
 
-/** `GET /api/introspect`. `modes` and `live_targets` arrive too and stay
- *  untyped here: the Tune panel reads the resolved knobs off the state feed
- *  (`LiveKnob`) instead of the unfiltered catalog. */
+/** `GET /api/introspect`. `modes` arrives too and stays untyped here.
+ *  The Tune panel reads the resolved knobs off the state feed (`LiveKnob`);
+ *  `live_targets`, the unfiltered catalog, is what a MIDI mapping picks from. */
 export interface Introspection {
   sections: SectionDoc[];
   scene_types: SceneTypeDoc[];
@@ -199,6 +199,9 @@ export interface Introspection {
   /** The sixteen C64 colors, in the host's *live* table — a host that has
    *  matched the machine's own palette offers the colors it really emits. */
   palette: Swatch[];
+  live_targets: LiveTarget[];
+  midi_actions: MidiActionDoc[];
+  midi_types: MidiTypeDoc[];
 }
 
 /** A field's loaded value. `is_default` is the same comparison
@@ -560,4 +563,99 @@ export interface UpdateState {
    *  --motd-line` agree by construction; a response without it is simply
    *  never called stale. */
   stale_after_days?: number;
+}
+
+/** One key a cc_map entry takes beside its type, number and action. */
+export interface MidiFieldDoc {
+  name: string;
+  kind: "int" | "number" | "choice" | "bool" | "target";
+  help: string;
+  required: boolean;
+  choices: (string | number)[];
+  lo: number | null;
+  hi: number | null;
+  default: unknown;
+}
+
+export interface MidiActionDoc {
+  name: string;
+  group: string;
+  help: string;
+  types: string[];
+  fields: MidiFieldDoc[];
+  accepts_latching: boolean;
+  hint: string;
+}
+
+export interface MidiTypeDoc {
+  name: string;
+  help: string;
+  /** Empty for the usual 0 to 127. */
+  numbers: number[];
+  number_names: string[];
+}
+
+export interface LiveTarget {
+  target: string;
+  group: string;
+  kind: "scalar" | "choice";
+  lo: number | null;
+  hi: number | null;
+}
+
+/** A cc_map entry, as the profile stores it. Keys the console does not know
+ *  are carried along. */
+export interface MidiMapping {
+  type: string;
+  number: number;
+  action: string;
+  latching?: boolean;
+  [key: string]: unknown;
+}
+
+export type MidiFeedback = Record<string, unknown>;
+
+export interface MidiController {
+  port: string;
+  /** The profile's file name, null while it has none. */
+  profile: string | null;
+  /** The port the profile was learned from, when that is not this one. */
+  learned_as: string;
+  mappings: MidiMapping[];
+  feedback: MidiFeedback | null;
+  problem: string | null;
+}
+
+export interface MidiPadLight {
+  name: string;
+  help: string;
+  hi: number;
+  default: number;
+}
+
+export interface MidiOverview {
+  available: boolean;
+  problem: string | null;
+  inputs: string[];
+  outputs: string[];
+  controllers: MidiController[];
+  pad_lights: MidiPadLight[];
+  /** The port the running show's controls come from. */
+  held_port: string | null;
+}
+
+export interface MidiHeard {
+  kind: string;
+  number: number;
+  value: number | null;
+  shape: "button" | "knob" | "encoder" | null;
+  latching: boolean | null;
+  ask: "finger_off" | "press_again" | null;
+}
+
+export interface MidiLearnState {
+  id: string;
+  /** Why the session is over, null while it is not. */
+  ended: string | null;
+  heard: MidiHeard | null;
 }

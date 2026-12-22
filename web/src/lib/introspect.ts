@@ -2,7 +2,10 @@ import { api } from "./api";
 import type {
   FieldDoc,
   Introspection,
+  LiveTarget,
   MediaIndex,
+  MidiActionDoc,
+  MidiTypeDoc,
   OverlayDoc,
   ParamDoc,
   SceneTypeDoc,
@@ -33,6 +36,9 @@ export class DocIndex {
   readonly sections: SectionDoc[];
   readonly sceneTypes: SceneTypeDoc[];
   readonly palette: Swatch[];
+  readonly liveTargets: LiveTarget[];
+  readonly midiActions: MidiActionDoc[];
+  readonly midiTypes: MidiTypeDoc[];
 
   readonly #sections = new Map<string, SectionDoc>();
   readonly #sceneTypes = new Map<string, SceneTypeDoc>();
@@ -44,6 +50,9 @@ export class DocIndex {
     this.sections = doc.sections;
     this.sceneTypes = doc.scene_types;
     this.palette = doc.palette ?? [];
+    this.liveTargets = doc.live_targets;
+    this.midiActions = doc.midi_actions;
+    this.midiTypes = doc.midi_types;
     for (const section of doc.sections) {
       this.#sections.set(section.name, section);
       for (const field of section.fields) this.#fields.set(`${section.name}.${field.name}`, field);

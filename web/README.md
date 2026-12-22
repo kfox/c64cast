@@ -133,9 +133,10 @@ npx vitest         # watch mode
 Mostly pure logic pulled out of a component — `*.test.ts` beside the module it
 tests, e.g. `src/lib/configListLogic.test.ts`, run without a DOM.
 `src/App.test.ts` mounts the whole shell over a fake `api`, for what only shows
-across screens: what an upload or an unsaved edit survives. Its
-`@vitest-environment happy-dom` header is what gives it a DOM, so a new
-component test needs the same line. `buildTarget.test.ts` is the one test whose subject is not logic a
+across screens: what an upload or an unsaved edit survives. `src/Midi.test.ts`
+mounts the MIDI screen the same way. Their `@vitest-environment happy-dom`
+header is what gives them a DOM, so a new component test needs the same line.
+`buildTarget.test.ts` is the one test whose subject is not logic a
 component imports: it holds `vite.config.ts` to stating a browser floor, under
 a name of its own for a reason its header gives.
 `vitest.config.ts` is deliberately separate from `vite.config.ts` — the app
@@ -152,6 +153,9 @@ build needs Tailwind and its output settings, and a test needs neither.
 | `src/lib/router.svelte.ts` | Which screen is showing, kept in the address bar |
 | `src/lib/setup.ts` | The appliance first-run form's own three-call client — the only endpoints reachable without a token |
 | `src/lib/drafts.svelte.ts` | Unsaved edits per config, held for the whole app |
+| `src/lib/midiDrafts.svelte.ts` | Unsaved MIDI mappings per controller, held for the whole app |
+| `src/lib/midiLearn.svelte.ts` | One learn session on the host, kept alive by polling |
+| `src/lib/midiMapLogic.ts` | What a MIDI mapping may hold and how it reads, as plain functions — see Testing |
 | `src/lib/configWrites.svelte.ts` | Each config's write in flight (a save, a scene change, an upload) and its outcome, held for the whole app |
 | `src/lib/configListLogic.ts` | `ConfigList`'s search/sort/name-display, as plain functions — see Testing |
 | `src/lib/debounce.ts` | Coalesce a burst of calls into one — the media picker's search-as-you-type |

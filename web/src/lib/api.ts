@@ -10,6 +10,10 @@ import type {
   LogLine,
   MediaIndex,
   MediaUploaded,
+  MidiFeedback,
+  MidiLearnState,
+  MidiMapping,
+  MidiOverview,
   SceneChanged,
   ScreenAvailability,
   SessionStatus,
@@ -84,10 +88,16 @@ async function answer<T>(response: Response): Promise<T> {
   return settle<T>(response.status, response.statusText, text);
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+async function request<T>(
+  method: string,
+  path: string,
+  body?: unknown,
+  init: RequestInit = {},
+): Promise<T> {
   // The token rides in the HttpOnly `SameSite=Strict` cookie the login
   // exchange set; nothing here ever holds it in JS.
   const response = await fetch(path, {
+    ...init,
     method,
     credentials: "same-origin",
     headers: body === undefined ? { Accept: "application/json" } : {
@@ -259,4 +269,26 @@ export const api = {
   library: () => request<LibraryState>("GET", "/api/library"),
   favorite: (ref: string, on: boolean) =>
     request<{ favorites: string[] }>("POST", "/api/library/favorites", { ref, on }),
+
+
+  /** The host's MIDI ports and the profile each controller has. Refused to a
+   *  viewer. */
+  midi: () => request<MidiOverview>("GET", "/api/midi"),
+  /** Pad lights stay as they are when `feedback` is left out. */
+  saveMidiProfile: (port: string, mappings: MidiMapping[], feedback?: MidiFeedback) =>
+    request<{ ok: boolean; profile: string }>("PUT", "/api/midi/profile", {
+      port,
+      mappings,
+      feedback,
+    }),
+  midiLearnStart: (port: string, borrow: boolean) =>
+    request<MidiLearnState>("POST", "/api/midi/learn", { port, borrow }),
+  midiLearnPoll: (id: string, said: { finger_off: boolean; forget: boolean }) =>
+    request<MidiLearnState>("POST", `/api/midi/learn/${encodeURIComponent(id)}`, said),
+  /** Sent even by a page that is closing, so the next one need not wait for
+   *  the host to notice. */
+  midiLearnStop: (id: string) =>
+    request<unknown>("DELETE", `/api/midi/learn/${encodeURIComponent(id)}`, undefined, {
+      keepalive: true,
+    }),
 };

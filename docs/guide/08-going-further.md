@@ -92,12 +92,19 @@ than one, put part of your controller's name there: `port = "launchpad"`.
 ## Mapping Your Controller
 
 Every pad, knob and fader sends a numbered MIDI message. Mapping is deciding
-what c64cast does when each one arrives. There are two ways to do it, and they
-work together: a wizard that learns your controller, and entries you write
-yourself for the things the wizard does not cover.
+what c64cast does when each one arrives. There are three ways to do it:
 
-You need the `midi` and `wizard` features, which `[all]` in Chapter 1 already
-installed. You do not need the Commodore: all of this can be done with the
+- **In the browser console**, where you press a control and pick what it does.
+  This is the easiest, and it covers every action.
+- **With a wizard in the terminal**, for the commonest actions.
+- **By hand**, in your playlist file, when a mapping belongs to one show and not
+  to the controller.
+
+The first two save the same profile, so you can start with one and carry on with
+the other. Entries you write yourself are added on top.
+
+You need the `midi` feature, and `wizard` for the terminal wizard. `[all]` in
+Chapter 1 already installed both. You do not need the Commodore: all of this can be done with the
 controller and a computer.
 
 ### Before You Start
@@ -112,7 +119,7 @@ program, save trouble later:
   is the release.
 - **A *latching* CC button** sends 127 on one press and 0 on the next. If yours
   cannot be made momentary, it needs one extra setting, `latching = true`. The
-  wizard adds it for you.
+  console and the wizard add it for you.
 - **Knobs and faders should send CCs with absolute values**, 0 at one end and
   127 at the other.
 - **An endless encoder set to relative** is good for one job, scrubbing a video.
@@ -120,9 +127,42 @@ program, save trouble later:
 - **Every control needs its own number.** Two pads sending the same note are the
   same pad as far as c64cast can tell.
 
+### Map It in the Browser Console
+
+Connect the controller to the computer that runs c64cast. That may not be the
+one you are looking at: the console on a phone maps the controller plugged into
+the host. Start the console as in [The Browser Console](#the-browser-console),
+and open its **MIDI** tab.
+
+1. **Pick the controller**, if more than one is listed. If you connected it just
+   now, press **Look again**.
+2. **Press Learn, then a button**, or turn a knob. The console says what it
+   heard, such as `Note 36` or `CC 21, a knob`. For a button that sends a CC, it
+   may ask whether your finger is off it, or have you tap it once more. That is
+   how it tells a momentary button from a latching one.
+3. **Choose an action.** Fields for whatever the action needs appear below it: a
+   parameter for a knob, a scene number, a slot. Scenes count from 0.
+4. **Press Add mapping**, then go on to the next control. Learning continues
+   until you press **Stop learning** or leave the tab.
+5. **Press Save.** Nothing is kept until you do.
+
+Everything the controller already does is in the **Mappings** list, where you can
+edit or remove it. **Enter by hand** adds a control by its number, for a
+controller that is not connected. **Pad lights** sets the colors for a controller
+whose pads can be lit by notes.
+
+A show reads its mappings when it starts. If one is running when you save, the
+console offers to restart it. If the selected configuration would not use the
+profile, for example because `[midi_control]` is off, the tab says so.
+
+> [!NOTE]
+> A running show may already be using the controller. The console asks before it
+> takes over. While you learn, the show keeps playing but ignores the
+> controller, and it answers again when you stop.
+
 ### Let the Wizard Learn It
 
-Connect the controller, close any other program that is using it, and run:
+To do it in a terminal instead, connect the controller, close any other program that is using it, and run:
 
 ```bash
 c64cast --midi-setup
@@ -163,13 +203,15 @@ The result is saved as a *profile* for that controller. Any playlist with
 there is nothing to copy into your files.
 
 > [!NOTE]
-> Running the wizard again for the same controller replaces the mappings it
-> saved before, so learn everything you want in one sitting. Leaving without
-> saving keeps the old ones.
+> Running the wizard again for the same controller replaces the mappings saved
+> before, the ones from the browser console included, so learn everything you
+> want in one sitting. Leaving without saving keeps the old ones. To change one
+> mapping and keep the rest, use the console.
 
 ### What You Map by Hand
 
-The wizard does not offer these. Each is a short entry in your playlist file:
+The console offers all of these, and the wizard offers none of them. To keep one
+in your playlist file instead, write it as a short entry:
 
 | To do this | Use the action | And add |
 |---|---|---|
@@ -188,7 +230,9 @@ example below. Joystick and mouse mappings have
 
 ### Finding a Control's Number
 
-An entry needs the number the control sends. The wizard will tell you:
+An entry needs the number the control sends. In the browser console, press
+**Learn** on the **MIDI** tab and touch the control. Cancel instead of adding a
+mapping, and nothing is saved. In a terminal, the wizard will tell you:
 
 1. Run `c64cast --midi-setup` and answer `n` until it asks
    **Learn scene-jump pads?** Answer `y` to that, and to the next question.
@@ -339,10 +383,10 @@ entry it cannot use:
 c64cast --config live.toml --doctor --skip-probe
 ```
 
-You can also edit the entries in [the browser console](#the-browser-console),
-in the *Source* tab of its editor. The console has no learn button of its own,
-so find the numbers first. A running show does not pick up changed mappings;
-stop it and start it again.
+You can also edit these entries in [the browser console](#the-browser-console),
+in the *Source* tab of its editor. Its **MIDI** tab edits the controller's
+profile and leaves the entries in your playlist files alone. A running show does
+not pick up changed mappings of either kind; stop it and start it again.
 
 ### If a Control Does Nothing
 
@@ -358,7 +402,8 @@ Work down this list:
 - **Does this scene have that target?** `source.speed` does nothing during a
   video, and `effect.decay` needs an effect that has it.
 - **Does it work only on every other press?** The button is latching. Add
-  `latching = true` to its entry, or run the wizard again.
+  `latching = true` to its entry, tick **Latching button** on the console's MIDI
+  tab, or run the wizard again.
 - **Is something else using that note?** A clip's `pad` gives way to any other
   mapping of the same note, including the ones c64cast comes with.
 
@@ -466,7 +511,7 @@ than only from the machine it runs on.
 > whatever those files describe. Treat it as the password it is. To let somebody
 > just *watch*, use the read-only link described at the end of this section.
 
-### The Three Screens
+### The Four Screens
 
 **Session** is the host itself: which configuration is loaded, what the
 Commodore is doing, every playlist the host can see, and buttons to start,
@@ -514,6 +559,10 @@ grid, the effect rack, the playlist with a tap to jump straight to any scene,
 and **Tune** — the color pipeline, the generator's knobs, a scope's gain. Tune
 shows what the *current scene* actually has, so it changes shape as the show
 advances and never offers you a slider that does nothing.
+
+**MIDI** is where a controller learns what to do:
+[Map It in the Browser Console](#map-it-in-the-browser-console), earlier in this
+chapter.
 
 Live also works from the keyboard, so driving a set doesn't mean aiming a mouse
 at a pad every time. Press **?** to show or hide the list on screen:
