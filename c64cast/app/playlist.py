@@ -1163,6 +1163,7 @@ class Playlist:
             self.ensemble_coord.release_audio_claim(announced)
 
     def safe_teardown(self, scene: Scene) -> None:
+        self.transport.end_toggled_holds()
         # A disabled overlay is torn down too: disabling stops its per-frame
         # work, but what its setup hooked or started (a raster IRQ, a poll
         # thread) is still live until its teardown undoes it.

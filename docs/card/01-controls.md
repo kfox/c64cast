@@ -60,7 +60,9 @@ profile, then your own `cc_map`.
 
 A `cc_map` entry is a `type` (`note`, `cc`, `pc` or `mmc`), a `number`, an
 `action`, and for `param` a `target`. A `mouse_move` entry takes one `cc` of
-an XY pad and names its `axis`, `x` or `y`.
+an XY pad and names its `axis`, `x` or `y`. A `cc` button presses at 64 and up
+and releases below; one that sends 127 and 0 on alternate presses takes
+`latching = true`, except on a hold.
 
 ## Pad Chords
 
@@ -74,7 +76,9 @@ releases.
 | `loop_slot` + **Stop** | Save the current loop into it |
 | `loop_slot` + **Record** | Clear it |
 
-MMC frames have no release, so they cannot hold a chord. Map these to notes.
+MMC frames have no release, so they cannot hold a chord. Map these to notes or
+momentary `cc` buttons. `rw` and `ff` on an `mmc` or `pc` start on one press and
+stop on the next.
 
 ## Pad Lights
 

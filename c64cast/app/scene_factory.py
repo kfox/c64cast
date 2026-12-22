@@ -126,6 +126,7 @@ from .config import (
     _MIDI_MOUSE_AXIS_CHOICES,
     _MIDI_MOUSE_DEFAULT_SCALE,
     _MIDI_MOUSE_MAX_SCALE,
+    _MIDI_NO_LATCHING_ACTION_CHOICES,
     _MIDI_VOICE_MODE_CHOICES,
     _MIDI_WAVEFORM_CHOICES,
     _MOD_SOURCE_CHOICES,
@@ -2014,6 +2015,7 @@ def validate_midi_control_cfg(midi_cfg: MidiControlCfg) -> None:
                 )
         if action == "mouse_move":
             _validate_mouse_move_entry(i, kind, entry)
+        _validate_latching(i, kind, action, entry.get("latching", False))
     _reject_joystick_port_1_with_mouse(midi_cfg.cc_map)
 
 
@@ -2041,6 +2043,25 @@ def _validate_mouse_move_entry(i: int, kind: object, entry: dict[str, Any]) -> N
         raise ConfigError(
             f"[midi_control].cc_map[{i}] action 'mouse_move' invert must be true or false, "
             f"got {entry.get('invert')!r}"
+        )
+
+
+def _validate_latching(i: int, kind: object, action: str, latching: object) -> None:
+    if not isinstance(latching, bool):
+        raise ConfigError(
+            f"[midi_control].cc_map[{i}].latching must be true or false, got {latching!r}"
+        )
+    if not latching:
+        return
+    if kind != "cc":
+        raise ConfigError(
+            f"[midi_control].cc_map[{i}] latching = true needs type 'cc', got {kind!r}"
+        )
+    if action in _MIDI_NO_LATCHING_ACTION_CHOICES:
+        raise ConfigError(
+            f"[midi_control].cc_map[{i}] action {action!r} does not take latching = true: it "
+            "follows the cc's value, or lasts until a release that latching would discard. "
+            "Leave latching out"
         )
 
 

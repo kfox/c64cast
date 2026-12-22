@@ -1232,6 +1232,8 @@ type = "cc"
 number = 80
 action = "osd.position"             # tap flips the OSD corner; double-tap (<400ms) hides
                                     #   it; a tap while hidden re-enables it
+latching = false                    # true for a cc button that sends 127 on one press
+                                    #   and 0 on the next; --midi-setup sets it for you
 
 # An XY pad's two ccs move the mouse of a program a launcher scene runs (C64
 # Ultimate firmware 1.2.1+). The pointer follows the finger like a trackpad.

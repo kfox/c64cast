@@ -44,7 +44,7 @@ from c64cast._wire_log import LogThrottle
 from c64cast.hw.machine_input import JOYSTICK_INPUTS, MOUSE_BUTTONS, is_joystick_port
 
 from . import live_tune
-from .transport import TransportEvent
+from .transport import HOLD_ACTIONS, TransportEvent
 
 if TYPE_CHECKING:
     from c64cast.app.config import MidiControlCfg
@@ -53,6 +53,8 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 _CC_TYPES = ("cc", "note", "pc", "mmc")
+# One message per press and nothing on letting go.
+_KINDS_WITHOUT_RELEASE = ("pc", "mmc")
 # Mirrors config._MIDI_ACTION_CHOICES; tests/test_midi_control.py asserts the
 # two sets match.
 _ACTIONS = (
@@ -106,10 +108,10 @@ _ACTIONS = (
 # seconds hides the OSD instead of toggling its corner).
 _OSD_DOUBLE_TAP_S = 0.4
 
-# Actions where a note release (note_off / note_on velocity==0) carries meaning;
-# a release for anything else is dropped in _dispatch. Covers the transport hold
-# actions (a held rw/ff ramp, a Record/Stop hold for the loop_slot pad chords),
-# clip_launch (a gate clip plays while held) and joystick (a held direction).
+# Actions where a release carries meaning; a release for anything else is dropped
+# in _dispatch. Covers the transport hold actions (a held rw/ff ramp, a
+# Record/Stop hold for the loop_slot pad chords), clip_launch (a gate clip plays
+# while held), joystick and mouse_button (a held direction or button).
 _RELEASE_AWARE_ACTIONS = (
     "transport.rw",
     "transport.ff",
@@ -120,11 +122,25 @@ _RELEASE_AWARE_ACTIONS = (
     "mouse_button",
 )
 
+# A cc value at or above this is a press, below it a release: the MIDI spec's
+# on/off split for switch controllers.
+CC_PRESS_MIN = 64
+
+# Actions that read a cc's value as a position or a delta, so a low value is
+# not a release.
+_POSITION_ACTIONS = ("param", "transport.jog", "mouse_move")
+
+# Actions that do nothing but last until their release, so a mapping that never
+# releases would leave them on for good.
+_HELD_ACTIONS = ("transport.rw", "transport.ff", "joystick", "mouse_button")
+
+_NO_LATCHING_ACTIONS = _POSITION_ACTIONS + _HELD_ACTIONS
+
 # MMC (MIDI Machine Control) transport command bytes, from the SysEx frame
 # `F0 7F <dev> 06 <cmd> F7`: 01 stop, 02 play, 04 FF, 05 RW, 06 record,
 # 09 pause. Shared between cc_map validation and the runtime SysEx parser. An
 # MMC frame never carries a release, so a record/stop mapped to `mmc` cannot
-# drive the loop_slot pad chords — those need a `note` mapping.
+# drive the loop_slot pad chords — those need a `note` or a momentary `cc`.
 _MMC_COMMANDS = frozenset({0x01, 0x02, 0x04, 0x05, 0x06, 0x09})
 
 # 1ms poll — mirrors MidiScene._reader's interval ("keeps note latency
@@ -182,6 +198,24 @@ class _CCMapping:
     axis: str | None = None  # mouse_move: "x" | "y"
     scale: float = _PAD_DEFAULT_SCALE  # mouse_move: HID counts per pad step
     invert: bool = False  # mouse_move: against the pad's direction
+    latching: bool = False  # cc button: every message is a press, whatever its value
+
+
+def accepts_latching(action: str) -> bool:
+    """Whether a ``cc`` entry for `action` may set ``latching = true``."""
+    return action not in _NO_LATCHING_ACTIONS
+
+
+def _is_press(mapping: _CCMapping, value: int, pressed: bool) -> bool:
+    """Whether a message is a press for `mapping`. `pressed` is
+    :func:`classify_message`'s verdict, which stands for every kind but ``cc``."""
+    if mapping.kind != "cc" or mapping.latching or mapping.action in _POSITION_ACTIONS:
+        return pressed
+    return value >= CC_PRESS_MIN
+
+
+def _never_releases(mapping: _CCMapping) -> bool:
+    return mapping.latching or mapping.kind in _KINDS_WITHOUT_RELEASE
 
 
 def _parse_cc_map(raw: list[dict[str, Any]]) -> dict[tuple[str, int], _CCMapping]:
@@ -273,6 +307,16 @@ def _parse_cc_map(raw: list[dict[str, Any]]) -> dict[tuple[str, int], _CCMapping
                 )
             if not isinstance(invert, bool):
                 raise ValueError(f"cc_map[{i}] action 'mouse_move' invert must be true or false")
+        latching = entry.get("latching", False)
+        if not isinstance(latching, bool):
+            raise ValueError(f"cc_map[{i}].latching must be true or false, got {latching!r}")
+        if latching and kind != "cc":
+            raise ValueError(f"cc_map[{i}] latching = true needs type 'cc', got {kind!r}")
+        if latching and not accepts_latching(action):
+            raise ValueError(
+                f"cc_map[{i}] action {action!r} does not take latching = true: it follows the "
+                "cc's value, or lasts until a release that latching would discard"
+            )
         out[(kind, number)] = _CCMapping(
             kind=kind,
             number=number,
@@ -286,6 +330,7 @@ def _parse_cc_map(raw: list[dict[str, Any]]) -> dict[tuple[str, int], _CCMapping
             axis=axis,
             scale=float(scale),
             invert=invert,
+            latching=latching,
         )
     if any(m.action == "joystick" and m.port == 1 for m in out.values()) and any(
         m.action.startswith("mouse_") for m in out.values()
@@ -327,6 +372,8 @@ def classify_message(msg: Any) -> tuple[str, int, int, bool] | None:
     - ``number`` is the CC/note/PC number, or the MMC command byte;
     - ``value`` is the CC value / note velocity / PC program (127 for MMC);
     - ``pressed`` is False only for a note release (note_off or note_on vel 0).
+      A CC is always True here: whether its value is a button state or a knob
+      position is the mapping's to say (:func:`_is_press`).
 
     Shared by :meth:`MidiControlListener._dispatch` and the ``--midi-setup``
     learn loop (:mod:`c64cast.control.midi_setup`) so the two read a controller
@@ -611,7 +658,7 @@ class MidiControlListener:
             lambda: self._opened_port_name,
             self._release_held_inputs,
             label="midi_control",
-            releases="held joystick directions and mouse buttons",
+            releases="held controls",
             logger=log,
             name="midi-port-watch",
         )
@@ -623,11 +670,8 @@ class MidiControlListener:
             logger=log,
             name="midi-clock-port-watch",
         )
-        # (id(playlist), port or "mouse", input) -> (playlist, the scene it was
-        # pressed on, the call that releases it there)
-        self._held_inputs: dict[
-            tuple[int, int | str, str], tuple[Playlist, Any, Callable[[], None]]
-        ] = {}
+        # (id(playlist), what holds it, which one) -> the call that releases it
+        self._held_inputs: dict[tuple[int, int | str, int | str], Callable[[], None]] = {}
         self._held_inputs_lock = threading.Lock()
         # Reader thread only, so unlocked.
         self._pad_axes: dict[tuple[int, int], _PadAxis] = {}
@@ -981,15 +1025,15 @@ class MidiControlListener:
     def _note_held(
         self,
         pl: Playlist,
-        port: int | str,
-        name: str,
+        holder: int | str,
+        name: int | str,
         pressed: bool,
         release: Callable[[], None],
     ) -> None:
-        key = (id(pl), port, name)
+        key = (id(pl), holder, name)
         with self._held_inputs_lock:
             if pressed:
-                self._held_inputs[key] = (pl, pl.current, release)
+                self._held_inputs[key] = release
             else:
                 self._held_inputs.pop(key, None)
 
@@ -997,9 +1041,13 @@ class MidiControlListener:
         with self._held_inputs_lock:
             held = self._held_inputs
             self._held_inputs = {}
-        for pl, scene, release in held.values():
-            if pl.current is scene:
-                release()
+        for release in held.values():
+            release()
+
+    @staticmethod
+    def _release_on_scene(pl: Playlist, scene: Any, release: Callable[[], None]) -> None:
+        if pl.current is scene:
+            release()
 
     def _targets(self, msg: Any) -> list[Playlist]:
         """channel == broadcast_channel-1 -> every playlist; other channel N
@@ -1052,6 +1100,7 @@ class MidiControlListener:
         mapping = self._mapping.get((kind, number))
         if mapping is None:
             return
+        pressed = _is_press(mapping, value, pressed)
         if not pressed and mapping.action not in _RELEASE_AWARE_ACTIONS:
             return
         for pl in self._targets(msg):
@@ -1097,7 +1146,17 @@ class MidiControlListener:
             # gate/toggle.
             from .performance import ClipEvent
 
-            pl.performance.enqueue(ClipEvent(slot=mapping.slot or 0, pressed=pressed))
+            slot = mapping.slot or 0
+            pl.performance.enqueue(
+                ClipEvent(slot=slot, pressed=pressed, no_release=_never_releases(mapping))
+            )
+            self._note_held(
+                pl,
+                "clip",
+                slot,
+                pressed,
+                partial(pl.performance.enqueue, ClipEvent(slot=slot, pressed=False)),
+            )
         elif action == "fx_toggle":
             # A plain bool write (GIL-atomic), so it runs directly on the reader
             # thread. Latched: only presses act; an out-of-range slot or a scene
@@ -1112,10 +1171,6 @@ class MidiControlListener:
             # Only a launcher scene has a program to drive. It queues the
             # event for its own sender thread, so no REST runs here.
             inject = getattr(pl.current, "inject_joystick", None)
-            # A momentary CC button sends a high value down and 0 up; only a
-            # note's release reaches here as pressed=False.
-            if mapping.kind == "cc":
-                pressed = value >= 64
             if inject is not None and mapping.input is not None:
                 joystick_port = mapping.port or 2
                 inject(joystick_port, mapping.input, pressed)
@@ -1124,16 +1179,28 @@ class MidiControlListener:
                     joystick_port,
                     mapping.input,
                     pressed,
-                    partial(inject, joystick_port, mapping.input, False),
+                    partial(
+                        self._release_on_scene,
+                        pl,
+                        pl.current,
+                        partial(inject, joystick_port, mapping.input, False),
+                    ),
                 )
         elif action == "mouse_button":
             press = getattr(pl.current, "inject_mouse_button", None)
-            if mapping.kind == "cc":
-                pressed = value >= 64
             if press is not None and mapping.input is not None:
                 press(mapping.input, pressed)
                 self._note_held(
-                    pl, "mouse", mapping.input, pressed, partial(press, mapping.input, False)
+                    pl,
+                    "mouse",
+                    mapping.input,
+                    pressed,
+                    partial(
+                        self._release_on_scene,
+                        pl,
+                        pl.current,
+                        partial(press, mapping.input, False),
+                    ),
                 )
         elif action == "mouse_move":
             self._move_mouse(pl, mapping, value)
@@ -1149,14 +1216,24 @@ class MidiControlListener:
             )
         elif action.startswith("transport."):
             # Applied on the playlist thread inside TransportSession.tick.
+            verb = action.removeprefix("transport.")
             pl.transport.enqueue(
                 TransportEvent(
-                    action=action.removeprefix("transport."),
+                    action=verb,
                     pressed=pressed,
                     value=value,
                     mode=mapping.mode or "rel",
+                    no_release=verb in HOLD_ACTIONS and _never_releases(mapping),
                 )
             )
+            if action in _RELEASE_AWARE_ACTIONS:
+                self._note_held(
+                    pl,
+                    "transport",
+                    verb,
+                    pressed,
+                    partial(pl.transport.enqueue, TransportEvent(action=verb, pressed=False)),
+                )
 
     def _move_mouse(self, pl: Playlist, mapping: _CCMapping, value: int) -> None:
         """Feed `value` to the pad axis `mapping` reads and move the launcher's

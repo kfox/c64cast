@@ -40,6 +40,7 @@ from _fakes import (
 
 from c64cast import _midi
 from c64cast.app import config as cfgmod
+from c64cast.app import scene_factory
 from c64cast.control import midi_control
 from c64cast.control.midi_control import (
     MidiControlListener,
@@ -47,7 +48,8 @@ from c64cast.control.midi_control import (
     _parse_cc_map,
     _parse_mmc_sysex,
 )
-from c64cast.control.transport import TransportEvent
+from c64cast.control.performance import ClipEvent
+from c64cast.control.transport import TransportEvent, TransportSession
 
 
 def _fake_playlist(name: str, *, scene_count: int = 16) -> Any:
@@ -236,6 +238,11 @@ class MidiActionChoicesDriftTest(unittest.TestCase):
     def test_mmc_commands_match(self):
         self.assertEqual(midi_control._MMC_COMMANDS, set(cfgmod._MIDI_MMC_COMMAND_CHOICES))
 
+    def test_actions_refusing_latching_match(self):
+        self.assertEqual(
+            set(midi_control._NO_LATCHING_ACTIONS), set(cfgmod._MIDI_NO_LATCHING_ACTION_CHOICES)
+        )
+
     def test_mouse_move_scale_bounds_match(self):
         self.assertEqual(midi_control._PAD_MAX_SCALE, cfgmod._MIDI_MOUSE_MAX_SCALE)
         self.assertEqual(midi_control._PAD_DEFAULT_SCALE, cfgmod._MIDI_MOUSE_DEFAULT_SCALE)
@@ -379,6 +386,159 @@ class JoystickDispatchTests(_MidiControlTestCase):
         ):
             with self.subTest(entry=entry), self.assertRaises(ValueError):
                 _parse_cc_map([entry])
+
+
+class CcButtonTests(_MidiControlTestCase):
+    """A cc on a button-style action: 64 and up is a press, anything lower a
+    release, unless the entry is `latching`, where every message is a press."""
+
+    def _listener(self, action, **extra) -> tuple[MidiControlListener, Any]:
+        pl = _fake_playlist("system")
+        entry = {"type": "cc", "number": 20, "action": action, **extra}
+        return MidiControlListener({"system": pl}, [entry]), pl
+
+    def _send(self, listener, *values) -> None:
+        for value in values:
+            listener._dispatch(mido.Message("control_change", control=20, value=value))
+
+    def test_a_momentary_button_skips_once(self):
+        listener, pl = self._listener("skip")
+        self._send(listener, 127)
+        self.assertTrue(pl.skip_event.is_set())
+        pl.skip_event.clear()
+        self._send(listener, 0)
+        self.assertFalse(pl.skip_event.is_set())
+
+    def test_the_press_threshold_is_64(self):
+        listener, pl = self._listener("skip")
+        self._send(listener, 63)
+        self.assertFalse(pl.skip_event.is_set())
+        self._send(listener, 64)
+        self.assertTrue(pl.skip_event.is_set())
+
+    def test_a_momentary_button_toggles_pause_once(self):
+        listener, pl = self._listener("toggle_pause")
+        self._send(listener, 127, 0)
+        self.assertTrue(pl.pause_event.is_set())
+        self.assertFalse(pl.resume_event.is_set())
+
+    def test_letting_go_of_ff_or_rw_ends_the_scrub(self):
+        for verb in ("ff", "rw"):
+            with self.subTest(verb=verb):
+                listener, pl = self._listener(f"transport.{verb}")
+                pl.transport = TransportSession()
+                pl.on_card = False
+                pl.current.transport_position.return_value = 50.0
+                self._send(listener, 127)
+                pl.transport.tick(pl, 1.0)
+                pl.transport.tick(pl, 1.1)
+                pl.current.transport_scrub.assert_called_once()
+                self._send(listener, 0)
+                pl.transport.tick(pl, 1.2)
+                pl.current.transport_scrub.assert_called_once()
+
+    def test_record_and_stop_enqueue_their_release(self):
+        for verb in ("record", "stop"):
+            with self.subTest(verb=verb):
+                listener, pl = self._listener(f"transport.{verb}")
+                self._send(listener, 127, 0)
+                self.assertEqual(
+                    [c.args[0].pressed for c in pl.transport.enqueue.call_args_list],
+                    [True, False],
+                )
+
+    def test_a_clip_button_enqueues_its_release(self):
+        listener, pl = self._listener("clip_launch", slot=2)
+        self._send(listener, 127, 0)
+        self.assertEqual(
+            [c.args[0] for c in pl.performance.enqueue.call_args_list],
+            [ClipEvent(slot=2, pressed=True), ClipEvent(slot=2, pressed=False)],
+        )
+
+    def test_a_latching_button_acts_on_every_press(self):
+        listener, pl = self._listener("jump", scene=3, latching=True)
+        self._send(listener, 127, 0)
+        self.assertEqual(pl.request_jump.call_count, 2)
+
+    def test_a_latching_stop_or_clip_never_releases(self):
+        listener, pl = self._listener("transport.stop", latching=True)
+        self._send(listener, 127, 0)
+        self.assertEqual(
+            [c.args[0].pressed for c in pl.transport.enqueue.call_args_list], [True, True]
+        )
+        listener, pl = self._listener("clip_launch", slot=2, latching=True)
+        self._send(listener, 127, 0)
+        self.assertEqual(
+            [c.args[0].pressed for c in pl.performance.enqueue.call_args_list], [True, True]
+        )
+
+    def test_a_jog_below_64_still_moves(self):
+        listener, pl = self._listener("transport.jog")
+        self._send(listener, 1)
+        pl.transport.enqueue.assert_called_once_with(
+            TransportEvent(action="jog", pressed=True, value=1, mode="rel")
+        )
+
+
+class LatchingValidationTests(unittest.TestCase):
+    """The runtime parser and the config validator accept and refuse the same
+    `latching` entries."""
+
+    def _check_both(self, entry) -> None:
+        _parse_cc_map([entry])
+        scene_factory.validate_midi_control_cfg(cfgmod.MidiControlCfg(enabled=True, cc_map=[entry]))
+
+    def _assert_both_refuse(self, entry, message) -> None:
+        with self.assertRaisesRegex(ValueError, message):
+            _parse_cc_map([entry])
+        with self.assertRaisesRegex(cfgmod.ConfigError, message):
+            scene_factory.validate_midi_control_cfg(
+                cfgmod.MidiControlCfg(enabled=True, cc_map=[entry])
+            )
+
+    def test_accepted_on_a_cc_button_and_off_by_default(self):
+        entry = {"type": "cc", "number": 20, "action": "skip"}
+        self.assertFalse(_parse_cc_map([entry])[("cc", 20)].latching)
+        self._check_both({**entry, "latching": True})
+        self.assertTrue(_parse_cc_map([{**entry, "latching": True}])[("cc", 20)].latching)
+
+    def test_false_is_the_default_and_goes_with_anything(self):
+        self._check_both({"type": "note", "number": 20, "action": "skip", "latching": False})
+        self._check_both({"type": "cc", "number": 20, "action": "transport.ff", "latching": False})
+
+    def test_not_a_boolean_is_refused(self):
+        for value in (1, "yes", None):
+            with self.subTest(value=value):
+                self._assert_both_refuse(
+                    {"type": "cc", "number": 20, "action": "skip", "latching": value},
+                    "latching must be true or false",
+                )
+
+    def test_only_a_cc_can_latch(self):
+        for kind, number in (("note", 20), ("pc", 20), ("mmc", 1)):
+            with self.subTest(kind=kind):
+                self._assert_both_refuse(
+                    {"type": kind, "number": number, "action": "skip", "latching": True},
+                    "latching = true needs type 'cc'",
+                )
+
+    def test_actions_that_follow_the_value_or_need_a_release_are_refused(self):
+        entries: tuple[dict[str, Any], ...] = (
+            {"action": "param", "target": "effect.decay"},
+            {"action": "transport.jog"},
+            {"action": "mouse_move", "axis": "x"},
+            {"action": "transport.rw"},
+            {"action": "transport.ff"},
+            {"action": "joystick", "input": "fire"},
+            {"action": "mouse_button", "input": "left"},
+        )
+        self.assertEqual({e["action"] for e in entries}, set(midi_control._NO_LATCHING_ACTIONS))
+        for entry in entries:
+            with self.subTest(action=entry["action"]):
+                self._assert_both_refuse(
+                    {"type": "cc", "number": 20, "latching": True, **entry},
+                    "does not take latching = true",
+                )
 
 
 class PadAxisTest(unittest.TestCase):
@@ -581,6 +741,38 @@ class UnpluggedControllerTests(_MidiControlTestCase):
         with self.assertLogs("c64cast.control.midi_control", level="WARNING"):
             self._watch(listener, [])
         pl.current.inject_joystick.assert_called_with(1, "up", False)
+
+    def test_a_held_scrub_stops_even_on_a_later_scene(self):
+        for kind, press in (
+            ("note", mido.Message("note_on", note=50, velocity=100)),
+            ("cc", mido.Message("control_change", control=50, value=127)),
+        ):
+            with self.subTest(kind=kind):
+                listener, pl = self._listener(
+                    {"type": kind, "number": 50, "action": "transport.ff"}
+                )
+                pl.transport = TransportSession()
+                pl.on_card = False
+                listener._dispatch(press)
+                pl.transport.tick(pl, 1.0)
+                pl.current = mock.MagicMock()
+                pl.current.transport_position.return_value = 50.0
+                with self.assertLogs("c64cast.control.midi_control", level="WARNING"):
+                    self._watch(listener, [])
+                pl.transport.tick(pl, 1.1)
+                pl.current.transport_scrub.assert_not_called()
+
+    def test_a_held_clip_pad_is_released(self):
+        listener, pl = self._listener(
+            {"type": "note", "number": 50, "action": "clip_launch", "slot": 2}
+        )
+        listener._dispatch(mido.Message("note_on", note=50, velocity=100))
+        with self.assertLogs("c64cast.control.midi_control", level="WARNING"):
+            self._watch(listener, [])
+        self.assertEqual(
+            [c.args[0] for c in pl.performance.enqueue.call_args_list],
+            [ClipEvent(slot=2, pressed=True), ClipEvent(slot=2, pressed=False)],
+        )
 
     def test_a_present_port_releases_nothing(self):
         listener, pl = self._listener()
@@ -812,6 +1004,174 @@ class ClockPortWatchTests(_MidiControlTestCase):
         self.assertFalse(listener._clock_port_watch.is_running())
 
 
+class ScrubFromAControlWithNoReleaseTests(_MidiControlTestCase):
+    """MMC and program change send one message per press and nothing on letting
+    go, so the second press is the only thing that can end their rw/ff."""
+
+    CC_MAP = [
+        {"type": "mmc", "number": 0x05, "action": "transport.rw"},
+        {"type": "mmc", "number": 0x04, "action": "transport.ff"},
+        {"type": "pc", "number": 7, "action": "transport.ff"},
+        {"type": "note", "number": 43, "action": "transport.ff"},
+    ]
+    MMC_RW = mido.Message("sysex", data=(0x7F, 0x7F, 0x06, 0x05))
+    MMC_FF = mido.Message("sysex", data=(0x7F, 0x7F, 0x06, 0x04))
+    PC_FF = mido.Message("program_change", program=7)
+    NOTE_FF = mido.Message("note_on", note=43, velocity=100)
+    NOTE_FF_UP = mido.Message("note_off", note=43)
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.pl = _fake_playlist("system")
+        self.pl.transport = TransportSession()
+        self.pl.on_card = False
+        self.pl.current = self._scene()
+        self.listener = MidiControlListener({"system": self.pl}, self.CC_MAP)
+        self.now = 1.0
+        self._tick()
+
+    @staticmethod
+    def _scene() -> Any:
+        scene = mock.MagicMock()
+        scene.transport_position.return_value = 50.0
+        return scene
+
+    def _show(self, scene: Any, *, on_card: bool = False) -> None:
+        """Replace the scene on screen, as Playlist does: teardown first."""
+        self.pl.transport.end_toggled_holds()
+        self.pl.current, self.pl.on_card = scene, on_card
+
+    def _tick(self) -> None:
+        self.now += 0.1
+        self.pl.transport.tick(self.pl, self.now)
+
+    def _press(self, msg) -> None:
+        self.listener._dispatch(msg)
+        self._tick()
+
+    def _direction(self) -> int:
+        """-1 rewinding, 1 fast-forwarding, 0 still, over the next frame."""
+        scrub = self.pl.current.transport_scrub
+        scrub.reset_mock()
+        self._tick()
+        if not scrub.called:
+            return 0
+        self.assertEqual(scrub.call_count, 1)
+        return 1 if scrub.call_args.args[0] > 50.0 else -1
+
+    def test_the_second_press_stops_the_scrub_and_the_third_starts_it(self):
+        for msg, direction in ((self.MMC_RW, -1), (self.MMC_FF, 1), (self.PC_FF, 1)):
+            with self.subTest(msg=msg):
+                self._press(msg)
+                self.assertEqual(self._direction(), direction)
+                self._press(msg)
+                self.assertEqual(self._direction(), 0)
+                self._press(msg)
+                self.assertEqual(self._direction(), direction)
+                self._press(msg)
+
+    def test_the_stopped_scrub_settles_on_its_exact_position(self):
+        self._press(self.MMC_FF)
+        self._press(self.MMC_FF)
+        self._tick()
+        self._tick()
+        self.pl.current.transport_settle.assert_called_once_with()
+
+    def test_the_other_direction_switches_and_then_stops_on_its_own_second_press(self):
+        for first, second, direction in (
+            (self.MMC_FF, self.MMC_RW, -1),
+            (self.MMC_RW, self.MMC_FF, 1),
+        ):
+            with self.subTest(second=second):
+                self._press(first)
+                self._press(second)
+                self.assertEqual(self._direction(), direction)
+                self._press(second)
+                self.assertEqual(self._direction(), 0)
+
+    def test_two_controls_on_one_action_share_the_scrub(self):
+        self._press(self.MMC_FF)
+        self._press(self.PC_FF)
+        self.assertEqual(self._direction(), 0)
+
+    def test_a_note_takes_over_the_scrub_and_its_release_ends_it(self):
+        self._press(self.MMC_FF)
+        self._press(self.NOTE_FF)
+        self.assertEqual(self._direction(), 1)
+        self._press(self.NOTE_FF_UP)
+        self.assertEqual(self._direction(), 0)
+
+    def test_a_note_that_took_over_the_scrub_keeps_it_across_a_scene_change(self):
+        self._press(self.MMC_FF)
+        self._press(self.NOTE_FF)
+        self._show(self._scene())
+        self.assertEqual(self._direction(), 1)
+
+    def test_a_held_note_direction_switches_a_scrub_the_other_way(self):
+        self._press(self.MMC_RW)
+        self._press(self.NOTE_FF)
+        self.assertEqual(self._direction(), 1)
+
+    def test_a_held_note_still_repeats_without_stopping(self):
+        self._press(self.NOTE_FF)
+        self._press(self.NOTE_FF)
+        self.assertEqual(self._direction(), 1)
+
+    def test_a_scene_change_ends_the_scrub_and_the_next_press_starts_one(self):
+        self._press(self.MMC_FF)
+        self._show(self._scene())
+        self.assertEqual(self._direction(), 0)
+        self._press(self.MMC_FF)
+        self.assertEqual(self._direction(), 1)
+
+    def test_the_up_next_card_ends_the_scrub_even_when_the_same_scene_returns(self):
+        scene = self.pl.current
+        self._press(self.MMC_FF)
+        self._show(mock.MagicMock(), on_card=True)
+        self._tick()
+        self._show(scene)
+        self.assertEqual(self._direction(), 0)
+
+    def test_a_press_on_the_up_next_card_starts_nothing_later(self):
+        scene = self.pl.current
+        self._show(mock.MagicMock(), on_card=True)
+        self._press(self.MMC_FF)
+        self._show(scene)
+        self.assertEqual(self._direction(), 0)
+
+    def test_unplugging_ends_the_scrub_and_the_next_press_starts_one(self):
+        self.listener._opened_port_name = "Deck MIDI 1"
+        self._press(self.MMC_FF)
+        with (
+            mock.patch.object(_midi, "mido") as fake,
+            self.assertLogs("c64cast.control.midi_control", level="WARNING"),
+        ):
+            fake.get_input_names.return_value = []
+            self.listener._port_watch.check()
+        self._tick()
+        self.assertEqual(self._direction(), 0)
+        self._press(self.MMC_FF)
+        self.assertEqual(self._direction(), 1)
+
+    def test_a_console_release_ends_the_scrub_and_the_next_press_starts_one(self):
+        self._press(self.MMC_FF)
+        self.pl.transport.enqueue(TransportEvent(action="ff", pressed=False))
+        self._tick()
+        self.assertEqual(self._direction(), 0)
+        self._press(self.MMC_FF)
+        self.assertEqual(self._direction(), 1)
+
+    def test_a_lapsed_console_hold_leaves_the_next_press_starting_one(self):
+        self._press(self.MMC_FF)
+        self.pl.transport.enqueue(TransportEvent(action="ff", leased=True))
+        self._tick()
+        self.now += 5.0
+        self._tick()
+        self.assertEqual(self._direction(), 0)
+        self._press(self.MMC_FF)
+        self.assertEqual(self._direction(), 1)
+
+
 class TransportDispatchTests(_MidiControlTestCase):
     """transport.* actions enqueue a TransportEvent on pl.transport instead
     of mutating scene state directly on the MIDI reader thread — see
@@ -966,6 +1326,11 @@ class ParamActionTests(_MidiControlTestCase):
         listener, pl, effect = self._listener_with_effect()
         listener._dispatch(mido.Message("control_change", control=13, value=0))
         self.assertAlmostEqual(effect.decay, 0.0, places=4)
+
+    def test_cc_below_the_press_threshold_still_sweeps(self):
+        listener, pl, effect = self._listener_with_effect(decay_range=(0.0, 1.0))
+        listener._dispatch(mido.Message("control_change", control=13, value=20))
+        self.assertAlmostEqual(effect.decay, 20 / 127.0, places=4)
 
     def test_cc_midpoint_scales_linearly(self):
         listener, pl, effect = self._listener_with_effect(decay_range=(0.0, 1.0))
