@@ -186,7 +186,7 @@
     <span aria-hidden="true"> · </span>
     <a
       class="underline underline-offset-2"
-      href="https://kfox.github.io/c64cast/reference/07-inputs-and-outputs/"
+      href="https://kfox.github.io/c64cast/reference/07-inputs-and-outputs.html"
       rel="noreferrer">Documentation</a
     >
   </footer>

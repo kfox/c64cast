@@ -8,7 +8,9 @@ destination is gone.
 
 from __future__ import annotations
 
+import importlib.util
 import re
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -212,6 +214,56 @@ class RelativeLinkTest(unittest.TestCase):
                 if not (path.parent / target).resolve().exists():
                     offenders.append(f"{rel}:{lineno} -> {target}")
         self.assertEqual(offenders, [], "these links resolve to nothing")
+
+
+def _load_bookdoc():
+    path = _REPO_ROOT / "scripts" / "bookdoc.py"
+    spec = importlib.util.spec_from_file_location("bookdoc", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["bookdoc"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+_bookdoc = _load_bookdoc()
+
+_SITE_LINK = re.compile(r"https://kfox\.github\.io/c64cast/([\w./-]+)(?:#([\w-]+))?")
+
+
+def _published_page_problem(page: str, anchor: str | None) -> str | None:
+    """What is wrong with a link to `page` on the documentation site, whose
+    generator writes `docs/<book>/<chapter>.md` to `<book>/<chapter>.html`."""
+    source = _REPO_ROOT / "docs" / Path(page).with_suffix(".md")
+    if not page.endswith(".html") or not source.is_file():
+        return "no such page"
+    if anchor and anchor not in _bookdoc.file_section_slugs(source.read_text(encoding="utf-8")):
+        return "no such section"
+    return None
+
+
+class PublishedSiteLinkTest(unittest.TestCase):
+    """The program's own links into the documentation site land on a page."""
+
+    def test_every_site_link_in_the_program_resolves(self) -> None:
+        sources = [
+            path
+            for root, suffixes in (("web/src", {".svelte", ".ts"}), ("c64cast", {".py"}))
+            for path in sorted((_REPO_ROOT / root).rglob("*"))
+            if path.suffix in suffixes
+        ]
+        links = [
+            (path.relative_to(_REPO_ROOT).as_posix(), *match.groups())
+            for path in sources
+            for match in _SITE_LINK.finditer(path.read_text(encoding="utf-8"))
+        ]
+        self.assertTrue(links, "found no site link to check")
+        offenders = [
+            f"{rel} -> {page}#{anchor or ''}: {problem}"
+            for rel, page, anchor in links
+            if (problem := _published_page_problem(page, anchor))
+        ]
+        self.assertEqual(offenders, [], "these links are dead on the published site")
 
 
 class TextFileWalkTest(unittest.TestCase):
