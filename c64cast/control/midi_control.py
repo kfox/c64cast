@@ -391,8 +391,8 @@ def _matching_profile_store(opened_port_name: str, profiles_dir: Path) -> Any:
     """Return the :class:`~c64cast.control.transport.ControllerProfileStore` whose learned
     port name matches the currently-opened MIDI port (case-insensitive substring,
     either direction — OS port names sometimes gain/lose an index suffix between
-    runs). The most-specific match (longest stored port name) wins; no match →
-    None. Shared by the mapping and LED-feedback profile loaders so both resolve
+    runs). The port's own name wins outright, then the most-specific match
+    (longest stored port name); no match → None. Shared by the mapping and LED-feedback profile loaders so both resolve
     the *same* profile for a port."""
     from .transport import ControllerProfileStore
 
@@ -408,6 +408,8 @@ def _matching_profile_store(opened_port_name: str, profiles_dir: Path) -> Any:
         if not port:
             continue
         pl = port.lower()
+        if pl == opened:
+            return store
         if (pl in opened or opened in pl) and (best is None or len(port) > best[0]):
             best = (len(port), store)
     return best[1] if best is not None else None

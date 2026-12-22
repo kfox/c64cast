@@ -927,7 +927,17 @@ def slugify_port(port_name: str) -> str:
 
 
 def controller_profile_path(port_name: str) -> Path:
-    return paths.controllers_dir() / f"{slugify_port(port_name)}.json"
+    """The file holding `port_name`'s profile. Different ports can share a slug
+    (every name written without Latin letters or digits does), so a file that
+    already belongs to another port is left to it and the next number taken."""
+    base = paths.controllers_dir()
+    slug = slugify_port(port_name)
+    path = base / f"{slug}.json"
+    suffix = 2
+    while ControllerProfileStore(path).port().lower() not in ("", port_name.lower()):
+        path = base / f"{slug}-{suffix}.json"
+        suffix += 1
+    return path
 
 
 class ControllerProfileStore:

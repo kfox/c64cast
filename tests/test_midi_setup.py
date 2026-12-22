@@ -22,7 +22,7 @@ from unittest import mock
 from _fakes import FrozenClock
 
 from c64cast.app import config as cfgmod
-from c64cast.app import introspect, scene_factory
+from c64cast.app import introspect, paths, scene_factory
 from c64cast.app.config import _DEFAULT_MIDI_CC_MAP
 from c64cast.app.playlist import Playlist
 from c64cast.control import midi_control as mc
@@ -81,6 +81,19 @@ class ControllerProfileStoreTests(unittest.TestCase):
             make_controller_profile_store("KeyLab").path.name,
         )
 
+    def test_ports_that_share_a_slug_keep_their_own_profiles(self):
+        with (
+            tempfile.TemporaryDirectory() as d,
+            mock.patch.object(paths, "controllers_dir", return_value=Path(d)),
+        ):
+            first = make_controller_profile_store("マイク")
+            first.save("マイク", [{"type": "note", "number": 1, "action": "skip"}])
+            second = make_controller_profile_store("鍵盤")
+            second.save("鍵盤", [{"type": "note", "number": 2, "action": "skip"}])
+            self.assertEqual(make_controller_profile_store("マイク").mappings()[0]["number"], 1)
+            self.assertEqual(make_controller_profile_store("鍵盤").mappings()[0]["number"], 2)
+            self.assertEqual(second.path.name, "controller-2.json")
+
     def test_feedback_block_round_trip(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "grid.json"
@@ -114,6 +127,16 @@ class ProfileFeedbackLoaderTests(unittest.TestCase):
             fm = mc.FeedbackMap.from_dict(fb)
             self.assertEqual(fm.active, 9)
             self.assertEqual(fm.loaded, mc.FeedbackMap().loaded)
+
+    def test_auto_prefers_the_ports_own_profile_to_a_longer_name(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            ControllerProfileStore(base / "one.json").save("Launchpad", [], feedback={"active": 1})
+            ControllerProfileStore(base / "two.json").save(
+                "Launchpad 2", [], feedback={"active": 2}
+            )
+            self.assertEqual(mc._load_profile_feedback("auto", "Launchpad", base), {"active": 1})
+            self.assertEqual(mc._load_profile_feedback("auto", "Launchpad 2", base), {"active": 2})
 
     def test_off_ignores_profile(self):
         with tempfile.TemporaryDirectory() as d:
