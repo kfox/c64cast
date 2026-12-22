@@ -199,8 +199,8 @@ def _pick_port(q: Any) -> str | None:
 
 def _learn_transport(q: Any, port: Any) -> list[dict[str, Any]]:
     print(
-        "\nTransport / OSD buttons. Press the control when prompted, or Enter to "
-        "skip it. A dedicated transport button that sends MMC is recognized "
+        "\nTransport / OSD buttons. Answer y, then press the control; n skips "
+        "it. A dedicated transport button that sends MMC is recognized "
         "automatically.\n"
         "(Tip: map Record/Stop to real MIDI notes — not MMC — if you want the "
         "loop-preset pad chords, which need a held button.)\n"

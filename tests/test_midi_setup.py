@@ -355,6 +355,16 @@ class ReviewTests(unittest.TestCase):
                 self.assertIn("(bad index)", out.getvalue())
 
 
+class LearnTransportTests(unittest.TestCase):
+    def test_the_hint_names_the_key_that_skips(self):
+        q = mock.MagicMock()
+        q.confirm.return_value.ask.return_value = False
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            midi_setup._learn_transport(q, mock.Mock())
+        self.assertIn("n skips it", out.getvalue())
+
+
 class LearnSceneJumpsTests(unittest.TestCase):
     def test_a_negative_scene_index_is_reported_and_not_learned(self):
         q = mock.MagicMock()
