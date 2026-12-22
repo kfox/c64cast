@@ -414,6 +414,12 @@ class ProfileOverviewTest(ProfileTestCase):
         self.write("other.json", '{"port": "\\ud800", "mappings": []}')
         self.assertEqual([c["port"] for c in self.overview()["controllers"]], [PORT])
 
+    def test_a_copied_profile_is_not_a_second_controller(self) -> None:
+        for name in ("old-grid.json", "old-grid-backup.json"):
+            self.write(name, '{"port": "Old Grid", "mappings": []}')
+        ports = [c["port"] for c in self.overview()["controllers"]]
+        self.assertEqual(ports, [PORT, "Old Grid"])
+
 
 class ProfileSaveTest(ProfileTestCase):
     def test_the_listener_loads_what_was_saved(self) -> None:

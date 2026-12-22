@@ -190,9 +190,15 @@ export function profileNotices(
     );
   }
   const port = setting("port")?.value;
-  if (typeof port === "string" && port !== "") {
-    if (!controller.port.toLowerCase().includes(port.toLowerCase())) {
+  if (typeof port === "string" && port !== "" && port !== "default") {
+    const named = (name: string) => name.toLowerCase().includes(port.toLowerCase());
+    const opened = inputs.find(named);
+    if (!named(controller.port)) {
       notices.push(`It listens to a MIDI port named "${port}", which is not this controller.`);
+    } else if (inputs.includes(controller.port) && opened !== controller.port) {
+      notices.push(
+        `It listens to the first MIDI port named like "${port}", which is "${opened}". Put more of this controller's name in port under midi_control.`,
+      );
     }
   } else if (inputs.length > 1 && inputs[0] !== controller.port) {
     notices.push(

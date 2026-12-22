@@ -42,7 +42,10 @@
   let docs = $state<DocIndex | null>(null);
   let configForm = $state<ConfigForm | null>(null);
   let problem = $state("");
-  let saved = $state(false);
+  let readProblem = $state("");
+  /** The run that was up when the profile was saved, null while the draft on
+   *  screen is not the saved one. */
+  let savedDuring = $state<{ generation: number | undefined } | null>(null);
   let busy = $state(false);
   let askingToBorrow = $state(false);
 
@@ -57,13 +60,14 @@
   const actions = $derived(docs?.midiActions ?? []);
   const types = $derived(docs?.midiTypes ?? []);
   const running = $derived(host.session?.state === "running");
+  const outdated = $derived(running && savedDuring?.generation === host.session?.generation);
   const runningRef = $derived(host.session?.config_ref ?? "");
 
   const controller = $derived(overview?.controllers.find((c) => c.port === midiDrafts.port));
   const connected = $derived(overview?.inputs.includes(midiDrafts.port) ?? false);
   const draft = $derived(midiDrafts.of(midiDrafts.port));
   const mappings = $derived(draft?.mappings ?? controller?.mappings ?? []);
-  const feedback = $derived(draft?.feedback ?? controller?.feedback ?? {});
+  const feedback = $derived({ ...controller?.feedback, ...draft?.feedback });
   const notices = $derived(
     controller ? profileNotices(configForm, controller, overview?.inputs ?? []) : [],
   );
@@ -119,21 +123,26 @@
 
   onDestroy(() => learn.stop());
 
-  async function refresh(): Promise<void> {
+  /** Returns whether the host answered. */
+  async function refresh(): Promise<boolean> {
     try {
       [overview, docs] = await Promise.all([api.midi(), documentation()]);
+      readProblem = "";
       if (!overview.controllers.some((c) => c.port === midiDrafts.port)) {
-        midiDrafts.port = overview.held_port ?? overview.controllers[0]?.port ?? "";
+        choose(overview.held_port ?? overview.controllers[0]?.port ?? "");
       }
+      return true;
     } catch (e) {
-      problem = describeError(e);
+      readProblem = describeError(e);
+      return false;
     }
   }
 
   function choose(port: string): void {
     learn.stop();
     closeForm();
-    askingToBorrow = saved = false;
+    askingToBorrow = false;
+    savedDuring = null;
     problem = "";
     midiDrafts.port = port;
   }
@@ -143,7 +152,8 @@
       askingToBorrow = true;
       return;
     }
-    askingToBorrow = saved = false;
+    askingToBorrow = false;
+    savedDuring = null;
     if (!(await learn.start(midiDrafts.port, borrow))) await refresh();
   }
 
@@ -154,7 +164,8 @@
   }
 
   function edit(entry: MidiMapping): void {
-    mapping = { ...entry };
+    const heard = learn.heard && heardKey(learn.heard) === controlKey(entry) ? learn.heard : null;
+    mapping = withLatching({ ...entry }, actions.find((a) => a.name === entry.action), heard);
     editing = controlKey(entry);
     formHeading?.focus();
   }
@@ -165,7 +176,7 @@
   }
 
   function change(next: MidiMapping[], lights: MidiFeedback | null = draft?.feedback ?? null): void {
-    saved = false;
+    savedDuring = null;
     midiDrafts.set(midiDrafts.port, { mappings: next, feedback: lights });
   }
 
@@ -187,13 +198,16 @@
 
   async function save(): Promise<void> {
     const port = midiDrafts.port;
+    const sent = draft;
     busy = true;
     problem = "";
     try {
-      await api.saveMidiProfile(port, mappings, draft?.feedback ?? undefined);
-      await refresh();
-      midiDrafts.clear(port);
-      saved = true;
+      await api.saveMidiProfile(port, mappings, sent?.feedback ?? undefined);
+      const generation = host.session?.generation;
+      if ((await refresh()) && midiDrafts.of(port) === sent) {
+        midiDrafts.clear(port);
+        if (midiDrafts.port === port) savedDuring = { generation };
+      }
     } catch (e) {
       problem = e instanceof ApiError ? e.message : describeError(e);
     } finally {
@@ -234,11 +248,11 @@
         </p>
       </div>
 
-      {#if problem}
+      {#each new Set([problem, readProblem].filter(Boolean)) as message (message)}
         <p class="rounded-lg border border-c64-red/50 px-3 py-2 text-sm break-words text-c64-red" role="alert">
-          {problem}
+          {message}
         </p>
-      {/if}
+      {/each}
       {#if overview?.problem}
         <p class="rounded-lg border border-c64-yellow/50 px-3 py-2 text-sm break-words">
           {overview.problem}
@@ -246,7 +260,7 @@
       {/if}
 
       {#if overview === null}
-        {#if !problem}<p class="text-sm text-[var(--ink-dim)]">Loading…</p>{/if}
+        {#if !readProblem}<p class="text-sm text-[var(--ink-dim)]">Loading…</p>{/if}
       {:else}
         <div class="flex flex-wrap items-end gap-2">
           {#if overview.controllers.length > 0}
@@ -432,7 +446,7 @@
           fields={overview?.pad_lights ?? []}
           outputs={overview?.outputs ?? []}
           {feedback}
-          onchange={(next) => change(mappings, next)}
+          onchange={(changed) => change(mappings, { ...draft?.feedback, ...changed })}
         />
 
         <div class="flex flex-wrap items-center gap-2">
@@ -442,14 +456,14 @@
             <span class="text-sm text-[var(--ink-dim)]">Not saved yet.</span>
           {/if}
         </div>
-        {#if saved && !draft}
+        {#if savedDuring && !draft}
           <div class="space-y-2 text-sm" role="status">
             <p>
-              Saved. A show loads its controller mappings when it starts{running
+              Saved. A show loads its controller mappings when it starts{outdated
                 ? ", so the running one keeps the old ones until you restart it."
                 : "."}
             </p>
-            {#if running && runningRef}
+            {#if outdated && runningRef}
               <Button disabled={busy || host.busy} onclick={() => void restart()}>
                 Restart the show
               </Button>

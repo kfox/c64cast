@@ -270,7 +270,6 @@ export const api = {
   favorite: (ref: string, on: boolean) =>
     request<{ favorites: string[] }>("POST", "/api/library/favorites", { ref, on }),
 
-
   /** The host's MIDI ports and the profile each controller has. Refused to a
    *  viewer. */
   midi: () => request<MidiOverview>("GET", "/api/midi"),

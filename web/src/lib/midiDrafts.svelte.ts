@@ -2,7 +2,7 @@ import type { MidiFeedback, MidiMapping } from "./types";
 
 interface MidiDraft {
   mappings: MidiMapping[];
-  /** Null while the pad lights are as they were saved. */
+  /** The pad lights that differ from the saved ones, null while none do. */
   feedback: MidiFeedback | null;
 }
 

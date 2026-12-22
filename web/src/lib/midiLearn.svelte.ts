@@ -81,7 +81,10 @@ export class MidiLearn {
       this.problem = state.ended;
       return;
     }
-    if (!this.#forget) this.heard = state.heard;
+    // A poll that heard nothing new must not look like another touch.
+    if (!this.#forget && JSON.stringify(state.heard) !== JSON.stringify(this.heard)) {
+      this.heard = state.heard;
+    }
     this.#timer = setTimeout(() => void this.#poll(), POLL_MS);
   }
 

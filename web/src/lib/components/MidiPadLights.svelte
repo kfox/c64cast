@@ -5,7 +5,9 @@
     fields: MidiPadLight[];
     outputs: string[];
     feedback: MidiFeedback;
-    onchange: (feedback: MidiFeedback) => void;
+    /** Given only what changed: the host refuses a value it does not know, and
+     *  a profile edited by hand may hold one. */
+    onchange: (changed: MidiFeedback) => void;
   }
 
   let { fields, outputs, feedback, onchange }: Props = $props();
@@ -16,7 +18,7 @@
 
   function setNumber(field: MidiPadLight, text: string): void {
     const value = text === "" ? field.default : Math.trunc(Number(text));
-    onchange({ ...feedback, [field.name]: Math.min(Math.max(value, 0), field.hi) });
+    onchange({ [field.name]: Math.min(Math.max(value, 0), field.hi) });
   }
 </script>
 
@@ -33,7 +35,7 @@
       <select
         class={control}
         value={port}
-        onchange={(e) => onchange({ ...feedback, port: e.currentTarget.value })}
+        onchange={(e) => onchange({ port: e.currentTarget.value })}
       >
         <option value="">The one named like the controller</option>
         {#if port !== "" && !outputs.includes(port)}

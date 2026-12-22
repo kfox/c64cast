@@ -72,11 +72,16 @@ def _port_names(lister: str) -> tuple[list[str], str | None]:
 
 
 def _unconnected_profiles(inputs: list[str]) -> list[ControllerProfileStore]:
-    connected = {port.lower() for port in inputs}
-    stores = [ControllerProfileStore(f) for f in sorted(paths.controllers_dir().glob("*.json"))]
-    return [
-        s for s in stores if s.port() and _is_json(s.port()) and s.port().lower() not in connected
-    ]
+    """One profile for each controller that is not connected, the one a show
+    would load where the user keeps copies."""
+    listed = {port.lower() for port in inputs}
+    out = []
+    for f in sorted(paths.controllers_dir().glob("*.json")):
+        port = ControllerProfileStore(f).port()
+        if port and _is_json(port) and port.lower() not in listed:
+            listed.add(port.lower())
+            out.append(_starting_point(make_controller_profile_store(port), port))
+    return out
 
 
 def _connected(port: str) -> dict[str, Any]:

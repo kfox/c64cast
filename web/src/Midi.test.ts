@@ -69,7 +69,7 @@ class FakeHost {
           profile: "launchpad-x-midi",
           learned_as: "",
           mappings: this.mappings,
-          feedback: { active: 9 },
+          feedback: { active: 9, note: "mine" },
           problem: null,
         },
       ],
@@ -125,7 +125,7 @@ async function touch(heard: MidiHeard): Promise<void> {
   await settled(250);
 }
 
-async function open(): Promise<void> {
+async function open(config = ""): Promise<void> {
   const svelte = await import("svelte");
   const { default: Midi } = await import("$lib/screens/Midi.svelte");
   flushSync = svelte.flushSync;
@@ -134,7 +134,7 @@ async function open(): Promise<void> {
     props: {
       host: host as unknown as Console,
       router: { go: vi.fn() } as unknown as Router,
-      config: "",
+      config,
     },
   });
   unmountScreen = () => svelte.unmount(screen);
@@ -230,6 +230,22 @@ describe("mapping a control", () => {
     expect(fake.saved[1][1]).toEqual([]);
   });
 
+  it("closes the form of a mapping that is removed", async () => {
+    await open();
+    await click("Edit Note 36");
+    await click("Remove Note 36");
+    expect(button("Update mapping")).toBeUndefined();
+  });
+
+  it("says when the selected configuration would not use the profile", async () => {
+    const field = { name: "enabled", value: false, baseline: null, is_default: true };
+    vi.spyOn(api, "config").mockResolvedValue({
+      form: { sections: [{ name: "midi_control", fields: [field] }], scenes: [] },
+    } as never);
+    await open("shows/a.toml");
+    expect(text()).toContain("MIDI control is off in it");
+  });
+
   it("moves to the form when a mapping is edited", async () => {
     await open();
     await click("Edit Note 36");
@@ -247,6 +263,111 @@ describe("mapping a control", () => {
   });
 });
 
+describe("what a stray moment must not undo", () => {
+  const checkbox = () => document.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+
+  it("leaves a corrected latching box alone while the control is still", async () => {
+    await open();
+    await click("Learn");
+    await touch({ ...heardNote(20), kind: "cc", shape: "button", latching: true });
+    await pick("Action", "pause");
+    expect(checkbox().checked).toBe(true);
+    checkbox().click();
+    await settled(250);
+    expect(checkbox().checked).toBe(false);
+  });
+
+  it("fills in what was heard when that control's mapping is edited", async () => {
+    fake.mappings = [{ type: "cc", number: 20, action: "pause" }];
+    await open();
+    await click("Learn");
+    await touch({ ...heardNote(20), kind: "cc", shape: "button", latching: true });
+    await click("Edit CC 20");
+    expect(checkbox().checked).toBe(true);
+  });
+
+  it("keeps a mapping removed while a save is on its way", async () => {
+    let answer = () => {};
+    vi.spyOn(api, "saveMidiProfile").mockImplementation(async (_port, mappings) => {
+      fake.mappings = mappings;
+      await new Promise<void>((resolve) => (answer = resolve));
+      return { ok: true, profile: "launchpad-x-midi" };
+    });
+    fake.mappings = [SKIP, { type: "note", number: 37, action: "pause" }];
+    await open();
+    await click("Remove Note 36");
+    await click("Save");
+    await click("Remove Note 37");
+    answer();
+    await settled();
+    expect(button("Edit Note 37")).toBeUndefined();
+    expect(text()).toContain("Not saved yet.");
+  });
+
+  it("does not call another controller saved", async () => {
+    const both = fake.overview();
+    both.inputs.push("Other");
+    both.controllers.push({ ...both.controllers[0], port: "Other" });
+    vi.spyOn(api, "midi").mockResolvedValue(both);
+    let answer = () => {};
+    vi.spyOn(api, "saveMidiProfile").mockImplementation(async () => {
+      await new Promise<void>((resolve) => (answer = resolve));
+      return { ok: true, profile: "launchpad-x-midi" };
+    });
+    await open();
+    await click("Remove Note 36");
+    await click("Save");
+    await pick("Controller", "Other");
+    answer();
+    await settled();
+    expect(text()).not.toContain("Saved.");
+  });
+
+  it("keeps the draft when the saved profile cannot be read back", async () => {
+    await open();
+    await click("Remove Note 36");
+    vi.spyOn(api, "midi").mockRejectedValue(new TypeError("offline"));
+    await click("Save");
+    expect(button("Edit Note 36")).toBeUndefined();
+  });
+
+  it("drops the form and the session of a controller that is gone", async () => {
+    await open();
+    await click("Learn");
+    await touch(heardNote(40));
+    const other = fake.overview();
+    other.inputs = ["Other"];
+    other.controllers[0].port = "Other";
+    vi.spyOn(api, "midi").mockResolvedValue(other);
+    await click("Look again");
+    expect(fake.stopped).toEqual(["s1"]);
+    expect(button("Add mapping")).toBeUndefined();
+  });
+});
+
+it("clears a failed read once one succeeds", async () => {
+  await open();
+  const working = vi.mocked(api.midi).getMockImplementation()!;
+  vi.mocked(api.midi).mockRejectedValue(new TypeError("offline"));
+  await click("Look again");
+  expect(document.querySelector('[role="alert"]')).not.toBeNull();
+  vi.mocked(api.midi).mockImplementation(working);
+  await click("Look again");
+  expect(document.querySelector('[role="alert"]')).toBeNull();
+});
+
+it("saves only the pad lights that were changed", async () => {
+  await open();
+  const light = [...document.querySelectorAll("label")]
+    .find((l) => l.textContent?.includes("The clip that is playing"))!
+    .querySelector("input")!;
+  light.value = "7";
+  light.dispatchEvent(new Event("change", { bubbles: true }));
+  await settled();
+  await click("Save");
+  expect(fake.saved[0][2]).toEqual({ active: 7 });
+});
+
 describe("the learn session", () => {
   it("stops when the screen is left", async () => {
     await open();
@@ -254,6 +375,45 @@ describe("the learn session", () => {
     await unmountScreen();
     await open();
     expect(fake.stopped).toEqual(["s1"]);
+  });
+
+  it("stops when the page closes", async () => {
+    await open();
+    await click("Learn");
+    window.dispatchEvent(new Event("pagehide"));
+    expect(fake.stopped).toEqual(["s1"]);
+  });
+
+  it("stops one the host granted after the screen was left", async () => {
+    let grant = () => {};
+    vi.spyOn(api, "midiLearnStart").mockImplementation(async () => {
+      await new Promise<void>((resolve) => (grant = resolve));
+      return fake.state();
+    });
+    await open();
+    await click("Learn");
+    await unmountScreen();
+    grant();
+    await settled();
+    expect(fake.stopped).toEqual(["s1"]);
+    await open();
+  });
+
+  it("does not hear a dropped control again from a poll already on its way", async () => {
+    await open();
+    await click("Learn");
+    await touch(heardNote(40));
+    let answer = () => {};
+    vi.mocked(api.midiLearnPoll).mockImplementationOnce(async () => {
+      await new Promise<void>((resolve) => (answer = resolve));
+      return { id: "s1", ended: null, heard: heardNote(40) };
+    });
+    await settled(50);
+    await click("Cancel");
+    answer();
+    await settled();
+    expect(text()).toContain("Listening.");
+    expect(button("Add mapping")).toBeUndefined();
   });
 
   it("says why the host ended it", async () => {
@@ -280,6 +440,28 @@ describe("while a show runs", () => {
     fake.held = PORT;
   });
 
+  it("asks after a refusal shows the page was out of date", async () => {
+    fake.held = null;
+    await open();
+    fake.held = PORT;
+    vi.spyOn(api, "midiLearnStart").mockRejectedValueOnce(new TypeError("refused"));
+    await click("Learn");
+    await click("Learn");
+    expect(text()).toContain("The running show is using this controller.");
+  });
+
+  it("gives the controller back before a restart", async () => {
+    vi.spyOn(api, "checkConfig").mockResolvedValue({ ok: true } as never);
+    vi.spyOn(api, "switch").mockResolvedValue({ generation: 4 });
+    await open();
+    await click("Learn");
+    await click("Learn anyway");
+    await click("Remove Note 36");
+    await click("Save");
+    await click("Restart the show");
+    expect(fake.stopped).toEqual(["s1"]);
+  });
+
   it("takes the controller from it only after asking", async () => {
     await open();
     await click("Learn");
@@ -298,6 +480,18 @@ describe("while a show runs", () => {
     expect(text()).toContain("until you restart it");
     await click("Restart the show");
     expect(restarted).toHaveBeenCalledWith("shows/a.toml");
+  });
+
+  it("stops offering it once another run is up", async () => {
+    const { reactiveHost } = await import("./midiTestHost.svelte");
+    host = reactiveHost(host);
+    await open();
+    await click("Remove Note 36");
+    await click("Save");
+    host.session = { ...host.session, generation: 4 };
+    await settled();
+    expect(text()).toContain("Saved. A show loads its controller mappings when it starts.");
+    expect(button("Restart the show")).toBeUndefined();
   });
 });
 

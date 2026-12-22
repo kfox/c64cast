@@ -211,4 +211,12 @@ describe("profileNotices", () => {
       expect.stringContaining('the first one: "Keystep"'),
     ]);
   });
+
+  it("reads the port setting the way the host does", () => {
+    expect(notices({ port: "default" })).toEqual([]);
+    expect(notices({ port: "launchpad" }, ["Launchpad Mini"])).toEqual([]);
+    expect(notices({ port: "launchpad" }, ["Launchpad Mini", CONTROLLER.port])).toEqual([
+      expect.stringContaining('which is "Launchpad Mini"'),
+    ]);
+  });
 });
