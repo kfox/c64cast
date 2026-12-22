@@ -28,13 +28,18 @@ from c64cast.control.midi_learn import (
     Shape,
     ShowState,
 )
-from c64cast.control.transport import ControllerProfileStore
+from c64cast.control.performance import PerformanceSession
+from c64cast.control.transport import ControllerProfileStore, TransportSession
 
 PORT = "Launchpad X MIDI"
 
 
 def cc(number: int, value: int) -> SimpleNamespace:
     return SimpleNamespace(type="control_change", channel=0, control=number, value=value)
+
+
+def program_change(number: int) -> SimpleNamespace:
+    return SimpleNamespace(type="program_change", channel=0, program=number)
 
 
 class EarTest(unittest.TestCase):
@@ -267,6 +272,9 @@ class LearnDuringAShowTest(LearnerTestCase):
             [
                 {"type": "cc", "number": 20, "action": "skip"},
                 {"type": "cc", "number": 21, "action": "transport.ff"},
+                {"type": "pc", "number": 1, "action": "transport.rw"},
+                {"type": "pc", "number": 2, "action": "clip_launch", "slot": 1},
+                {"type": "pc", "number": 3, "action": "clip_launch", "slot": 2},
             ],
         )
         self.listener._opened_port_name = PORT
@@ -299,6 +307,43 @@ class LearnDuringAShowTest(LearnerTestCase):
         self.assertTrue(self.listener._held_inputs)
         self.start(borrow=True)
         self.assertEqual(self.listener._held_inputs, {})
+
+    def test_a_scrub_only_a_second_press_would_stop_ends_when_the_port_is_lent(self) -> None:
+        transport = self.playlist.transport = TransportSession()
+        self.listener._dispatch(program_change(1))
+        transport.tick(self.playlist, 1.0)
+        self.assertIn("rw", transport._held)
+        self.start(borrow=True)
+        transport.tick(self.playlist, 2.0)
+        self.assertEqual(transport._held, {})
+
+    def test_a_gate_clip_only_a_second_press_would_end_ends_when_the_port_is_lent(self) -> None:
+        performance = self.playlist.performance = PerformanceSession(
+            [
+                {"slot": 1, "launch": "gate", "quantize": "off"},
+                {"slot": 2, "launch": "gate", "quantize": "bar"},
+            ]
+        )
+        self.playlist.tempo.beat_phase = self.playlist.tempo.bar_phase = 0.0
+        self.playlist.setup_failed.return_value = False
+        self.playlist.build_performance_scene = lambda _clip: SimpleNamespace(is_done=False)
+
+        def show_scene(scene: object) -> bool:
+            self.playlist.current = scene
+            return True
+
+        self.playlist.perf_swap_scene = show_scene
+
+        def slots() -> tuple[int | None, int | None]:
+            performance.service(self.playlist)
+            return performance.active_slot, performance.armed_slot
+
+        self.listener._dispatch(program_change(2))
+        self.until(lambda: slots() == (1, None))
+        self.listener._dispatch(program_change(3))
+        self.assertEqual(slots(), (1, 2))
+        self.start(borrow=True)
+        self.assertEqual(slots(), (None, None))
 
     def test_a_press_under_way_when_the_port_is_lent_is_released_too(self) -> None:
         lender = threading.Thread(target=self.listener.lend, args=(lambda _msg: None,))

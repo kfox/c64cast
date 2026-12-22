@@ -718,8 +718,8 @@ _MIDI_ACTION_HELP: dict[str, tuple[str, str]] = {
     "transport.play_pause": ("Video", "Play or pause the video"),
     "transport.stop": ("Video", "Stop the video, or finish recording a loop"),
     "transport.loop_toggle": ("Video", "Mark loop start, then its end, then release it"),
-    "transport.rw": ("Video", "Rewind while held"),
-    "transport.ff": ("Video", "Fast-forward while held"),
+    "transport.rw": ("Video", "Rewind the video"),
+    "transport.ff": ("Video", "Fast-forward the video"),
     "transport.jog": ("Video", "Scrub through the video with a knob"),
     "transport.record": ("Video", "Start recording a loop"),
     "loop_slot": ("Video", "Recall a saved loop; with Stop held, save it"),
@@ -753,10 +753,19 @@ _NEEDS_A_HOLD = (
     "Holding it to save or clear a loop needs a note or a momentary button, "
     "since the others never say they were let go."
 )
+_SCRUBS_WHILE_HELD = (
+    "Runs while the control is held. From a latching button, a program change or MMC, "
+    "one press starts it and the next stops it."
+)
 _MIDI_ACTION_HINTS = {
+    "transport.rw": _SCRUBS_WHILE_HELD,
+    "transport.ff": _SCRUBS_WHILE_HELD,
     "transport.stop": _NEEDS_A_HOLD,
     "transport.record": _NEEDS_A_HOLD,
-    "clip_launch": "Leave latching off for a gate clip: one press starts it and the next ends it.",
+    "clip_launch": (
+        "A gate clip plays while the control is held. From a latching button, "
+        "a program change or MMC, one press starts it and the next ends it."
+    ),
     "joystick": "Reaches a program that a launcher scene is running.",
     "mouse_button": "Reaches a program that a launcher scene is running.",
     "mouse_move": "Reaches a program that a launcher scene is running.",
