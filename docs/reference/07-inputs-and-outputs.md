@@ -253,7 +253,7 @@ latching = true      # false when left out
 |---|---|
 | Anything done once per press: `skip`, `jump`, `toggle_pause`, `fx_toggle`, `loop_slot` and the like | Set `latching = true` |
 | `transport.stop`, `transport.record` | Set `latching = true`; the pad chords below need a momentary button or a note |
-| `clip_launch` | Set `latching = true` for a `trigger` or `toggle` clip. Leave it out for a `gate` clip: one press starts it and the next ends it |
+| `clip_launch` | Set `latching = true`. A `gate` clip then starts on one press and ends on the next |
 | `transport.rw`, `transport.ff`, `joystick`, `mouse_button` | Leave it out: one press starts the hold and the next ends it. `latching = true` is refused |
 | `param`, `transport.jog`, `mouse_move` | `latching = true` is refused: these follow a knob, not a button |
 
@@ -967,6 +967,10 @@ does something.
 A launch remembers what it interrupted, one level deep, which is what makes
 "gate a stab over a running loop, release, land back in the loop" work. A clip
 declares its own pad, so it needs no separate mapping line.
+
+A `pc` pad, an `mmc` command and a latching button never say when you let go. A
+`gate` clip on one of them starts on one press and ends on the next; a second
+press before the beat or bar arrives cancels the launch.
 
 ### Looks
 

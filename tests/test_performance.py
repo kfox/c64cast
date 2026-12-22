@@ -534,6 +534,127 @@ class MidiClipLaunchTest(unittest.TestCase):
         self.assertEqual(ev.slot, 9)
 
 
+@unittest.skipUnless(HAVE_MIDI, "mido not installed")
+class GateFromAControlWithNoReleaseTest(unittest.TestCase):
+    """A program change, an MMC command and a `latching` cc button send nothing
+    on letting go, so a second press is the only thing that can end a gate clip
+    they launched."""
+
+    CLIPS = [
+        {"slot": 1, "launch": "gate", "quantize": "off", "pad": 7, "pad_type": "pc"},
+        {"slot": 2, "launch": "trigger", "quantize": "off", "pad": 8, "pad_type": "pc"},
+        {"slot": 3, "launch": "gate", "quantize": "bar", "pad": 9, "pad_type": "pc"},
+        {"slot": 4, "launch": "toggle", "quantize": "off", "pad": 10, "pad_type": "pc"},
+    ]
+    CC_MAP = [
+        {"type": "mmc", "number": 0x02, "action": "clip_launch", "slot": 1},
+        {"type": "cc", "number": 20, "action": "clip_launch", "slot": 1, "latching": True},
+        {"type": "note", "number": 50, "action": "clip_launch", "slot": 1},
+    ]
+
+    def setUp(self) -> None:
+        from c64cast.control.midi_control import MidiControlListener
+
+        self.pl: Any = _FakePlaylist()
+        self.pl.name = "system"
+        self.base = self.pl.current
+        self.session = PerformanceSession(self.CLIPS)
+        self.pl.performance = self.session
+        self.listener = MidiControlListener({"system": self.pl}, self.CC_MAP)
+        self.listener._add_clip_pad_mappings()
+
+    def _press(self, msg: Any) -> int | None:
+        """The slot on screen once `msg` has been played."""
+        self.listener._dispatch(msg)
+        _pump(self.session, self.pl)
+        return self.session.active_slot
+
+    def _pc(self, number: int) -> int | None:
+        return self._press(mido.Message("program_change", program=number))
+
+    def test_the_second_press_ends_the_clip_and_the_third_launches_it(self):
+        mmc = mido.Message("sysex", data=(0x7F, 0x7F, 0x06, 0x02))
+        on, off = (mido.Message("control_change", control=20, value=v) for v in (127, 0))
+        pc = mido.Message("program_change", program=7)
+        for name, presses in (
+            ("pc", (pc, pc, pc, pc)),
+            ("mmc", (mmc, mmc, mmc, mmc)),
+            ("latching cc", (on, off, on, off)),
+        ):
+            with self.subTest(control=name):
+                self.assertEqual(self._press(presses[0]), 1)
+                self.assertIsNone(self._press(presses[1]))
+                self.assertIs(self.pl.current, self.base)
+                self.assertEqual(self._press(presses[2]), 1)
+                self.assertIsNone(self._press(presses[3]))
+
+    def test_the_second_press_returns_to_the_clip_it_interrupted(self):
+        self._pc(8)
+        self._pc(7)
+        self.assertEqual(self._pc(7), 2)
+
+    def test_two_controls_on_one_clip_share_it(self):
+        self._pc(7)
+        self.assertIsNone(self._press(mido.Message("sysex", data=(0x7F, 0x7F, 0x06, 0x02))))
+
+    def test_a_second_press_before_the_boundary_cancels_the_launch(self):
+        self._pc(9)
+        self.assertEqual(self.session.armed_slot, 3)
+        self._pc(9)
+        self.assertIsNone(self.session.armed_slot)
+        self.pl.tempo.bar_phase = 1.0
+        _pump(self.session, self.pl)
+        self.assertEqual(self.pl.swaps, [])
+        self._pc(9)
+        self.pl.tempo.bar_phase = 2.0
+        _pump(self.session, self.pl)
+        self.assertEqual(self.session.active_slot, 3)
+
+    def test_a_press_launches_a_clip_that_another_launch_replaced(self):
+        self._pc(7)
+        self.assertEqual(self._pc(8), 2)
+        self.assertEqual(self._pc(7), 1)
+
+    def test_a_press_launches_a_clip_that_a_pause_ended(self):
+        self._pc(7)
+        self.pl.current = None
+        _pump(self.session, self.pl)
+        self.assertEqual(self._pc(7), 1)
+
+    def test_unplugging_ends_the_clip_and_the_next_press_launches_it(self):
+        from c64cast import _midi
+
+        self.listener._opened_port_name = "Pads MIDI 1"
+        self._pc(7)
+        with (
+            mock.patch.object(_midi, "mido") as fake,
+            self.assertLogs("c64cast.control.midi_control", level="WARNING"),
+        ):
+            fake.get_input_names.return_value = []
+            self.listener._port_watch.check()
+        _pump(self.session, self.pl)
+        self.assertIsNone(self.session.active_slot)
+        self.assertEqual(self._pc(7), 1)
+
+    def test_a_press_ends_the_clip_a_held_note_launched(self):
+        self._press(mido.Message("note_on", note=50, velocity=100))
+        self.assertIsNone(self._pc(7))
+        self.assertIsNone(self._press(mido.Message("note_off", note=50)))
+
+    def test_a_note_replays_the_clip_and_leaves_the_next_press_to_end_it(self):
+        self._pc(7)
+        self.assertEqual(self._press(mido.Message("note_on", note=50, velocity=100)), 1)
+        self.assertEqual(self._press(mido.Message("note_off", note=50)), 1)
+        self.assertIsNone(self._pc(7))
+
+    def test_trigger_and_toggle_clips_are_unchanged(self):
+        self._pc(8)
+        self.assertEqual(self._pc(8), 2)
+        self.assertEqual(self.pl.swaps, ["clip2", "clip2"])
+        self.assertEqual(self._pc(10), 4)
+        self.assertEqual(self._pc(10), 2)
+
+
 class _FakeEffect:
     """A minimal FrameEffect stand-in with a LIVE_PARAM + a LIVE_CHOICE, enough
     to exercise _snapshot_effects / _apply_effects_state without pulling numpy."""

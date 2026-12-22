@@ -2974,8 +2974,9 @@ class MidiControlCfg:
             "default false) counts every message as a press, for a button that "
             "sends 127 on one press and 0 on the next. Leave it out for "
             "'transport.rw', 'transport.ff', 'joystick' and 'mouse_button', "
-            "where such a button already switches on and off, and for a clip "
-            "launched as 'gate', which would never see its release."
+            "where such a button already switches on and off. A clip launched as "
+            "'gate' from a control with no release (latching, pc or mmc) starts on "
+            "one press and ends on the next."
         },
     )
     controller_profile: str = field(

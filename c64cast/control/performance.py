@@ -65,10 +65,13 @@ class ClipEvent:
     (:mod:`midi_control`'s ``clip_launch`` action) and drained on the playlist
     thread by :meth:`PerformanceSession.service`. ``pressed`` is False for a
     note release — the signal a ``gate`` clip returns on; ``trigger`` and
-    ``toggle`` act on the press alone."""
+    ``toggle`` act on the press alone. ``no_release`` marks a press from a
+    control that never sends one (MMC, program change, a latching cc button): on
+    a ``gate`` clip that is playing or queued, it stands in for the release."""
 
     slot: int
     pressed: bool = True
+    no_release: bool = False
 
 
 @dataclass(frozen=True)
@@ -432,26 +435,25 @@ class PerformanceSession:
             ):
                 self._end_active(pl)
                 return
+            if event.no_release and self._let_go_of_gate(pl, event.slot):
+                return
             self._arm(pl, event.slot, clip)
-        else:
-            # Release: end a held gate clip, or cancel a gate arm the performer
-            # let go of before it launched. trigger/toggle ignore releases.
-            if (
-                self._active is not None
-                and self._active.slot == event.slot
-                and self._active.momentary
-            ):
-                self._end_active(pl)
-            elif (
-                self._armed is not None
-                and self._armed.slot == event.slot
-                and self._armed.launch == "gate"
-            ):
-                self._cancel_arm()
-            elif self._returns_to_gate(event.slot):
-                # Its pad is up now, so it must not come back when the clip
-                # playing over it ends.
-                self._return = _Return(kind="playlist", index=self._base_index)
+        # trigger/toggle ignore releases.
+        elif not self._let_go_of_gate(pl, event.slot) and self._returns_to_gate(event.slot):
+            # Its pad is up now, so it must not come back when the clip
+            # playing over it ends.
+            self._return = _Return(kind="playlist", index=self._base_index)
+
+    def _let_go_of_gate(self, pl: Playlist, slot: int) -> bool:
+        """End slot's gate clip if it is playing, or cancel its launch if that is
+        still queued. Returns whether there was either."""
+        if self._active is not None and self._active.slot == slot and self._active.momentary:
+            self._end_active(pl)
+            return True
+        if self._armed is not None and self._armed.slot == slot and self._armed.launch == "gate":
+            self._cancel_arm()
+            return True
+        return False
 
     def _returns_to_gate(self, slot: int) -> bool:
         ret = self._return

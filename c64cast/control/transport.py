@@ -571,7 +571,7 @@ class TransportEvent:
     (the web console): the hold lapses ``_HOLD_LEASE_S`` after the last one,
     since a closed tab never sends the release. A MIDI hold is not leased: the
     MIDI listener sends the release itself when the controller is unplugged.
-    ``toggle`` marks an rw/ff press from a control that never sends a release
+    ``no_release`` marks an rw/ff press from a control that never sends one
     (MMC, program change): it stops a scrub already running in that direction,
     and otherwise starts one that lasts until the next such press or until its
     scene leaves the screen."""
@@ -585,7 +585,7 @@ class TransportEvent:
     save: bool | None = None
     clear: bool | None = None
     leased: bool = False
-    toggle: bool = False
+    no_release: bool = False
 
 
 def _decode_relative_jog(value: int) -> int:
@@ -710,7 +710,7 @@ class TransportSession:
         action = event.action
         for other in [a for a in self._toggled_on if a != action]:
             self._end_hold(other)
-        if event.toggle:
+        if event.no_release:
             if action in self._held:
                 self._end_hold(action)
                 return

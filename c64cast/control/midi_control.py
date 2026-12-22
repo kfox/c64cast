@@ -214,6 +214,10 @@ def _is_press(mapping: _CCMapping, value: int, pressed: bool) -> bool:
     return value >= CC_PRESS_MIN
 
 
+def _never_releases(mapping: _CCMapping) -> bool:
+    return mapping.latching or mapping.kind in _KINDS_WITHOUT_RELEASE
+
+
 def _parse_cc_map(raw: list[dict[str, Any]]) -> dict[tuple[str, int], _CCMapping]:
     """Parse cc_map dicts into a (kind, number)-keyed lookup table. Raises
     ValueError on a malformed entry — mirrors scene_factory.validate_midi_control_cfg's
@@ -1143,7 +1147,9 @@ class MidiControlListener:
             from .performance import ClipEvent
 
             slot = mapping.slot or 0
-            pl.performance.enqueue(ClipEvent(slot=slot, pressed=pressed))
+            pl.performance.enqueue(
+                ClipEvent(slot=slot, pressed=pressed, no_release=_never_releases(mapping))
+            )
             self._note_held(
                 pl,
                 "clip",
@@ -1217,7 +1223,7 @@ class MidiControlListener:
                     pressed=pressed,
                     value=value,
                     mode=mapping.mode or "rel",
-                    toggle=verb in HOLD_ACTIONS and mapping.kind in _KINDS_WITHOUT_RELEASE,
+                    no_release=verb in HOLD_ACTIONS and _never_releases(mapping),
                 )
             )
             if action in _RELEASE_AWARE_ACTIONS:
