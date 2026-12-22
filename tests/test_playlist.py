@@ -21,6 +21,7 @@ import threading
 import time
 import unittest
 from collections.abc import Callable
+from typing import Any
 from unittest import mock
 
 from _fakes import FakeAPI
@@ -29,6 +30,7 @@ from c64cast import _midi
 from c64cast._midi import MIDI_AVAILABLE
 from c64cast.app import playlist_support
 from c64cast.app.playlist import Playlist
+from c64cast.control.transport import TransportEvent
 from c64cast.scenes.scenes import OsdState
 
 
@@ -1966,6 +1968,43 @@ class PauseResumeTest(unittest.TestCase):
             api.calls,
             ["pause_idle", "reset", "run_basic_clear_loop", "disable_case_switch"],
         )
+
+
+class ToggledScrubOnAReusedSceneTest(unittest.TestCase):
+    """A one-scene show sets the same Scene object up again, so a scrub that no
+    release will end has to end with the teardown."""
+
+    def _scrubbing(self, stop_event: threading.Event) -> tuple[Playlist, mock.Mock]:
+        scene: Any = FakeScene("only", frames_until_done=10_000)
+        scene.transport_position = lambda: 50.0
+        scene.transport_seek = mock.Mock()
+        pl = Playlist(
+            [scene], FakeApi(), target_fps=60.0, heartbeat_interval=0.0, stop_event=stop_event
+        )
+        pl._advance()
+        pl.transport.enqueue(TransportEvent(action="ff", no_release=True))
+        pl.transport.tick(pl, 1.0)
+        pl.transport.tick(pl, 1.1)
+        scene.transport_seek.assert_called_once()
+        scene.transport_seek.reset_mock()
+        return pl, scene.transport_seek
+
+    def test_a_pause_ends_it(self):
+        stop_event = ScriptedStopEvent()
+        pl, seek = self._scrubbing(stop_event)
+        stop_event.steps = [pl.resume_event.set, lambda: None]
+        pl._handle_pause()
+        pl._advance()
+        pl.transport.tick(pl, 1.2)
+        seek.assert_not_called()
+
+    def test_the_end_of_the_scene_ends_it(self):
+        pl, seek = self._scrubbing(threading.Event())
+        assert pl.current is not None
+        pl.current.is_done = True
+        pl._advance()
+        pl.transport.tick(pl, 1.2)
+        seek.assert_not_called()
 
 
 class PerformanceModeTest(unittest.TestCase):

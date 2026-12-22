@@ -2949,7 +2949,8 @@ class MidiControlCfg:
             "press, saves the current loop into it while Stop is held, or "
             "clears it while Record is held (note or momentary cc mappings "
             "only — an mmc record/stop can't reliably hold for the chord, since "
-            "MMC has no release event). 'look_save'/'look_recall' (Phase 6) each need an "
+            "MMC has no release event; 'transport.rw'/'transport.ff' on a pc or mmc "
+            "start on one press and stop on the next). 'look_save'/'look_recall' (Phase 6) each need an "
             "int 'slot' >= 1 — a look captures the active clip + effect-chain "
             "state on save and re-fires it on recall. 'joystick' holds one joystick "
             "'input' (up/down/left/right/fire/fire2/fire3) on 'port' 1 or 2 "
@@ -2973,8 +2974,9 @@ class MidiControlCfg:
             "default false) counts every message as a press, for a button that "
             "sends 127 on one press and 0 on the next. Leave it out for "
             "'transport.rw', 'transport.ff', 'joystick' and 'mouse_button', "
-            "where such a button already switches on and off, and for a clip "
-            "launched as 'gate', which would never see its release."
+            "where such a button already switches on and off. A clip launched as "
+            "'gate' from a control with no release (latching, pc or mmc) starts on "
+            "one press and ends on the next."
         },
     )
     controller_profile: str = field(

@@ -1198,7 +1198,14 @@ later pad press as a false "clear" for the rest of the session — but that's
 a safety net, not a substitute for a real hold. **Map Record and Stop as
 regular MIDI notes or momentary `cc` buttons** if you want the save/clear pad chords; an MMC mapping still works
 fine for plain Record-arm / Stop-close-pause-quit presses and for the loop
-toggle / play-pause / RW / FF / jog actions that don't need a chord.
+toggle and play-pause actions, which need only the press.
+
+RW and FF work from MMC too, but as a switch rather than a hold: one press
+starts the scrub and the next press stops it. A program change behaves the same
+way. Pressing the other direction switches to it, and the scrub also ends when
+its scene ends, starts over or leaves the screen. MMC Stop and Play do not end
+it; they do what they are mapped to. Map RW and FF as notes or `cc` buttons to
+scrub only while a button is held.
 
 ## MIDI live-tune transport audio resync: splice latency
 

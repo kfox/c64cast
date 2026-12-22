@@ -291,9 +291,13 @@ action = "skip"
 latching = true         # 127 on one press, 0 on the next
 ```
 
-Leave `latching` out for anything that lasts while you hold it: `transport.rw`,
-`transport.ff`, `joystick`, `mouse_button`, and a clip with `launch = "gate"`.
-There a latching button starts it on one press and ends it on the next.
+Leave `latching` out for `transport.rw`, `transport.ff`, `joystick` and
+`mouse_button`, which last while you hold them. There a latching button starts
+it on one press and ends it on the next.
+
+A transport button that sends MMC, or a program change, never says when you let
+go either. Mapped to `transport.rw`, `transport.ff` or a clip with
+`launch = "gate"`, it also starts on one press and ends on the next.
 
 > [!WARNING]
 > c64cast comes with a few mappings of its own: notes 36 to 39 skip, change

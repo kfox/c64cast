@@ -44,7 +44,7 @@ from c64cast._wire_log import LogThrottle
 from c64cast.hw.machine_input import JOYSTICK_INPUTS, MOUSE_BUTTONS, is_joystick_port
 
 from . import live_tune
-from .transport import TransportEvent
+from .transport import HOLD_ACTIONS, TransportEvent
 
 if TYPE_CHECKING:
     from c64cast.app.config import MidiControlCfg
@@ -53,6 +53,8 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 _CC_TYPES = ("cc", "note", "pc", "mmc")
+# One message per press and nothing on letting go.
+_KINDS_WITHOUT_RELEASE = ("pc", "mmc")
 # Mirrors config._MIDI_ACTION_CHOICES; tests/test_midi_control.py asserts the
 # two sets match.
 _ACTIONS = (
@@ -210,6 +212,10 @@ def _is_press(mapping: _CCMapping, value: int, pressed: bool) -> bool:
     if mapping.kind != "cc" or mapping.latching or mapping.action in _POSITION_ACTIONS:
         return pressed
     return value >= CC_PRESS_MIN
+
+
+def _never_releases(mapping: _CCMapping) -> bool:
+    return mapping.latching or mapping.kind in _KINDS_WITHOUT_RELEASE
 
 
 def _parse_cc_map(raw: list[dict[str, Any]]) -> dict[tuple[str, int], _CCMapping]:
@@ -1184,7 +1190,9 @@ class MidiControlListener:
             from .performance import ClipEvent
 
             slot = mapping.slot or 0
-            pl.performance.enqueue(ClipEvent(slot=slot, pressed=pressed))
+            pl.performance.enqueue(
+                ClipEvent(slot=slot, pressed=pressed, no_release=_never_releases(mapping))
+            )
             self._note_held(
                 pl,
                 "clip",
@@ -1258,6 +1266,7 @@ class MidiControlListener:
                     pressed=pressed,
                     value=value,
                     mode=mapping.mode or "rel",
+                    no_release=verb in HOLD_ACTIONS and _never_releases(mapping),
                 )
             )
             if action in _RELEASE_AWARE_ACTIONS:

@@ -65,10 +65,13 @@ class ClipEvent:
     (:mod:`midi_control`'s ``clip_launch`` action) and drained on the playlist
     thread by :meth:`PerformanceSession.service`. ``pressed`` is False for a
     note release — the signal a ``gate`` clip returns on; ``trigger`` and
-    ``toggle`` act on the press alone."""
+    ``toggle`` act on the press alone. ``no_release`` marks a press from a
+    control that never sends one (MMC, program change, a latching cc button): on
+    a ``gate`` clip that is playing or queued, it stands in for the release."""
 
     slot: int
     pressed: bool = True
+    no_release: bool = False
 
 
 @dataclass(frozen=True)
@@ -430,38 +433,42 @@ class PerformanceSession:
                 and self._active.slot == event.slot
                 and self._active.launch == "toggle"
             ):
+                if self._armed is not None and self._armed.slot == event.slot:
+                    self._cancel_arm()
                 self._end_active(pl)
                 return
+            if event.no_release and self._let_go_of_gate(pl, event.slot):
+                return
             self._arm(pl, event.slot, clip)
-        else:
-            # Release: end a held gate clip, or cancel a gate arm the performer
-            # let go of before it launched. trigger/toggle ignore releases.
-            if (
-                self._active is not None
-                and self._active.slot == event.slot
-                and self._active.momentary
-            ):
-                self._end_active(pl)
-            elif (
-                self._armed is not None
-                and self._armed.slot == event.slot
-                and self._armed.launch == "gate"
-            ):
-                self._cancel_arm()
-            elif self._returns_to_gate(event.slot):
-                # Its pad is up now, so it must not come back when the clip
-                # playing over it ends.
-                self._return = _Return(kind="playlist", index=self._base_index)
+        # trigger/toggle ignore releases.
+        elif not self._let_go_of_gate(pl, event.slot):
+            self._forget_return_to_gate(event.slot)
 
-    def _returns_to_gate(self, slot: int) -> bool:
+    def _let_go_of_gate(self, pl: Playlist, slot: int) -> bool:
+        """End slot's gate clip if it is playing, and cancel its launch if one is
+        still queued. Returns whether there was either."""
+        armed, active = self._armed, self._active
+        queued = armed is not None and armed.slot == slot and armed.launch == "gate"
+        playing = active is not None and active.slot == slot and active.momentary
+        if queued:
+            self._cancel_arm()
+            self._forget_return_to_gate(slot)
+        if playing:
+            self._end_active(pl)
+        return queued or playing
+
+    def _forget_return_to_gate(self, slot: int) -> None:
+        """Nothing holds slot's gate clip now, so it must not come back when the
+        clip playing over it ends."""
         ret = self._return
-        return (
+        if (
             ret is not None
             and ret.kind == "clip"
             and ret.clip is not None
             and ret.clip.get("slot") == slot
             and ret.clip.get("launch") == "gate"
-        )
+        ):
+            self._return = _Return(kind="playlist", index=self._base_index)
 
     def _drain_looks(self, pl: Playlist) -> None:
         for event in _taken(self._look_queue):
@@ -619,7 +626,9 @@ class PerformanceSession:
         if self._active is None:
             self._base_index = pl.index
             self._return = _Return(kind="playlist", index=pl.index)
-        else:
+        elif self._active.slot != armed.slot:
+            # A relaunched clip still returns to what its first launch
+            # interrupted: returning to itself would take a second release to end.
             self._return = _Return(kind="clip", clip=self._active.clip, scene=self._active.scene)
         if not pl.perf_swap_scene(armed.scene):
             # Swap aborted (stop fired / audio claim lost) — drop ownership.

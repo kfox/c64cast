@@ -253,7 +253,7 @@ latching = true      # false when left out
 |---|---|
 | Anything done once per press: `skip`, `jump`, `toggle_pause`, `fx_toggle`, `loop_slot` and the like | Set `latching = true` |
 | `transport.stop`, `transport.record` | Set `latching = true`; the pad chords below need a momentary button or a note |
-| `clip_launch` | Set `latching = true` for a `trigger` or `toggle` clip. Leave it out for a `gate` clip: one press starts it and the next ends it |
+| `clip_launch` | Set `latching = true`. A `gate` clip then starts on one press and ends on the next |
 | `transport.rw`, `transport.ff`, `joystick`, `mouse_button` | Leave it out: one press starts the hold and the next ends it. `latching = true` is refused |
 | `param`, `transport.jog`, `mouse_move` | `latching = true` is refused: these follow a knob, not a button |
 
@@ -380,6 +380,11 @@ the rest of the scene, which is the escape valve if a splice ever misbehaves.
 > MMC frames have no release. An MMC-mapped Record or Stop still fires its
 > one-shot action, but it cannot drive the pad chords above, which need a real
 > release. Map those to notes or momentary `cc` buttons.
+>
+> With no release to end it, `rw` or `ff` on an `mmc` or a `pc` (program change)
+> starts on one press and stops on the next. Pressing the other direction
+> switches to it, and the scrub ends by itself when its scene ends, starts over or
+> leaves the screen.
 
 ### Learning a Controller
 
@@ -990,6 +995,10 @@ does something.
 A launch remembers what it interrupted, one level deep, which is what makes
 "gate a stab over a running loop, release, land back in the loop" work. A clip
 declares its own pad, so it needs no separate mapping line.
+
+A `pc` pad, an `mmc` command and a latching button never say when you let go. A
+`gate` clip on one of them starts on one press and ends on the next; a second
+press before the beat or bar arrives cancels the launch.
 
 ### Looks
 
