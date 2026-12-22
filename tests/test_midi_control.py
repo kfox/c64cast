@@ -742,6 +742,38 @@ class UnpluggedControllerTests(_MidiControlTestCase):
             self._watch(listener, [])
         pl.current.inject_joystick.assert_called_with(1, "up", False)
 
+    def test_a_held_scrub_stops_even_on_a_later_scene(self):
+        for kind, press in (
+            ("note", mido.Message("note_on", note=50, velocity=100)),
+            ("cc", mido.Message("control_change", control=50, value=127)),
+        ):
+            with self.subTest(kind=kind):
+                listener, pl = self._listener(
+                    {"type": kind, "number": 50, "action": "transport.ff"}
+                )
+                pl.transport = TransportSession()
+                pl.on_card = False
+                listener._dispatch(press)
+                pl.transport.tick(pl, 1.0)
+                pl.current = mock.MagicMock()
+                pl.current.transport_position.return_value = 50.0
+                with self.assertLogs("c64cast.control.midi_control", level="WARNING"):
+                    self._watch(listener, [])
+                pl.transport.tick(pl, 1.1)
+                pl.current.transport_scrub.assert_not_called()
+
+    def test_a_held_clip_pad_is_released(self):
+        listener, pl = self._listener(
+            {"type": "note", "number": 50, "action": "clip_launch", "slot": 2}
+        )
+        listener._dispatch(mido.Message("note_on", note=50, velocity=100))
+        with self.assertLogs("c64cast.control.midi_control", level="WARNING"):
+            self._watch(listener, [])
+        self.assertEqual(
+            [c.args[0] for c in pl.performance.enqueue.call_args_list],
+            [ClipEvent(slot=2, pressed=True), ClipEvent(slot=2, pressed=False)],
+        )
+
     def test_a_present_port_releases_nothing(self):
         listener, pl = self._listener()
         listener._dispatch(mido.Message("note_on", note=50, velocity=100))

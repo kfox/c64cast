@@ -652,7 +652,7 @@ class MidiControlListener:
             lambda: self._opened_port_name,
             self._release_held_inputs,
             label="midi_control",
-            releases="held joystick directions and mouse buttons",
+            releases="held controls",
             logger=log,
             name="midi-port-watch",
         )
@@ -664,11 +664,8 @@ class MidiControlListener:
             logger=log,
             name="midi-clock-port-watch",
         )
-        # (id(playlist), port or "mouse", input) -> (playlist, the scene it was
-        # pressed on, the call that releases it there)
-        self._held_inputs: dict[
-            tuple[int, int | str, str], tuple[Playlist, Any, Callable[[], None]]
-        ] = {}
+        # (id(playlist), what holds it, which one) -> the call that releases it
+        self._held_inputs: dict[tuple[int, int | str, int | str], Callable[[], None]] = {}
         self._held_inputs_lock = threading.Lock()
         # Reader thread only, so unlocked.
         self._pad_axes: dict[tuple[int, int], _PadAxis] = {}
@@ -1022,15 +1019,15 @@ class MidiControlListener:
     def _note_held(
         self,
         pl: Playlist,
-        port: int | str,
-        name: str,
+        holder: int | str,
+        name: int | str,
         pressed: bool,
         release: Callable[[], None],
     ) -> None:
-        key = (id(pl), port, name)
+        key = (id(pl), holder, name)
         with self._held_inputs_lock:
             if pressed:
-                self._held_inputs[key] = (pl, pl.current, release)
+                self._held_inputs[key] = release
             else:
                 self._held_inputs.pop(key, None)
 
@@ -1038,9 +1035,13 @@ class MidiControlListener:
         with self._held_inputs_lock:
             held = self._held_inputs
             self._held_inputs = {}
-        for pl, scene, release in held.values():
-            if pl.current is scene:
-                release()
+        for release in held.values():
+            release()
+
+    @staticmethod
+    def _release_on_scene(pl: Playlist, scene: Any, release: Callable[[], None]) -> None:
+        if pl.current is scene:
+            release()
 
     def _targets(self, msg: Any) -> list[Playlist]:
         """channel == broadcast_channel-1 -> every playlist; other channel N
@@ -1139,7 +1140,15 @@ class MidiControlListener:
             # gate/toggle.
             from .performance import ClipEvent
 
-            pl.performance.enqueue(ClipEvent(slot=mapping.slot or 0, pressed=pressed))
+            slot = mapping.slot or 0
+            pl.performance.enqueue(ClipEvent(slot=slot, pressed=pressed))
+            self._note_held(
+                pl,
+                "clip",
+                slot,
+                pressed,
+                partial(pl.performance.enqueue, ClipEvent(slot=slot, pressed=False)),
+            )
         elif action == "fx_toggle":
             # A plain bool write (GIL-atomic), so it runs directly on the reader
             # thread. Latched: only presses act; an out-of-range slot or a scene
@@ -1162,14 +1171,28 @@ class MidiControlListener:
                     joystick_port,
                     mapping.input,
                     pressed,
-                    partial(inject, joystick_port, mapping.input, False),
+                    partial(
+                        self._release_on_scene,
+                        pl,
+                        pl.current,
+                        partial(inject, joystick_port, mapping.input, False),
+                    ),
                 )
         elif action == "mouse_button":
             press = getattr(pl.current, "inject_mouse_button", None)
             if press is not None and mapping.input is not None:
                 press(mapping.input, pressed)
                 self._note_held(
-                    pl, "mouse", mapping.input, pressed, partial(press, mapping.input, False)
+                    pl,
+                    "mouse",
+                    mapping.input,
+                    pressed,
+                    partial(
+                        self._release_on_scene,
+                        pl,
+                        pl.current,
+                        partial(press, mapping.input, False),
+                    ),
                 )
         elif action == "mouse_move":
             self._move_mouse(pl, mapping, value)
@@ -1185,14 +1208,23 @@ class MidiControlListener:
             )
         elif action.startswith("transport."):
             # Applied on the playlist thread inside TransportSession.tick.
+            verb = action.removeprefix("transport.")
             pl.transport.enqueue(
                 TransportEvent(
-                    action=action.removeprefix("transport."),
+                    action=verb,
                     pressed=pressed,
                     value=value,
                     mode=mapping.mode or "rel",
                 )
             )
+            if action in _RELEASE_AWARE_ACTIONS:
+                self._note_held(
+                    pl,
+                    "transport",
+                    verb,
+                    pressed,
+                    partial(pl.transport.enqueue, TransportEvent(action=verb, pressed=False)),
+                )
 
     def _move_mouse(self, pl: Playlist, mapping: _CCMapping, value: int) -> None:
         """Feed `value` to the pad axis `mapping` reads and move the launcher's

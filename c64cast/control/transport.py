@@ -569,8 +569,8 @@ class TransportEvent:
     sends instead; ``None`` (the MIDI default) falls back to the chord.
     ``leased`` marks an rw/ff press from a surface that repeats it while held
     (the web console): the hold lapses ``_HOLD_LEASE_S`` after the last one,
-    since a closed tab never sends the release. A MIDI release always
-    arrives, so a MIDI hold is not leased."""
+    since a closed tab never sends the release. A MIDI hold is not leased: the
+    MIDI listener sends the release itself when the controller is unplugged."""
 
     action: str
     pressed: bool = True
