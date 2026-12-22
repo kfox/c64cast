@@ -1196,8 +1196,7 @@ reliably chord with a pad: `TransportSession._chord_active` auto-expires a
 held flag after 5 seconds specifically so one MMC press can't wedge every
 later pad press as a false "clear" for the rest of the session — but that's
 a safety net, not a substitute for a real hold. **Map Record and Stop as
-regular MIDI notes** (the common case on a drum-pad-style controller
-anyway) if you want the save/clear pad chords; an MMC mapping still works
+regular MIDI notes or momentary `cc` buttons** if you want the save/clear pad chords; an MMC mapping still works
 fine for plain Record-arm / Stop-close-pause-quit presses and for the loop
 toggle / play-pause / RW / FF / jog actions that don't need a chord.
 
