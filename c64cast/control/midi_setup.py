@@ -339,8 +339,8 @@ def _pick_output_port(q: Any) -> str | None:
         print("  (no MIDI output ports found — feedback will auto-select at run time)")
         return None
     choices = ["(auto — match the input device)"] + list(names)
-    pick = q.select("Which MIDI OUTPUT port lights the pads?", choices=choices).ask()
-    if pick is None or pick.startswith("(auto"):
+    pick = _ask_or_cancel(q.select("Which MIDI OUTPUT port lights the pads?", choices=choices))
+    if pick.startswith("(auto"):
         return None
     return str(pick)
 
@@ -352,10 +352,12 @@ def _learn_feedback(q: Any, existing: dict[str, Any] | None) -> dict[str, Any] |
     None to leave feedback unset. `existing` (a re-run's current block) is the
     starting point so skipping keeps what's already there."""
     default_new = not existing
-    if not q.confirm(
-        "Set up grid-controller LED feedback (light pads for clips + effects)?",
-        default=default_new,
-    ).ask():
+    if not _ask_or_cancel(
+        q.confirm(
+            "Set up grid-controller LED feedback (light pads for clips + effects)?",
+            default=default_new,
+        )
+    ):
         return existing  # unchanged — preserve any prior block
     print(
         "\nLED feedback lights your controller's pads: loaded clips dim, the "
@@ -363,10 +365,12 @@ def _learn_feedback(q: Any, existing: dict[str, Any] | None) -> dict[str, Any] |
     )
     port = _pick_output_port(q)
     overrides: dict[str, int] = {}
-    if q.confirm(
-        "Customize the pad colors? (velocity values — controller-specific)",
-        default=False,
-    ).ask():
+    if _ask_or_cancel(
+        q.confirm(
+            "Customize the pad colors? (velocity values — controller-specific)",
+            default=False,
+        )
+    ):
         base = FeedbackMap().to_dict()
         prompts = {
             "loaded": "loaded clip (dim) velocity",
@@ -376,9 +380,7 @@ def _learn_feedback(q: Any, existing: dict[str, Any] | None) -> dict[str, Any] |
             "channel": "LED MIDI channel (0-based)",
         }
         for key, label in prompts.items():
-            raw = q.text(f"  {label}", default=str(base[key])).ask()
-            if raw is None:
-                continue
+            raw = _ask_or_cancel(q.text(f"  {label}", default=str(base[key])))
             try:
                 value = int(raw)
             except ValueError:

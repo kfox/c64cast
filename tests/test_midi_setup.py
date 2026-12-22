@@ -404,6 +404,41 @@ class CtrlCTests(unittest.TestCase):
         q.select.return_value.ask.return_value = None
         self._assert_cancels(lambda q: midi_setup._bind_knobs(q, [(21, False)]), q)
 
+    def test_at_each_feedback_question_the_saved_feedback_is_kept(self):
+        saved = {"port": "Launchpad", "loaded": 7}
+        mappings = [midi_setup.build_jump_entry("note", 40, 0)]
+        for confirms, port, velocity in (
+            ([None], "Launchpad", "1"),
+            ([True, None], "Launchpad", "1"),
+            ([True, False], None, "1"),
+            ([True, True], "Launchpad", None),
+        ):
+            with self.subTest(confirms=confirms, port=port, velocity=velocity):
+                q = mock.MagicMock()
+                q.confirm.return_value.ask.side_effect = confirms
+                q.select.return_value.ask.return_value = port
+                q.text.return_value.ask.return_value = velocity
+                store = mock.Mock()
+                store.feedback.return_value = saved
+                fake_mido = mock.Mock()
+                fake_mido.get_output_names.return_value = ["Launchpad"]
+                with (
+                    mock.patch.object(midi_setup, "MIDI_AVAILABLE", True),
+                    mock.patch.object(midi_setup, "mido", fake_mido),
+                    mock.patch.object(midi_setup, "_ensure_questionary", return_value=q),
+                    mock.patch.object(midi_setup, "_pick_port", return_value="Launchpad"),
+                    mock.patch.object(
+                        midi_setup, "make_controller_profile_store", return_value=store
+                    ),
+                    mock.patch.object(midi_setup, "_learn_transport", return_value=mappings),
+                    mock.patch.object(midi_setup, "_learn_knobs", return_value=[]),
+                    mock.patch.object(midi_setup, "_learn_scene_jumps", return_value=[]),
+                    mock.patch.object(midi_setup, "_review", return_value=mappings),
+                    contextlib.redirect_stdout(io.StringIO()),
+                ):
+                    self.assertEqual(midi_setup.run_setup(), 0)
+                store.save.assert_called_once_with("Launchpad", mappings, feedback=saved)
+
 
 class LearnSceneJumpsTests(unittest.TestCase):
     def test_a_negative_scene_index_is_reported_and_not_learned(self):
@@ -442,7 +477,7 @@ class LearnFeedbackTests(unittest.TestCase):
     def test_a_non_number_keeps_the_default_rather_than_the_previous_answer(self):
         q = mock.MagicMock()
         q.confirm.return_value.ask.return_value = True
-        q.text.return_value.ask.side_effect = ["5", "not a number", None, None, None]
+        q.text.return_value.ask.side_effect = ["5", "not a number", "21", "21", "0"]
         out = io.StringIO()
         with (
             mock.patch.object(midi_setup, "_pick_output_port", return_value=None),
@@ -457,7 +492,7 @@ class LearnFeedbackTests(unittest.TestCase):
     def test_only_the_velocity_prompts_say_velocity(self):
         q = mock.MagicMock()
         q.confirm.return_value.ask.return_value = True
-        q.text.return_value.ask.return_value = None
+        q.text.return_value.ask.return_value = "0"
         out = io.StringIO()
         with (
             mock.patch.object(midi_setup, "_pick_output_port", return_value=None),
