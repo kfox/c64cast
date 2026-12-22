@@ -433,16 +433,16 @@ class PerformanceSession:
                 and self._active.slot == event.slot
                 and self._active.launch == "toggle"
             ):
+                if self._armed is not None and self._armed.slot == event.slot:
+                    self._cancel_arm()
                 self._end_active(pl)
                 return
             if event.no_release and self._let_go_of_gate(pl, event.slot):
                 return
             self._arm(pl, event.slot, clip)
         # trigger/toggle ignore releases.
-        elif not self._let_go_of_gate(pl, event.slot) and self._returns_to_gate(event.slot):
-            # Its pad is up now, so it must not come back when the clip
-            # playing over it ends.
-            self._return = _Return(kind="playlist", index=self._base_index)
+        elif not self._let_go_of_gate(pl, event.slot):
+            self._forget_return_to_gate(event.slot)
 
     def _let_go_of_gate(self, pl: Playlist, slot: int) -> bool:
         """End slot's gate clip if it is playing, and cancel its launch if one is
@@ -452,19 +452,23 @@ class PerformanceSession:
         playing = active is not None and active.slot == slot and active.momentary
         if queued:
             self._cancel_arm()
+            self._forget_return_to_gate(slot)
         if playing:
             self._end_active(pl)
         return queued or playing
 
-    def _returns_to_gate(self, slot: int) -> bool:
+    def _forget_return_to_gate(self, slot: int) -> None:
+        """Nothing holds slot's gate clip now, so it must not come back when the
+        clip playing over it ends."""
         ret = self._return
-        return (
+        if (
             ret is not None
             and ret.kind == "clip"
             and ret.clip is not None
             and ret.clip.get("slot") == slot
             and ret.clip.get("launch") == "gate"
-        )
+        ):
+            self._return = _Return(kind="playlist", index=self._base_index)
 
     def _drain_looks(self, pl: Playlist) -> None:
         for event in _taken(self._look_queue):

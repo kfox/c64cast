@@ -247,6 +247,54 @@ class LaunchSemanticsTest(unittest.TestCase):
         _pump(s, pl)
         self.assertEqual(s.active_slot, 1)
 
+    def _relaunch_from_a_look(self, s: PerformanceSession, pl: Any, slot: int) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            s._look_store = LookStore(Path(d) / "looks.json")
+            s._look_store.save(1, {"clip": slot, "effects": []})
+            s.enqueue_look(1, save=False)
+            _pump(s, pl)
+        self.assertEqual(s.armed_slot, slot)
+
+    def test_a_toggle_press_also_cancels_a_queued_relaunch(self):
+        s, pl = self._session(
+            [{"slot": 1, "type": "generative", "quantize": "bar", "launch": "toggle"}]
+        )
+        base = pl.current
+        s.enqueue(ClipEvent(slot=1))
+        _pump(s, pl)
+        pl.tempo.bar_phase = 1.0
+        _pump(s, pl)
+        self._relaunch_from_a_look(s, pl, 1)
+        s.enqueue(ClipEvent(slot=1))
+        _pump(s, pl)
+        pl.tempo.bar_phase = 2.0
+        _pump(s, pl)
+        self.assertIsNone(s.active_slot)
+        self.assertIs(pl.current, base)
+
+    def test_a_release_that_cancels_a_relaunch_drops_the_gate_clip_it_would_return_to(self):
+        s, pl = self._session(
+            [
+                {"slot": 1, "type": "generative", "quantize": "bar", "launch": "gate"},
+                {"slot": 2, "type": "generative", "quantize": "off", "loop": False},
+            ]
+        )
+        base = pl.current
+        s.enqueue(ClipEvent(slot=1))
+        _pump(s, pl)
+        pl.tempo.bar_phase = 1.0
+        _pump(s, pl)
+        s.enqueue(ClipEvent(slot=2))
+        _pump(s, pl)
+        self._relaunch_from_a_look(s, pl, 1)
+        s.enqueue(ClipEvent(slot=1, pressed=False))
+        _pump(s, pl)
+        self.assertEqual(s.active_slot, 2)
+        pl.current.is_done = True
+        _pump(s, pl)
+        self.assertIsNone(s.active_slot)
+        self.assertIs(pl.current, base)
+
     def test_loop_resetups_the_same_scene_on_done(self):
         s, pl = self._session([{"slot": 1, "type": "generative", "quantize": "off", "loop": True}])
         s.enqueue(ClipEvent(slot=1, pressed=True))
