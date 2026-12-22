@@ -1203,9 +1203,9 @@ toggle and play-pause actions, which need only the press.
 RW and FF work from MMC too, but as a switch rather than a hold: one press
 starts the scrub and the next press stops it. A program change behaves the same
 way. Pressing the other direction switches to it, and the scrub also ends when
-its scene leaves the screen. MMC Stop and Play do not end it; they do what they
-are mapped to. Map RW and FF as notes or `cc` buttons to scrub only while a
-button is held.
+its scene ends, starts over or leaves the screen. MMC Stop and Play do not end
+it; they do what they are mapped to. Map RW and FF as notes or `cc` buttons to
+scrub only while a button is held.
 
 ## MIDI live-tune transport audio resync: splice latency
 

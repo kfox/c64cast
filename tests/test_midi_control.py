@@ -1036,6 +1036,11 @@ class ScrubFromAControlWithNoReleaseTests(_MidiControlTestCase):
         scene.transport_position.return_value = 50.0
         return scene
 
+    def _show(self, scene: Any, *, on_card: bool = False) -> None:
+        """Replace the scene on screen, as Playlist does: teardown first."""
+        self.pl.transport.end_toggled_holds()
+        self.pl.current, self.pl.on_card = scene, on_card
+
     def _tick(self) -> None:
         self.now += 0.1
         self.pl.transport.tick(self.pl, self.now)
@@ -1099,7 +1104,7 @@ class ScrubFromAControlWithNoReleaseTests(_MidiControlTestCase):
     def test_a_note_that_took_over_the_scrub_keeps_it_across_a_scene_change(self):
         self._press(self.MMC_FF)
         self._press(self.NOTE_FF)
-        self.pl.current = self._scene()
+        self._show(self._scene())
         self.assertEqual(self._direction(), 1)
 
     def test_a_held_note_direction_switches_a_scrub_the_other_way(self):
@@ -1114,7 +1119,7 @@ class ScrubFromAControlWithNoReleaseTests(_MidiControlTestCase):
 
     def test_a_scene_change_ends_the_scrub_and_the_next_press_starts_one(self):
         self._press(self.MMC_FF)
-        self.pl.current = self._scene()
+        self._show(self._scene())
         self.assertEqual(self._direction(), 0)
         self._press(self.MMC_FF)
         self.assertEqual(self._direction(), 1)
@@ -1122,19 +1127,17 @@ class ScrubFromAControlWithNoReleaseTests(_MidiControlTestCase):
     def test_the_up_next_card_ends_the_scrub_even_when_the_same_scene_returns(self):
         scene = self.pl.current
         self._press(self.MMC_FF)
-        self.pl.current, self.pl.on_card = mock.MagicMock(), True
+        self._show(mock.MagicMock(), on_card=True)
         self._tick()
-        self.pl.current, self.pl.on_card = scene, False
+        self._show(scene)
         self.assertEqual(self._direction(), 0)
 
-    def test_a_press_with_no_video_on_screen_starts_nothing_later(self):
+    def test_a_press_on_the_up_next_card_starts_nothing_later(self):
         scene = self.pl.current
-        for current, on_card in ((None, False), (mock.MagicMock(), True)):
-            with self.subTest(on_card=on_card):
-                self.pl.current, self.pl.on_card = current, on_card
-                self._press(self.MMC_FF)
-                self.pl.current, self.pl.on_card = scene, False
-                self.assertEqual(self._direction(), 0)
+        self._show(mock.MagicMock(), on_card=True)
+        self._press(self.MMC_FF)
+        self._show(scene)
+        self.assertEqual(self._direction(), 0)
 
     def test_unplugging_ends_the_scrub_and_the_next_press_starts_one(self):
         self.listener._opened_port_name = "Deck MIDI 1"

@@ -445,15 +445,16 @@ class PerformanceSession:
             self._return = _Return(kind="playlist", index=self._base_index)
 
     def _let_go_of_gate(self, pl: Playlist, slot: int) -> bool:
-        """End slot's gate clip if it is playing, or cancel its launch if that is
+        """End slot's gate clip if it is playing, and cancel its launch if one is
         still queued. Returns whether there was either."""
-        if self._active is not None and self._active.slot == slot and self._active.momentary:
-            self._end_active(pl)
-            return True
-        if self._armed is not None and self._armed.slot == slot and self._armed.launch == "gate":
+        armed, active = self._armed, self._active
+        queued = armed is not None and armed.slot == slot and armed.launch == "gate"
+        playing = active is not None and active.slot == slot and active.momentary
+        if queued:
             self._cancel_arm()
-            return True
-        return False
+        if playing:
+            self._end_active(pl)
+        return queued or playing
 
     def _returns_to_gate(self, slot: int) -> bool:
         ret = self._return
@@ -621,7 +622,9 @@ class PerformanceSession:
         if self._active is None:
             self._base_index = pl.index
             self._return = _Return(kind="playlist", index=pl.index)
-        else:
+        elif self._active.slot != armed.slot:
+            # A relaunched clip still returns to what its first launch
+            # interrupted: returning to itself would take a second release to end.
             self._return = _Return(kind="clip", clip=self._active.clip, scene=self._active.scene)
         if not pl.perf_swap_scene(armed.scene):
             # Swap aborted (stop fired / audio claim lost) — drop ownership.

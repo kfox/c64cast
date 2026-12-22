@@ -233,6 +233,20 @@ class LaunchSemanticsTest(unittest.TestCase):
         self.assertFalse(_pump(s, pl))
         self.assertIs(pl.current, base)
 
+    def test_a_relaunched_one_shot_plays_once_more_and_returns_to_what_it_interrupted(self):
+        s, pl = self._session(
+            [
+                {"slot": 1, "type": "generative", "quantize": "off", "loop": True},
+                {"slot": 2, "type": "generative", "quantize": "off", "loop": False},
+            ]
+        )
+        for slot in (1, 2, 2):
+            s.enqueue(ClipEvent(slot=slot))
+            _pump(s, pl)
+        pl.current.is_done = True
+        _pump(s, pl)
+        self.assertEqual(s.active_slot, 1)
+
     def test_loop_resetups_the_same_scene_on_done(self):
         s, pl = self._session([{"slot": 1, "type": "generative", "quantize": "off", "loop": True}])
         s.enqueue(ClipEvent(slot=1, pressed=True))
@@ -641,11 +655,37 @@ class GateFromAControlWithNoReleaseTest(unittest.TestCase):
         self.assertIsNone(self._pc(7))
         self.assertIsNone(self._press(mido.Message("note_off", note=50)))
 
-    def test_a_note_replays_the_clip_and_leaves_the_next_press_to_end_it(self):
+    def test_a_note_replays_the_clip_and_its_release_ends_it(self):
         self._pc(7)
         self.assertEqual(self._press(mido.Message("note_on", note=50, velocity=100)), 1)
-        self.assertEqual(self._press(mido.Message("note_off", note=50)), 1)
+        self.assertIsNone(self._press(mido.Message("note_off", note=50)))
+        self.assertIs(self.pl.current, self.base)
+
+    def _recall_a_look_holding(self, slot: int) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            self.session._look_store = LookStore(Path(d) / "looks.json")
+            self.session._look_store.save(1, {"clip": slot, "effects": []})
+            self.session.enqueue_look(1, save=False)
+            _pump(self.session, self.pl)
+
+    def test_one_press_ends_a_clip_that_a_look_relaunched(self):
+        self._pc(7)
+        self._recall_a_look_holding(1)
+        self.assertEqual(self.pl.swaps, ["clip1", "clip1"])
         self.assertIsNone(self._pc(7))
+        self.assertIs(self.pl.current, self.base)
+
+    def test_one_press_ends_a_clip_and_its_queued_relaunch(self):
+        self._pc(9)
+        self.pl.tempo.bar_phase = 1.0
+        _pump(self.session, self.pl)
+        self._recall_a_look_holding(3)
+        self.assertEqual((self.session.active_slot, self.session.armed_slot), (3, 3))
+        self._pc(9)
+        self.pl.tempo.bar_phase = 2.0
+        _pump(self.session, self.pl)
+        self.assertIsNone(self.session.active_slot)
+        self.assertIs(self.pl.current, self.base)
 
     def test_trigger_and_toggle_clips_are_unchanged(self):
         self._pc(8)

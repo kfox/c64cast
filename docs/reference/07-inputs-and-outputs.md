@@ -383,7 +383,8 @@ the rest of the scene, which is the escape valve if a splice ever misbehaves.
 >
 > With no release to end it, `rw` or `ff` on an `mmc` or a `pc` (program change)
 > starts on one press and stops on the next. Pressing the other direction
-> switches to it, and the scrub ends by itself when its scene leaves the screen.
+> switches to it, and the scrub ends by itself when its scene ends, starts over or
+> leaves the screen.
 
 ### Learning a Controller
 
