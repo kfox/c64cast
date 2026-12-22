@@ -145,7 +145,8 @@ It goes through these steps, and you can skip any of them:
 5. **Scene-jump pads.** Press a pad, then type the number of the scene it should
    jump to. The first scene in the playlist is 0.
 6. **Review.** Remove anything that came out wrong, then choose **Save these**.
-   CC buttons are marked `(momentary)` or `(latching)`.
+   CC buttons are marked `(momentary)` or `(latching)`, except rewind and
+   fast-forward, which do not take the `latching` setting.
 7. **Pad lights.** If your controller has pads that can be lit by notes, pick the
    output port that lights them.
 
