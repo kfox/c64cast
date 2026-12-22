@@ -123,12 +123,8 @@ class JsonSlotStore:
 
     def load(self) -> dict[str, dict[str, Any]]:
         try:
-            raw = self._path.read_text(encoding="utf-8")
-        except OSError:
-            return {}
-        try:
-            data = json.loads(raw)
-        except ValueError:
+            data = json.loads(self._path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
             return {}
         if not isinstance(data, dict):
             return {}
@@ -971,12 +967,8 @@ class ControllerProfileStore:
 
     def _load_raw(self) -> dict[str, Any]:
         try:
-            raw = self._path.read_text(encoding="utf-8")
-        except OSError:
-            return {}
-        try:
-            data = json.loads(raw)
-        except ValueError:
+            data = json.loads(self._path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
             return {}
         return data if isinstance(data, dict) else {}
 

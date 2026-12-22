@@ -13,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from _fakes import FakeMidiSystem, wait_for
+from _fakes import FakeMidiSystem, FrozenClock, wait_for
 
 from c64cast.app import paths
 from c64cast.control import midi_control, midi_learn, midi_profiles
@@ -127,6 +127,16 @@ class EarTest(unittest.TestCase):
         self.pause()
         self.assertEqual((self.heard().latching, self.heard().ask), (None, Ask.FINGER_OFF))
 
+    def test_a_pad_let_go_after_a_knob_does_not_hide_the_knob(self) -> None:
+        self.hear(36, 90, kind="note")
+        self.heard()
+        self.pause()
+        self.hear(14, *range(20, 100, 7))
+        self.pause()
+        self.hear(36, 0, kind="note")
+        heard = self.heard()
+        self.assertEqual((heard.number, heard.value, heard.shape), (14, 97, Shape.KNOB))
+
     def test_forget_starts_over(self) -> None:
         self.hear(20, 127, 0)
         self.heard()
@@ -178,6 +188,26 @@ class LearnSessionTest(LearnerTestCase):
         self.assertIn("stopped asking", self.poll(abandoned)["ended"])
         self.start()
         self.assertEqual(len(self.midi.opened), 2)
+
+    def test_polling_keeps_a_session_open(self) -> None:
+        clock = FrozenClock(100.0, "monotonic")
+        passes = 0
+
+        def show() -> ShowState:
+            nonlocal passes
+            passes += 1
+            return self.show
+
+        self.learner._show = show
+        with mock.patch.object(midi_learn, "time", clock):
+            session = self.start()
+            for _ in range(3):
+                clock.advance(0.8 * midi_learn.LEASE_S)
+                self.poll(session)
+                seen = passes
+                self.until(lambda seen=seen: passes > seen + 1 or self.poll(session)["ended"])
+            self.assertIsNone(self.poll(session)["ended"])
+            self.learner.stop(session)
 
     def test_one_owner_at_a_time(self) -> None:
         self.start()
@@ -265,6 +295,19 @@ class LearnDuringAShowTest(LearnerTestCase):
         self.listener._dispatch(cc(21, 127))
         self.assertTrue(self.listener._held_inputs)
         self.start(borrow=True)
+        self.assertEqual(self.listener._held_inputs, {})
+
+    def test_a_press_under_way_when_the_port_is_lent_is_released_too(self) -> None:
+        lender = threading.Thread(target=self.listener.lend, args=(lambda _msg: None,))
+
+        def lend_meanwhile(event) -> None:
+            if event.pressed:
+                lender.start()
+                lender.join(0.2)
+
+        self.playlist.transport.enqueue.side_effect = lend_meanwhile
+        self.listener._dispatch(cc(21, 127))
+        lender.join(5.0)
         self.assertEqual(self.listener._held_inputs, {})
 
     def test_a_port_the_show_does_not_hold_needs_no_agreement(self) -> None:
@@ -355,10 +398,21 @@ class ProfileOverviewTest(ProfileTestCase):
                     f'{{"port": "{PORT}", "mappings": [], "feedback": {{"active": {value}}}}}',
                 )
                 self.assertIn("not JSON", self.controller()["problem"])
+                midi_profiles.save(PORT, [SKIP])
+                self.assertIsNone(self.controller()["problem"])
 
     def test_a_corrupt_profile_says_saving_replaces_it(self) -> None:
-        self.write("launchpad-x-midi.json", "{")
-        self.assertIn("cannot be read", self.controller()["problem"])
+        for raw in (b"{", b'{"port": "Launchpad X MIDI", "comment": "\xe9"}'):
+            with self.subTest(raw=raw):
+                self.dir.mkdir(exist_ok=True)
+                (self.dir / "launchpad-x-midi.json").write_bytes(raw)
+                self.assertIn("cannot be read", self.controller()["problem"])
+                midi_profiles.save(PORT, [SKIP])
+                self.assertIsNone(self.controller()["problem"])
+
+    def test_a_profile_whose_port_name_json_cannot_carry_hides_only_itself(self) -> None:
+        self.write("other.json", '{"port": "\\ud800", "mappings": []}')
+        self.assertEqual([c["port"] for c in self.overview()["controllers"]], [PORT])
 
 
 class ProfileSaveTest(ProfileTestCase):
@@ -394,6 +448,14 @@ class ProfileSaveTest(ProfileTestCase):
         self.assertEqual(self.controller()["feedback"], {"active": 9, "loaded": 3, "port": "Out"})
         midi_profiles.save(PORT, [SKIP], {"port": ""})
         self.assertEqual(self.controller()["feedback"], {"active": 9, "loaded": 3})
+
+    def test_a_saved_output_that_is_not_text_does_not_block_pad_lights(self) -> None:
+        self.write(
+            "launchpad-x-midi.json",
+            json.dumps({"port": PORT, "mappings": [], "feedback": {"port": 3}}),
+        )
+        midi_profiles.save(PORT, [SKIP], {"active": 9})
+        self.assertEqual(self.controller()["feedback"]["active"], 9)
 
     def test_the_last_mapping_of_a_control_wins(self) -> None:
         midi_profiles.save(PORT, [SKIP, {**SKIP, "action": "pause"}])

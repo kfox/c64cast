@@ -74,7 +74,9 @@ def _port_names(lister: str) -> tuple[list[str], str | None]:
 def _unconnected_profiles(inputs: list[str]) -> list[ControllerProfileStore]:
     connected = {port.lower() for port in inputs}
     stores = [ControllerProfileStore(f) for f in sorted(paths.controllers_dir().glob("*.json"))]
-    return [s for s in stores if s.port() and s.port().lower() not in connected]
+    return [
+        s for s in stores if s.port() and _is_json(s.port()) and s.port().lower() not in connected
+    ]
 
 
 def _connected(port: str) -> dict[str, Any]:
@@ -141,10 +143,11 @@ def save(port: object, mappings: object, feedback: object = None) -> str:
     if problem is not None:
         raise ProfileRejected(problem)
     own = make_controller_profile_store(port)
+    existing = _starting_point(own, port).feedback()
     own.save(
         port,
         dedupe_mappings(mappings),
-        feedback=_checked_feedback(_starting_point(own, port).feedback(), feedback),
+        feedback=_checked_feedback(existing if _is_json(existing) else {}, feedback),
     )
     return own.path.stem
 
@@ -154,14 +157,14 @@ def _checked_feedback(existing: dict[str, Any], changes: object) -> dict[str, An
         return existing
     if not isinstance(changes, dict):
         raise ProfileRejected("pad lights need a table of values")
-    output = changes.get("port", existing.get("port", ""))
+    output = changes.get("port", "")
     if not isinstance(output, str) or len(output) > MAX_PORT_NAME:
         raise ProfileRejected("the pad-light output needs the name of a MIDI port")
     states = {k: v for k, v in changes.items() if k != "port"}
     for name, value in states.items():
         if name not in FeedbackMap().to_dict() or not FeedbackMap.accepts(value, field=name):
             raise ProfileRejected(f"pad light {name!r} cannot be {value!r}")
-    merged = {**existing, **states, "port": output}
-    if not output:
+    merged = {**existing, **changes}
+    if merged.get("port") == "":
         del merged["port"]
     return merged

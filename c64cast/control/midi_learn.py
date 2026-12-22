@@ -165,7 +165,7 @@ class Ear:
         return self._control
 
     def _start_on(self, control: tuple[str, int]) -> None:
-        while len(self._bursts) > 1:
+        while not values_for(list(self._bursts[0]), *control):
             self._bursts.popleft()
         self._control = control
         self._latching = None

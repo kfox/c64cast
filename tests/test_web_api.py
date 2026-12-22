@@ -63,7 +63,7 @@ from c64cast.app import config_store, console_library, media_store, paths, serve
 from c64cast.app.serve import SessionState
 from c64cast.app.update_state import STALE_AFTER_DAYS, UpdateCheck, write_update_state
 from c64cast.app.upgrade import running_python
-from c64cast.control import midi_learn, midi_profiles, perf_console, web_api
+from c64cast.control import midi_control, midi_learn, midi_profiles, perf_console, web_api
 from c64cast.control import screen as screen_mod
 from c64cast.control.transport import LiveTuneTracker
 
@@ -2560,6 +2560,32 @@ class MidiRouteTest(WebApiTestCase):
             self.assertTrue(wait_for(lambda: self.midi.opened[0].closed, WAIT))
             ended = c.post(f"/api/midi/learn/{session}", headers=AUTH).json()["ended"]
         self.assertIn("a show started", ended)
+
+    def test_borrowing_a_running_shows_controller(self):
+        listener = midi_control.MidiControlListener({"a": mock.MagicMock()}, [self.SKIP])
+        listener._opened_port_name = self.PORT
+        with self.client() as c:
+            c.post("/api/session/start", headers=AUTH)
+            self.assertTrue(self.manager.wait_for(SessionState.RUNNING, timeout=WAIT))
+            self.manager.session.midi_control_listener = listener
+            self.assertEqual(c.get("/api/midi", headers=AUTH).json()["held_port"], self.PORT)
+            body = {"port": self.PORT}
+            self.assertEqual(c.post("/api/midi/learn", headers=AUTH, json=body).status_code, 409)
+            r = c.post("/api/midi/learn", headers=AUTH, json={**body, "borrow": True})
+            self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(self.midi.opened, [])
+
+    def test_a_poll_carries_the_users_answers(self):
+        with self.client() as c:
+            path = f"/api/midi/learn/{self.learn(c)}"
+            self.midi.opened[0].feed(SimpleNamespace(type="control_change", control=20, value=127))
+
+            def heard(**answer: bool) -> dict[str, Any]:
+                return c.post(path, headers=AUTH, json=answer).json()["heard"] or {}
+
+            self.assertTrue(wait_for(lambda: heard().get("ask") == "finger_off", WAIT))
+            self.assertIs(heard(finger_off=True)["latching"], True)
+            self.assertEqual(heard(forget=True), {})
 
     def test_a_port_that_cannot_be_used_is_an_answer(self):
         with self.client() as c:
