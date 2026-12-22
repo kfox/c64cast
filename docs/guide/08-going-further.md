@@ -202,7 +202,7 @@ An entry says which message to listen for, and what to do about it:
 
 ```toml
 [[midi_control.cc_map]]
-type = "note"           # "note" for a pad, "cc" for a knob or fader
+type = "note"           # a pad; "cc" for a knob or fader
 number = 48             # the number you found
 action = "tempo_tap"
 ```
