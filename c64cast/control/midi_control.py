@@ -391,13 +391,17 @@ def matching_profile_store(opened_port_name: str, profiles_dir: Path) -> Any:
     """Return the :class:`~c64cast.control.transport.ControllerProfileStore` whose learned
     port name matches the currently-opened MIDI port (case-insensitive substring,
     either direction — OS port names sometimes gain/lose an index suffix between
-    runs). The port's own name wins outright, then the most-specific match
-    (longest stored port name); no match → None. Shared by the mapping and
+    runs). The file a save for this port writes wins outright, over any copy
+    the user keeps beside it, then another holding the port's own name, then the
+    most-specific match (longest stored port name); no match → None. Shared by the mapping and
     LED-feedback profile loaders and the web console, so all resolve the *same*
     profile for a port."""
-    from .transport import ControllerProfileStore
+    from .transport import ControllerProfileStore, controller_profile_path
 
     opened = opened_port_name.lower()
+    own = ControllerProfileStore(controller_profile_path(opened_port_name, profiles_dir))
+    if own.port().lower() == opened:
+        return own
     best: tuple[int, Any] | None = None
     try:
         candidates = sorted(profiles_dir.glob("*.json"))

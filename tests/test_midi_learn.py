@@ -422,6 +422,13 @@ class ProfileOverviewTest(ProfileTestCase):
 
 
 class ProfileSaveTest(ProfileTestCase):
+    def test_the_listener_loads_what_was_saved_beside_a_copy(self) -> None:
+        self.write("launchpad-x-midi-backup.json", json.dumps({"port": PORT, "mappings": []}))
+        self.write("launchpad-x-midi.json", json.dumps({"port": PORT, "mappings": []}))
+        midi_profiles.save(PORT, [SKIP])
+        effective = midi_control.resolve_effective_cc_map([], True, "auto", PORT)
+        self.assertEqual(effective, [SKIP])
+
     def test_the_listener_loads_what_was_saved(self) -> None:
         midi_profiles.save(PORT, [SKIP])
         effective = midi_control.resolve_effective_cc_map([], True, "auto", PORT)
