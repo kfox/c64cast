@@ -1279,9 +1279,11 @@ class MasterVolumeProbeTest(unittest.TestCase):
                 self.assertEqual(d.level, level)
                 self.assertIn(text, d.message)
                 self.assertNotIn("backend = 'dac'", d.hint or "")
-        self.assertEqual(
-            self._of(self._diags(mapped, toml=characters), "(Ultimate Audio sampler)"), []
-        )
+        mapped["C64 and Cartridge Settings"]["RAM Expansion Unit"] = "Disabled"
+        [reu] = self._of(self._diags(mapped, toml=bitmap), "(REU)")
+        self.assertIn("sampler", reu.message + (reu.hint or ""))
+        for subject in ("(Ultimate Audio sampler)", "(REU)"):
+            self.assertEqual(self._of(self._diags(mapped, toml=characters), subject), [])
 
     def test_not_probed_when_the_run_makes_no_sound(self):
         toml = """

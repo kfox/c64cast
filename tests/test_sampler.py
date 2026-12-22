@@ -3852,6 +3852,26 @@ class WantsSamplerTest(unittest.TestCase):
                 self.assertIs(hw_provision.wants_sampler(cfg, dac_in_bitmap_modes=False)[0], wanted)
                 self.assertFalse(hw_provision.wants_sampler(cfg)[0])
 
+    def test_a_performance_clip_wants_what_the_same_scene_would(self):
+        def cfg_with_clip(**clip: Any) -> cfgmod.Config:
+            cfg = _video_cfg(backend="auto")
+            cfg.scenes = [cfgmod.SceneCfg(type="webcam", display="petscii")]
+            cfg.performance.clips = [clip]
+            return cfg
+
+        video = cfg_with_clip(type="video", file="x.mp4", display="mhires")
+        self.assertTrue(hw_provision.wants_sampler(video)[0])
+        video.audio.backend = "dac"
+        self.assertFalse(hw_provision.wants_sampler(video)[0])
+        self.assertTrue(hw_provision.wants_sampler(video, dac_in_bitmap_modes=False)[0])
+        self.assertFalse(hw_provision.wants_reu(cfg_with_clip(type="blank"))[0])
+        self.assertTrue(
+            hw_provision.wants_reu(cfg_with_clip(type="webcam", display="kawari160"))[0]
+        )
+        sid = cfg_with_clip(type="waveform", file="x.sid")
+        sid.audio.enabled = False
+        self.assertTrue(hw_provision.wants_audio(sid)[0])
+
     def test_interleaved_videos_want_it_beside_scenes_that_do_not(self):
         cfg = _video_cfg(backend="auto")
         cfg.scenes = [cfgmod.SceneCfg(type="blank")]
@@ -4061,6 +4081,23 @@ class WantsReuCouplingTest(unittest.TestCase):
 
     def test_dac_video_does_not_want_reu(self):
         self.assertFalse(hw_provision.wants_reu(_video_cfg(backend="dac"))[0])
+
+    def test_a_forced_dac_that_yields_to_the_sampler_enables_the_reu_under_it(self):
+        api: Any = mock.Mock(profile=_U2PLUS.with_link_limits(ULTIMATE_II_PLUS_LINK_LIMITS))
+        for display, put in (
+            ("mhires", [mock.call("C64 and Cartridge Settings", "RAM Expansion Unit", "Enabled")]),
+            ("petscii", []),
+        ):
+            cfg = _video_cfg(backend="dac")
+            cfg.scenes = [cfgmod.SceneCfg(type="video", file="x.mp4", display=display)]
+            api.put_config_item.reset_mock()
+            with (
+                self.subTest(display),
+                mock.patch.object(hw_provision, "read_reu_config", return_value=(False, "16 MB")),
+                quiet_logging(),
+            ):
+                hw_provision.provision_reu(api, cfg)
+                self.assertEqual(api.put_config_item.mock_calls, put)
 
 
 class _OrderedBackend(_FakeBackend):

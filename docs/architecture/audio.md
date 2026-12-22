@@ -909,7 +909,7 @@ The gate is never touched. Gate 0→1 restarts playback from the sample start, a
 
 ### Backend resolution and frame rate
 
-`[audio].backend` (`"auto"` | `"dac"` | `"sampler"`) resolves per video scene in `scene_factory.build_scene` via `resolve_audio_backend(setting, *, supports_sampler, sampler_available)`, mirroring `resolve_use_reu_staged`:
+`[audio].backend` (`"auto"` | `"dac"` | `"sampler"`) resolves per video scene in `scene_factory.build_scene` via `resolve_audio_backend(setting, *, supports_sampler, sampler_available, dac_usable=True)`, mirroring `resolve_use_reu_staged`:
 
 * `"auto"` → sampler if both flags are true, else dac.
 * explicit `"sampler"` → warns and falls back to dac when unavailable.

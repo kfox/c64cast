@@ -155,11 +155,15 @@ class _ThreadLoss:
 
 class _PriorityLock:
     """A mutex that passes to a waiting prioritized thread before any other
-    waiter, however long the other has waited."""
+    waiter, however long the other has waited.
+
+    Unlike with a ``threading.Lock``, a ``KeyboardInterrupt`` can land inside
+    ``acquire()`` or ``release()`` and leave this held by the interrupted
+    thread, so that thread's next ``acquire()`` takes it over."""
 
     def __init__(self) -> None:
         self._changed = threading.Condition()
-        self._held = False
+        self._holder: threading.Thread | None = None
         self._priority_waiting = 0
         self._priority_threads: weakref.WeakSet[threading.Thread] = weakref.WeakSet()
 
@@ -169,22 +173,27 @@ class _PriorityLock:
 
     def acquire(self, blocking: bool = True) -> bool:
         with self._changed:
-            if self._held and not blocking:
+            me = threading.current_thread()
+            if not blocking and self._holder is not None:
                 return False
-            if threading.current_thread() in self._priority_threads:
+            if me in self._priority_threads:
                 self._priority_waiting += 1
                 try:
-                    self._changed.wait_for(lambda: not self._held)
+                    self._changed.wait_for(lambda: self._holder is None)
                 finally:
                     self._priority_waiting -= 1
             else:
-                self._changed.wait_for(lambda: not self._held and not self._priority_waiting)
-            self._held = True
+                self._changed.wait_for(
+                    lambda: (
+                        self._holder is me or (self._holder is None and not self._priority_waiting)
+                    )
+                )
+            self._holder = me
             return True
 
     def release(self) -> None:
         with self._changed:
-            self._held = False
+            self._holder = None
             self._changed.notify_all()
 
     def __enter__(self) -> bool:

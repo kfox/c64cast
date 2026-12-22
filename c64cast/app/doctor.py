@@ -2323,6 +2323,10 @@ def _probe_system_mode(name: str, cfg: Config, api: object) -> list[Diagnostic]:
     ]
 
 
+def _plays_the_dac_in_bitmap_modes(api: object) -> bool:
+    return bool(getattr(getattr(api, "profile", None), "supports_dac_in_bitmap_modes", True))
+
+
 def _probe_reu_status(name: str, cfg: Config, api: object) -> list[Diagnostic]:
     """If the config wants REU, check the U64's REU setting via REST.
     Returns an empty list when REU isn't requested. Emits:
@@ -2330,7 +2334,9 @@ def _probe_reu_status(name: str, cfg: Config, api: object) -> list[Diagnostic]:
       * error — REU disabled (the staged-path opt-ins won't work)
       * warn  — REST query failed; can't tell either way
     """
-    wants, reasons = hw_provision.wants_reu(cfg)
+    wants, reasons = hw_provision.wants_reu(
+        cfg, dac_in_bitmap_modes=_plays_the_dac_in_bitmap_modes(api)
+    )
     if not wants:
         return []
 
@@ -2432,9 +2438,7 @@ def _probe_sampler_status(name: str, cfg: Config, api: object) -> list[Diagnosti
       * error — the U64 firmware lacks the feature, and the backend is an
                 explicit 'sampler' or a scene cannot play the DAC either
     """
-    dac_in_bitmap_modes = bool(
-        getattr(getattr(api, "profile", None), "supports_dac_in_bitmap_modes", True)
-    )
+    dac_in_bitmap_modes = _plays_the_dac_in_bitmap_modes(api)
     dac_refused = not dac_in_bitmap_modes and hw_provision.plays_a_file_in_a_bitmap_mode(cfg)
     wants, reasons = hw_provision.wants_sampler(cfg, dac_in_bitmap_modes=dac_in_bitmap_modes)
     if not wants:

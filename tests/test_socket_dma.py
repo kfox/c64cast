@@ -33,6 +33,7 @@ from c64cast.hw.socket_dma import (
     CommandsMayBeLostError,
     SocketDMAClient,
     SocketDMAError,
+    _PriorityLock,
 )
 
 _IDENT_REPLY = b"\x16*** Ultimate 64-II ***"  # 0x16 = 22 = len(payload)
@@ -1532,6 +1533,26 @@ class PriorityTest(unittest.TestCase):
         self.assertEqual(
             [sent[at] for at in range(6, len(sent), 7)], [audio_byte] + [video_byte] * 3
         )
+
+    def test_an_interrupt_that_leaves_the_connection_held_does_not_hang_the_close(self):
+        c = _client_with(FakeSocket([_IDENT_REPLY]))
+        closed = threading.Event()
+
+        def interrupted_write_then_teardown():
+            with (
+                patch.object(_PriorityLock, "release", side_effect=KeyboardInterrupt),
+                self.assertRaises(KeyboardInterrupt),
+            ):
+                c.dmawrite(0x4000, b"\x01")
+            c.close()
+            closed.set()
+
+        t = threading.Thread(target=interrupted_write_then_teardown, daemon=True)
+        t.start()
+        self.assertTrue(closed.wait(5.0))
+        t.join(5.0)
+        with c._lock:
+            pass
 
     def _wait_until_queued(self, c: SocketDMAClient, count: int) -> None:
         deadline = time.monotonic() + 5.0

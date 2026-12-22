@@ -12,5 +12,5 @@
   these modes, with a warning.
 - **The sampler skips less beside `kawari320` on an Ultimate II+.** Its writes
   now go ahead of the picture's.
-- **Interleaved videos turn the Ultimate's sampler on for the run**, as
-  configured video scenes do.
+- **Interleaved videos and performance clips turn on the Ultimate's sampler or
+  REU for the run when they need it**, as configured scenes do.
