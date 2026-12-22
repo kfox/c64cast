@@ -13,4 +13,5 @@
 - **The sampler skips less beside `kawari320` on an Ultimate II+.** Its writes
   now go ahead of the picture's.
 - **Interleaved videos and performance clips turn on the Ultimate's sampler or
-  REU for the run when they need it**, as configured scenes do.
+  REU for the run when they need it**, as configured scenes do. `--doctor` and
+  the `[wled].broadcast` warning count performance clips too.

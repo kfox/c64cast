@@ -506,6 +506,30 @@ class ConnectivityProbeTest(unittest.TestCase):
                 assert conn[0].hint is not None
                 self.assertIn("web/remote-control service", conn[0].hint)
 
+    def test_a_performance_clip_is_probed_for_what_the_same_scene_would_be(self):
+        [conn] = self._probe_with_dead_rest(
+            '[ultimate64]\nurl = "http://fake"\n[[scenes]]\ntype = "blank"\n'
+            '[[performance.clips]]\nslot = 1\ntype = "launcher"\nfile = "x.crt"\n'
+        )
+        self.assertEqual(conn.level, "error")
+
+        def loaded_with(clip: str) -> cfgmod.LoadResult:
+            return _load(
+                '[wled]\nbroadcast = "enabled"\n[[scenes]]\ntype = "blank"\n'
+                f"[[performance.clips]]\nslot = 1\n{clip}\n"
+            )
+
+        silent = loaded_with('type = "blank"')
+        with self.assertLogs("c64cast.app.scene_factory", level="WARNING"):
+            [broadcast] = doctor._validate_wled(silent)
+        self.assertEqual(broadcast.level, "warn")
+        self.assertFalse(doctor._wants_sid_autoconfig_check(silent.cfgs[0]))
+        sid = loaded_with('type = "waveform"\nfile = "x.sid"')
+        with self.assertNoLogs("c64cast.app.scene_factory", level="WARNING"):
+            [broadcast] = doctor._validate_wled(sid)
+        self.assertEqual(broadcast.level, "ok")
+        self.assertTrue(doctor._wants_sid_autoconfig_check(sid.cfgs[0]))
+
     def test_a_launcher_with_no_file_may_start_a_cartridge(self):
         self.assertTrue(doctor._may_name_a_cartridge(None))
 

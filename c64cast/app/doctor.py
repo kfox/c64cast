@@ -60,6 +60,7 @@ from .scene_factory import (
     dither_cfg_error,
     flicker_tolerance_cfg_error,
     hardware_palette_cfg_error,
+    has_sid_scene,
     input_smoothing_cfg_error,
     motion_smoothing_cfg_error,
     resolve_cell_strategy,
@@ -1637,10 +1638,7 @@ def _validate_wled(loaded: LoadResult) -> list[Diagnostic]:
         if broadcast_on:
             kind = "multicast" if b_host == "239.0.0.1" else "unicast"
             target = f"{kind} {b_host}:{b_port}"
-            has_sid = any(
-                s.type == "waveform" or (s.type == "generative" and s.audio_source == "sid")
-                for s in cfg.scenes
-            )
+            has_sid = has_sid_scene(cfg)
             out.append(
                 Diagnostic(
                     level="ok" if has_sid else "warn",
@@ -2177,7 +2175,9 @@ def _wants_rest_runner(cfg: Config) -> tuple[bool, list[str]]:
     for an error.) TR is handled on its own branch; its launcher uses
     LaunchFile, not REST.
     """
-    if any(s.type == "launcher" and _may_name_a_cartridge(s.file) for s in cfg.scenes):
+    if any(
+        s.type == "launcher" and _may_name_a_cartridge(s.file) for _, s in scene_and_clip_cfgs(cfg)
+    ):
         return True, ["launcher (.crt via run_crt) scene(s)"]
     return False, []
 
@@ -2656,14 +2656,7 @@ def _wants_sid_autoconfig_check(cfg: Config) -> bool:
     isn't 'off' and a scene will actually drive the SID player — a waveform
     scene, or a generative scene with audio_source = 'sid'
     (SidFileAudioSource; see sid_autoconfig.py's two call sites)."""
-    if cfg.ultimate64.sid_model == "off":
-        return False
-    for s in cfg.scenes:
-        if s.type == "waveform":
-            return True
-        if s.type == "generative" and s.audio_source == "sid":
-            return True
-    return False
+    return cfg.ultimate64.sid_model != "off" and has_sid_scene(cfg)
 
 
 def _probe_sid_autoconfig_status(name: str, cfg: Config, api: object) -> list[Diagnostic]:

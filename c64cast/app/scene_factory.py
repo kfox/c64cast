@@ -2081,13 +2081,12 @@ def _reject_joystick_port_1_with_mouse(cc_map: list[dict[str, Any]]) -> None:
         )
 
 
-def _has_sid_scene(cfg: Config) -> bool:
-    """True if the playlist has any SID-driven scene the WLED audio-sync
-    broadcaster could source features from: a waveform scene, or a generative
-    scene whose audio_source is a SID file."""
+def has_sid_scene(cfg: Config) -> bool:
+    """True if a scene or performance clip plays a SID file: a waveform scene,
+    or a generative scene whose audio_source is one."""
     return any(
         s.type == "waveform" or (s.type == "generative" and s.audio_source == "sid")
-        for s in cfg.scenes
+        for _, s in scene_and_clip_cfgs(cfg)
     )
 
 
@@ -2185,10 +2184,10 @@ def validate_wled_cfg(cfg: Config) -> None:
         )
     if broadcast_on and cfg.wled.broadcast_tempo_fallback:
         return
-    if broadcast_on and not _has_sid_scene(cfg):
+    if broadcast_on and not has_sid_scene(cfg):
         log.warning(
             "[wled] broadcast enabled but no SID-driven scene (waveform, or "
-            "generative with audio_source = 'sid') in the playlist — nothing "
+            "generative with audio_source = 'sid') configured — nothing "
             "will be broadcast."
         )
 
