@@ -401,6 +401,15 @@ class WorkerPacingUnderrunTest(unittest.TestCase):
         writes_hz = slots / (s.chunk_size / s.effective_rate)
         self.assertLessEqual(writes_hz, 200.0 * audio_mod.AUDIO_WRITE_RATE_SHARE + 1.0)
 
+    def test_the_worker_asks_for_priority_on_the_link(self):
+        s = _make_worker_streamer(chunk_size=64, sample_rate=64000)
+        for _ in range(PREBUFFER_CHUNKS + 2):
+            s.q.put((s._flush_epoch, bytes([9] * 64)))
+            s._queued_samples += 64
+        api = cast(Any, s.api)
+        _run_worker(s, until=lambda: bool(api.prioritized_threads and api.writes))
+        self.assertEqual(len(api.prioritized_threads), 1)
+
     def test_a_slower_rates_write_grows_with_its_period_up_to_the_cap(self):
         # Write count is the cost on the link, so a slower rate's longer NMI
         # period has to buy it a longer write rather than the fastest rate's,

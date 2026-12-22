@@ -75,6 +75,7 @@ def _fake_ultimate_api(*, base_url: str = "http://fake") -> Iterator[Any]:
         api_instance.session = mock.MagicMock()
         api_instance.probe = mock.MagicMock(return_value="HTTP 200")
         api_instance.close = mock.MagicMock()
+        api_instance.socket_dma = mock.MagicMock()
         # The real __init__ always sets a profile; refine_capabilities (run
         # by _probe_one_system after a successful probe) reads it.
         api_instance.profile = ULTIMATE_PROFILE
@@ -1252,6 +1253,35 @@ class MasterVolumeProbeTest(unittest.TestCase):
         self.assertEqual(len(master), 1)
         assert master[0].hint is not None
         self.assertIn("Audio Output Settings", master[0].hint)
+
+    def test_a_forced_dac_in_a_bitmap_mode_reports_on_the_sampler_that_plays_instead(self):
+        toml = self._VIDEO.replace("enabled = true", 'enabled = true\n        backend = "dac"')
+        bitmap = toml + '    display = "mhires"\n'
+        characters = toml + '    display = "petscii"\n'
+        mapped, unmapped, lacking = (
+            {
+                "Audio Output Settings": {"Vol Sampler L": " 0 dB", "Vol Sampler R": " 0 dB"},
+                "C64 and Cartridge Settings": {"Map Ultimate Audio $DF20-DFFF": "Enabled"},
+            },
+            {
+                "Audio Output Settings": {"Vol Sampler L": " 0 dB", "Vol Sampler R": " 0 dB"},
+                "C64 and Cartridge Settings": {"Map Ultimate Audio $DF20-DFFF": "Disabled"},
+            },
+            {"Audio Output Settings": {}, "C64 and Cartridge Settings": {}},
+        )
+        for sections, level, text in (
+            (mapped, "ok", "mapped + audible"),
+            (unmapped, "ok", "will be enabled live"),
+            (lacking, "error", "cannot play the 4-bit DAC"),
+        ):
+            with self.subTest(text):
+                [d] = self._of(self._diags(sections, toml=bitmap), "(Ultimate Audio sampler)")
+                self.assertEqual(d.level, level)
+                self.assertIn(text, d.message)
+                self.assertNotIn("backend = 'dac'", d.hint or "")
+        self.assertEqual(
+            self._of(self._diags(mapped, toml=characters), "(Ultimate Audio sampler)"), []
+        )
 
     def test_not_probed_when_the_run_makes_no_sound(self):
         toml = """

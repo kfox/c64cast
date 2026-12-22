@@ -179,6 +179,33 @@ ULTIMATE_II_PLUS_LINK_COST = LinkCost(floor_s=6.5e-3, intercept_s=0.0, per_byte_
 
 
 @dataclass(frozen=True)
+class LinkLimits:
+    """What one link can be asked to carry; see the `HardwareProfile` fields
+    of the same names."""
+
+    max_write_rate_hz: float
+    max_unanswered_segments: int | None
+    supports_dac_in_bitmap_modes: bool
+
+
+ULTIMATE_64_LINK_LIMITS = LinkLimits(
+    max_write_rate_hz=200.0,
+    max_unanswered_segments=None,
+    supports_dac_in_bitmap_modes=True,
+)
+
+# Measured on an Ultimate II+ (firmware 3.15a), 2026-12-22, beside a playing
+# video: a DMAWRITE takes about 8.3 ms, and the rate makes the audio drip send
+# 256-byte writes. The firmware queues 16 TCP segments per connection and
+# drops what arrives past that. See hardware-io.md.
+ULTIMATE_II_PLUS_LINK_LIMITS = LinkLimits(
+    max_write_rate_hz=110.0,
+    max_unanswered_segments=12,
+    supports_dac_in_bitmap_modes=False,
+)
+
+
+@dataclass(frozen=True)
 class HardwareProfile:
     """What a hardware backend can do and the limits it operates under.
 
@@ -257,6 +284,15 @@ class HardwareProfile:
     default_fps: float = 60.0  # resolved system rate (NTSC/PAL)
     max_fps: float | None = None  # per-variant cap on top of default_fps
     max_write_rate_hz: float | None = None  # sustained write ceiling (pacing)
+    # TCP segments the socket DMA client may send before it waits for the
+    # server to answer for them. None = no limit but the socket buffer's.
+    max_unanswered_segments: int | None = None
+    # False where the $D418 DAC's ring writes break a bitmap or Kawari picture:
+    # each halt can cost an interrupt the high byte of its return address
+    # (hardware-io.md), and those pictures are copied in by interrupts.
+    # Granted until refine_capabilities reads the device as an Ultimate II+,
+    # so True on an unprobed run.
+    supports_dac_in_bitmap_modes: bool = True
 
     # Link cost model — see `write_cost_s`. Measured per family with
     # scripts/diags/link_cost_model.py; the defaults are the Ultimate's, so an
@@ -316,6 +352,14 @@ class HardwareProfile:
             write_cost_floor_s=cost.floor_s,
             write_cost_intercept_s=cost.intercept_s,
             write_cost_per_byte_s=cost.per_byte_s,
+        )
+
+    def with_link_limits(self, limits: LinkLimits) -> HardwareProfile:
+        return replace(
+            self,
+            max_write_rate_hz=limits.max_write_rate_hz,
+            max_unanswered_segments=limits.max_unanswered_segments,
+            supports_dac_in_bitmap_modes=limits.supports_dac_in_bitmap_modes,
         )
 
     def staged_bitmap_drain(self, mode: str) -> float | None:
@@ -395,7 +439,7 @@ ULTIMATE_PROFILE = HardwareProfile(
     kernal_irq_intact=True,
     write_transport="socket_dma",
     max_fps=None,  # no extra cap beyond the system rate
-    max_write_rate_hz=200.0,  # ~200 writes/sec DMA ceiling (see caveats)
+    max_write_rate_hz=ULTIMATE_64_LINK_LIMITS.max_write_rate_hz,  # see caveats
     # Optimistic like supports_sid_config: refine_capabilities sets
     # ULTIMATE_II_PLUS_LINK_COST on a device it reads as an Ultimate II+.
     write_cost_floor_s=ULTIMATE_64_LINK_COST.floor_s,
@@ -522,6 +566,11 @@ class C64Backend(ABC):
         what `write_spans` costs on this link now. Default: one command a
         span, where a short write costs about as much as one of this size."""
         return 1024
+
+    def prioritize_writes_from_this_thread(self) -> None:
+        """Send the calling thread's writes ahead of other threads' where the
+        link is too slow to carry both as they come. A no-op elsewhere."""
+        return None
 
     @abstractmethod
     def flush(self) -> None: ...

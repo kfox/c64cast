@@ -63,7 +63,8 @@ sound card instead of a digi-player.
 
 `[audio].backend` selects it: `"auto"` (default) uses the sampler on a capable
 U64 and falls back to the 4-bit DAC otherwise; `"dac"` forces the lo-fi DAC
-(the only path on the TeensyROM, which has no FPGA sampler); `"sampler"` forces
+(the only path on the TeensyROM, which has no FPGA sampler), except beside
+a bitmap picture on a U2+, below; `"sampler"` forces
 it and warns + falls back to the DAC if it isn't available. `sampler_sample_rate`
 (1000..48000) and `sampler_bits` (8 or 16) tune quality; both default to
 `"auto"`, the best format the link carries beside video (16-bit 44100 Hz on a
@@ -74,7 +75,25 @@ The sampler's sound comes out of the Ultimate's own audio output. On a U64
 that is its audio jack and HDMI. On a U2+ it is **the cartridge's own 3.5 mm
 jack, not the C64's audio output**, so with nothing plugged into that jack a
 video plays silent; the run warns about this. `[audio].backend = "dac"` plays
-through the C64 instead, at 4 bits.
+through the C64 instead, at 4 bits, with the limits below.
+
+### The 4-bit DAC on an Ultimate II+
+
+The II+'s link carries about 110 small writes a second, against an Ultimate
+64's 200, so the audio goes out in 256-byte pieces and takes about 39% of the
+link. Each piece stops the C64 for about 400 cycles, longer than the interval
+between samples, so the sound is rougher than on an Ultimate 64. Prefer the
+sampler, and plug something into the cartridge's jack.
+
+It plays beside `petscii` and `mcm` pictures only. In every other mode
+(`hires`, `hires_edges`, `mhires`, `dmcm`, `kawari160`, `kawari320`) a video
+plays through the sampler even when `"dac"` is set, and the run warns about it.
+Each time the cartridge stops the C64 for a write it can lose part of an
+interrupt's return address, and those pictures are copied in by interrupts. On
+firmware 3.15a the Kawari picture froze within seconds, `mhires` read phantom
+SHIFT and CTRL presses that changed its colors, and `hires` played at three
+quarters speed. If the sampler is not available the scene is refused with how
+to enable it, and microphone and webcam audio is left out with a warning.
 
 Implementation (`c64cast/audio/sampler.py`): a **streaming REU ring**. Channel 0 is
 programmed as an A↔B loop over a region of REU; a host writer thread REUWRITEs

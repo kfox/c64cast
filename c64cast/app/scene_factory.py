@@ -52,6 +52,7 @@ from c64cast.audio.sampler import (
 )
 from c64cast.hw.backend import BASE_PROFILES
 from c64cast.hw.c64 import SCREEN, VIC_BANK_0, nmi_rate_safety
+from c64cast.hw.hw_provision import draws_a_bitmap
 from c64cast.hw.machine_input import JOYSTICK_INPUTS, MOUSE_BUTTONS, is_joystick_port
 from c64cast.scenes import scenes as _scenes
 from c64cast.scenes.effects import build_effect
@@ -316,6 +317,7 @@ def resolve_audio_backend(
     *,
     supports_sampler: bool,
     sampler_available: bool,
+    dac_usable: bool = True,
 ) -> str:
     """Resolve the [audio].backend selector to a concrete ``"sampler"`` or
     ``"dac"`` for video-scene audio (mirrors resolve_use_reu_staged's pattern).
@@ -328,7 +330,30 @@ def resolve_audio_backend(
       * ``"auto"`` → ``"sampler"`` iff both are true, else ``"dac"``.
       * ``"sampler"`` → ``"sampler"`` iff both are true; otherwise logs a
         warning and degrades to ``"dac"`` (never silently silent).
-      * ``"dac"`` → always ``"dac"`` (the lo-fi 4-bit $D418 path)."""
+      * ``"dac"`` → ``"dac"`` (the lo-fi 4-bit $D418 path).
+
+    ``dac_usable`` False is a scene whose picture the DAC would break
+    (`_dac_breaks_the_picture`): every setting resolves to ``"sampler"``, with a
+    warning where that overrides ``"dac"``, and without a sampler it raises
+    ValueError rather than play the scene silent."""
+    if not dac_usable:
+        if not (supports_sampler and sampler_available):
+            raise ValueError(
+                "this Ultimate II+ cannot play the 4-bit DAC beside a bitmap or Kawari "
+                "picture (it corrupts the C64), and its Ultimate Audio sampler is not "
+                "available. Enable 'Map Ultimate Audio $DF20-DFFF' (F2 -> C64 and "
+                "Cartridge Settings) and set Vol Sampler L/R (and Vol Master on "
+                "firmware 3.15+) audible (F2 -> Audio Output Settings), or set "
+                "display to petscii or mcm, or set audio = false on the scene."
+            )
+        if setting == "dac":
+            log.warning(
+                "[audio].backend = 'dac' does not work beside a bitmap or Kawari picture on "
+                "an Ultimate II+ (it corrupts the C64) — playing this scene through the "
+                "Ultimate Audio sampler instead. Its sound leaves by the Ultimate II+'s "
+                "own audio jack, not the C64's audio output."
+            )
+        return "sampler"
     if setting == "dac":
         return "dac"
     if supports_sampler and sampler_available:
@@ -2527,6 +2552,10 @@ class _SceneBuildContext:
         )
 
 
+def _dac_breaks_the_picture(ctx: _SceneBuildContext) -> bool:
+    return not ctx.api.profile.supports_dac_in_bitmap_modes and draws_a_bitmap(ctx.s)
+
+
 def _resolve_live_audio(ctx: _SceneBuildContext, name: str, label: str) -> AudioStreamer | None:
     """The DAC streamer a live-input scene (webcam / blank / generative mic)
     should carry, or None for silence.
@@ -2536,8 +2565,21 @@ def _resolve_live_audio(ctx: _SceneBuildContext, name: str, label: str) -> Audio
     when it's a real streamer, the scene picks it up. Set ``audio = false``
     per-scene to opt out even when the global is on. In ensemble mode live
     scenes never hold the audio spotlight, so audio is always suppressed —
-    with a log line when the scene explicitly opted in."""
+    with a log line when the scene explicitly opted in. A microphone plays
+    only through the DAC, so where that would break the picture the scene
+    runs silent too, with a warning."""
     if ctx.audio is None or not _live_audio_suppressed(ctx.s, is_ensemble=ctx.is_ensemble):
+        plays_a_microphone = ctx.s.type != "generative" or ctx.s.audio_source == "mic"
+        if ctx.audio is not None and plays_a_microphone and _dac_breaks_the_picture(ctx):
+            log.warning(
+                "[%s] %s: no microphone sound beside a bitmap or Kawari picture on an "
+                "Ultimate II+: the 4-bit DAC it plays through corrupts the C64 there. "
+                "display = 'petscii' or 'mcm' plays it, and a generative scene can "
+                "still follow the microphone with audio_source = 'listen'.",
+                name,
+                label,
+            )
+            return None
         return ctx.audio
     if ctx.is_ensemble and ctx.s.audio is True:
         log.info(
@@ -2563,6 +2605,7 @@ def _resolve_sampler_audio(ctx: _SceneBuildContext) -> UltimateAudioSampler | No
         ctx.cfg.audio.backend,
         supports_sampler=ctx.api.profile.supports_sampler,
         sampler_available=ctx.sampler_available,
+        dac_usable=not _dac_breaks_the_picture(ctx),
     )
     if backend != "sampler":
         return None

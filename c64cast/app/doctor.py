@@ -2429,9 +2429,14 @@ def _probe_sampler_status(name: str, cfg: Config, api: object) -> list[Diagnosti
                 off / muted but the run will auto-enable it live, OR backend is
                 'auto' on hardware without the feature (falls back to the DAC)
       * warn  — REST query failed, or an explicit 'sampler' on a no-sampler backend
-      * error — explicit 'sampler' but the U64 firmware lacks the feature
+      * error — the U64 firmware lacks the feature, and the backend is an
+                explicit 'sampler' or a scene cannot play the DAC either
     """
-    wants, reasons = hw_provision.wants_sampler(cfg)
+    dac_in_bitmap_modes = bool(
+        getattr(getattr(api, "profile", None), "supports_dac_in_bitmap_modes", True)
+    )
+    dac_refused = not dac_in_bitmap_modes and hw_provision.plays_a_file_in_a_bitmap_mode(cfg)
+    wants, reasons = hw_provision.wants_sampler(cfg, dac_in_bitmap_modes=dac_in_bitmap_modes)
     if not wants:
         return []
 
@@ -2472,6 +2477,19 @@ def _probe_sampler_status(name: str, cfg: Config, api: object) -> list[Diagnosti
             )
         ]
     if not state.present:
+        if dac_refused:
+            return [
+                Diagnostic(
+                    level="error",
+                    category="connectivity",
+                    subject=subject,
+                    message="this Ultimate II+ cannot play the 4-bit DAC beside a "
+                    "bitmap or Kawari picture, and its firmware does not expose the Ultimate Audio "
+                    "sampler that would play instead.",
+                    hint="Update the firmware, set display to petscii or mcm, or set "
+                    "audio = false on the scene.",
+                )
+            ]
         if backend == "sampler":
             return [
                 Diagnostic(
@@ -2519,7 +2537,8 @@ def _probe_sampler_status(name: str, cfg: Config, api: object) -> list[Diagnosti
             subject=subject,
             message=f"{' + '.join(off_bits)}; will be enabled live for this run ({reason_str}).",
             hint="Auto-enable is volatile (reverts on power-cycle) and restored at "
-            "teardown. Set [audio].backend = 'dac' to use the 4-bit DAC instead.",
+            "teardown."
+            + ("" if dac_refused else " Set [audio].backend = 'dac' to use the 4-bit DAC instead."),
         )
     ]
 

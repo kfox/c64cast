@@ -734,10 +734,18 @@ class _LoopbackDMAServer:
     many DMAWRITEs have run and the next command is waiting unread, so the
     kernel answers with a reset and that command is lost, as when the
     service is switched off or the machine restarts. ``dropped`` is set
-    when that happens."""
+    when that happens.
 
-    def __init__(self, idle_close_s: float | None, drop_after_writes: int | None = None):
+    Each DMAWRITE takes ``write_s`` to run."""
+
+    def __init__(
+        self,
+        idle_close_s: float | None,
+        drop_after_writes: int | None = None,
+        write_s: float = 0.0,
+    ):
         self.idle_close_s = idle_close_s
+        self.write_s = write_s
         self.drop_after_writes = drop_after_writes
         self.dropped = threading.Event()
         self.writes: list[tuple[int, bytes]] = []
@@ -789,6 +797,7 @@ class _LoopbackDMAServer:
             if opcode == CMD_IDENTIFY:
                 conn.sendall(_IDENT_REPLY)
             elif opcode == CMD_DMAWRITE:
+                time.sleep(self.write_s)
                 self.writes.append((struct.unpack("<H", payload[:2])[0], payload[2:]))
                 if len(self.writes) == self.drop_after_writes and not self.dropped.is_set():
                     self._close_with_the_next_command_unread(conn)
@@ -1413,6 +1422,125 @@ class PossibleLossCountTest(unittest.TestCase):
         with c._lock:
             self.assertEqual(c.check_for_loss(), 0)
         self.assertFalse(fake1.closed)
+
+
+def _opcodes(sent: bytes | bytearray) -> list[int]:
+    found = []
+    at = 0
+    while at < len(sent):
+        opcode, length = struct.unpack_from("<HH", sent, at)
+        found.append(opcode)
+        at += 4 + length
+    return found
+
+
+class UnansweredLimitTest(unittest.TestCase):
+    """c64cast#1000: on an Ultimate II+ the socket buffer held seconds of
+    small writes, and a flush behind them timed out and lost the link."""
+
+    def _limited(self, limit: int | None) -> tuple[FakeSocket, SocketDMAClient]:
+        fake = FakeSocket([_IDENT_REPLY] * 8)
+        c = _client_with(fake)
+        c.max_unanswered_segments = limit
+        fake.sent.clear()
+        return fake, c
+
+    def test_a_flush_behind_a_slow_server_is_answered_in_time(self):
+        server = _LoopbackDMAServer(idle_close_s=None, write_s=0.01)
+        self.addCleanup(server.stop)
+        c = SocketDMAClient("127.0.0.1", port=server.port, io_timeout=0.5)
+        self.addCleanup(c.close)
+        with self.assertLogs("c64cast.hw.socket_dma", level="INFO"):
+            c.connect()
+        c.max_unanswered_segments = 12
+        for i in range(120):
+            c.dmawrite(0x4000 + i, b"\x08" * 128)
+        c.flush()
+        self.assertEqual(len(server.writes), 120)
+        self.assertEqual(server.accepted, 1)
+
+    def test_small_writes_wait_for_an_answer_every_limit_segments(self):
+        fake, c = self._limited(3)
+        for _ in range(7):
+            c.dmawrite(0x4000, b"\x08")
+        w, i = CMD_DMAWRITE, CMD_IDENTIFY
+        self.assertEqual(_opcodes(fake.sent), [w, w, w, i, w, w, w, i, w])
+
+    def test_a_large_write_counts_every_segment_it_fills(self):
+        fake, c = self._limited(3)
+        c.dmawrite(0x4000, bytes(1460 * 2))
+        c.dmawrite(0x4000, b"\x08")
+        self.assertEqual(_opcodes(fake.sent), [CMD_DMAWRITE, CMD_IDENTIFY, CMD_DMAWRITE])
+
+    def test_a_write_past_the_limit_on_its_own_is_sent(self):
+        fake, c = self._limited(3)
+        c.dmawrite(0x4000, bytes(1460 * 8))
+        self.assertEqual(_opcodes(fake.sent), [CMD_DMAWRITE])
+
+    def test_a_flush_starts_the_count_again(self):
+        fake, c = self._limited(3)
+        for _ in range(2):
+            c.dmawrite(0x4000, b"\x08" * 4)
+            c.dmawrite(0x4000, b"\x08" * 4)
+            c.flush()
+        w, i = CMD_DMAWRITE, CMD_IDENTIFY
+        self.assertEqual(_opcodes(fake.sent), [w, w, i, w, w, i])
+
+    def test_no_limit_never_waits(self):
+        fake, c = self._limited(None)
+        for _ in range(50):
+            c.dmawrite(0x4000, b"\x08")
+        self.assertEqual(_opcodes(fake.sent), [CMD_DMAWRITE] * 50)
+
+    def test_an_unanswered_wait_redials_and_sends_the_write(self):
+        fake = FakeSocket([_IDENT_REPLY])
+        c = _client_with(fake)
+        c.max_unanswered_segments = 1
+        c.dmawrite(0x4000, b"\x01")
+        fresh = FakeSocket([_IDENT_REPLY])
+        with patch("c64cast.hw.socket_dma.socket.create_connection", return_value=fresh):
+            with self.assertLogs("c64cast.hw.socket_dma", level="INFO"):
+                c.dmawrite(0x4001, b"\x02")
+        self.assertEqual(_opcodes(fresh.sent), [CMD_IDENTIFY, CMD_DMAWRITE])
+        self.assertEqual(c.possible_loss_count, 1)
+
+
+class PriorityTest(unittest.TestCase):
+    def test_a_prioritized_thread_overtakes_those_already_waiting(self):
+        fake = FakeSocket([_IDENT_REPLY])
+        c = _client_with(fake)
+        fake.sent.clear()
+        audio_byte, video_byte = 1, 2
+
+        def audio():
+            c.prioritize_this_thread()
+            c.dmawrite(0x4000, bytes([audio_byte]))
+
+        def video():
+            c.dmawrite(0x2000, bytes([video_byte]))
+
+        with c._lock:
+            threads = []
+            for target in (video, video, video, audio):
+                t = threading.Thread(target=target)
+                t.start()
+                threads.append(t)
+                self._wait_until_queued(c, len(threads))
+        for t in threads:
+            t.join(5.0)
+        sent = bytes(fake.sent)
+        self.assertEqual(
+            [sent[at] for at in range(6, len(sent), 7)], [audio_byte] + [video_byte] * 3
+        )
+
+    def _wait_until_queued(self, c: SocketDMAClient, count: int) -> None:
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            with c._lock._changed:
+                if len(c._lock._changed._waiters) == count:  # type: ignore[attr-defined]
+                    return
+            time.sleep(0.001)
+        self.fail(f"{count} threads never queued for the connection")
 
 
 class DirtyCacheAfterALossTest(unittest.TestCase):
