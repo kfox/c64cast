@@ -375,7 +375,11 @@ class ProfileOverviewTest(ProfileTestCase):
         for failure in (OSError("no sequencer"), ImportError("no rtmidi")):
             with self.subTest(failure=failure):
                 self.midi.failure = failure
-                self.assertIn("did not answer", self.overview()["problem"])
+                with self.assertLogs("c64cast.control.midi_profiles", "WARNING") as logs:
+                    problem = self.overview()["problem"]
+                self.assertIn("did not answer", problem)
+                self.assertNotIn(str(failure), problem)
+                self.assertIn(str(failure), logs.output[0])
 
     def test_without_the_midi_extra_saved_profiles_still_show(self) -> None:
         midi_profiles.save(PORT, [SKIP])

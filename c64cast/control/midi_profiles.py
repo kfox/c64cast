@@ -10,6 +10,7 @@ See docs/architecture/control.md#midi_learnpy--midi_profilespy--mapping-a-contro
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Callable
 from typing import Any
 
@@ -21,6 +22,8 @@ from .midi_control import FeedbackMap, matching_profile_store
 from .midi_learn import MISSING_EXTRA, PORT_ERRORS, ShowState
 from .midi_setup import dedupe_mappings
 from .transport import ControllerProfileStore, make_controller_profile_store
+
+log = logging.getLogger(__name__)
 
 MAX_PORT_NAME = 256
 #: More than there are messages to map: 128 each of cc, note and pc, and MMC.
@@ -68,7 +71,8 @@ def _port_names(lister: str) -> tuple[list[str], str | None]:
     try:
         return list(dict.fromkeys(names())), None
     except PORT_ERRORS as e:
-        return [], f"the host's MIDI system did not answer: {e}"
+        log.warning("the MIDI system did not answer: %s", e)
+        return [], "the host's MIDI system did not answer; the host's log has the reason"
 
 
 def _unconnected_profiles(inputs: list[str]) -> list[ControllerProfileStore]:
