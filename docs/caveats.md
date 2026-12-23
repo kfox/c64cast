@@ -1447,8 +1447,8 @@ reinstall naming every extra you want at once — extras don't accumulate:
 ## Single-scene mode is automatic, not opt-in
 
 When the loaded playlist defines exactly **one** scene, the Playlist
-auto-enters single-scene mode: no interstitial, no CTRL-skip (it's
-silently dropped), and the one scene loops forever via teardown+setup.
+auto-enters single-scene mode: no interstitial, and the one scene loops
+forever via teardown+setup.
 
 Two surprises:
 
@@ -1456,8 +1456,8 @@ Two surprises:
    populated videos directory **does not insert videos** — the loader logs an
    info line and short-circuits because inserting a video would promote
    the playlist to 2 scenes and silently defeat the mode.
-2. CTRL key presses (and HTTP `POST /skip`) are no-ops while running. C=
-   pause/resume still works.
+2. CTRL key presses (and HTTP `POST /skip`) play another of the scene's own
+   files, or do nothing when it has only one.
 
-If you want videos or CTRL-skip back, define at least 2 scenes in your
-config.
+If you want interleaved videos, or a skip that changes scene, define at least
+2 scenes in your config.

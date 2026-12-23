@@ -55,6 +55,9 @@ SETUP_RETRY_S = 0.5
 # scene is kept as the last one left it; an outage waits without a bound.
 SETUP_LOSSY_TRIES = 3
 
+# How many files of a one-scene show to try before giving up on starting it.
+SINGLE_SCENE_START_TRIES = 8
+
 
 class RenderLinkOutage:
     """Log for a render-path link outage: a WARNING when frames start failing
@@ -172,8 +175,8 @@ class Playlist:
         self.log = logging.getLogger(f"c64cast.app.playlist.{name}")
         self.scenes = scenes
         # Single-scene mode skips the interstitial cycle, loops the one scene by
-        # teardown+setup on is_done, and drops CTRL skips — there is nowhere to
-        # skip to.
+        # teardown+setup on is_done, and takes a CTRL skip as a move to another
+        # of the scene's files.
         self.single_scene = len(scenes) == 1
         # False exits the streamer cleanly after one pass: `_advance`'s end-of-list
         # branch sets stop_event instead of looping back.
@@ -195,6 +198,9 @@ class Playlist:
         # Whether the last frame's scene had nothing left to play, even while
         # a busy overlay holds its `is_done` back.
         self._content_done = False
+        # Whether the last frame ended the only scene to play another of its
+        # files, which `loop = False` does not stop.
+        self._next_file_due = False
         # A restart found on the frame a scene ended: `safe_teardown` restores.
         self._restore_after_teardown = False
         # A scene was torn down since the last setup, so a raster IRQ its
@@ -648,7 +654,7 @@ class Playlist:
             if self.setup_failed(self.current):
                 self._stop_on_failed_start(self.current)
                 return
-            if not self.loop:
+            if not self.loop and not self._next_file_due:
                 self.log.info("scene %r finished and loop=False — stopping", self.current.name)
                 self.fades.fade_out(self.current)
                 self.safe_teardown(self.current)
@@ -665,14 +671,24 @@ class Playlist:
                 scene.is_done = False
 
     def _set_up_single_scene(self, scene: Scene) -> bool:
-        """Set up the one scene. A setup that leaves the scene already done
-        failed to start it, and there is no other scene to play: stop the
-        run. False when it did. One that raises renders nothing and ends,
-        and `_advance_single_scene` stops the run then."""
-        self.safe_setup(scene)
-        if not scene.is_done or self.stop_event.is_set():
-            return True
-        self._log_failed_start(scene)
+        """Set up the one scene. A setup that raises, or leaves the scene
+        already done, failed to start it: try up to `SINGLE_SCENE_START_TRIES`
+        of its files, then stop the run, as there is no other scene to play.
+        False when nothing started."""
+        for tries_left in reversed(range(SINGLE_SCENE_START_TRIES)):
+            self.safe_setup(scene)
+            raised = self.setup_failed(scene)
+            if self.stop_event.is_set() or not (raised or scene.is_done):
+                return True
+            if not raised:
+                self._log_failed_start(scene)
+            if not (tries_left and scene.play_next_file()):
+                break
+            self.log.info("trying another file of the only scene")
+            self.safe_teardown(scene)
+            if not self.ensemble_coord.wait_for_audio_claim(scene):
+                self.current = None
+                return False
         self._stop_on_failed_start(scene)
         return False
 
@@ -1355,32 +1371,40 @@ class Playlist:
 
         is_done defers while any overlay reports busy (e.g. BigText with an
         unfinished scroll-off) — but a CTRL skip still wins, forcing is_done
-        regardless. The skip apply is race-free because it runs *after* the
+        regardless (see `_apply_skip` for a playlist of one scene). The skip apply is race-free because it runs *after* the
         is_done = not still_active assignment. Cycle is ignored during an
         interstitial transition — cycling the interstitial mid-flight would be
         confusing and it doesn't implement cycle_style anyway."""
         scene.is_done = not still_active
         self._content_done = not still_active
+        self._next_file_due = False
         if scene.is_done and any(
             not getattr(ov, "disabled", False) and ov.is_busy()
             for ov in getattr(scene, "overlays", ())
         ):
             scene.is_done = False
         if self.skip_event.is_set():
-            if self.single_scene:
-                self.log.debug("skip ignored — single-scene mode")
-            else:
-                self.log.info("skip requested — advancing past %r", scene.name)
-                scene.is_done = True
-                # A skip means "next scene now": abort the fade-in, suppress the
-                # fade-out.
-                self.fades.cancel_fade_in(scene)
-                self.fades.ended_via_skip = True
+            self._apply_skip(scene)
             self.skip_event.clear()
         if self.cycle_event.is_set():
             if not self.on_card:
                 self._handle_cycle()
             self.cycle_event.clear()
+
+    def _apply_skip(self, scene: Scene) -> None:
+        if not self.single_scene:
+            self.log.info("skip requested — advancing past %r", scene.name)
+            scene.is_done = True
+        elif scene is self.scenes[0] and scene.play_next_file():
+            self.log.info("skip requested — playing another file after %r", scene.name)
+            self._next_file_due = scene.is_done
+        else:
+            self.log.info("skip ignored — the only scene has no other file to play")
+            return
+        if scene.is_done:
+            # A skip means "next now": abort the fade-in, suppress the fade-out.
+            self.fades.cancel_fade_in(scene)
+            self.fades.ended_via_skip = True
 
     def _advance_deadline(self, scene: Scene, next_deadline: float, frame_time: float) -> float:
         """Advance the pace deadline one frame; if we fell more than 2 frames

@@ -58,7 +58,8 @@ When a config defines exactly one scene, the Playlist enters
 - The scene loops forever — when `duration_s` expires (or
   `process_frame` returns False), the scene tears down and sets back
   up to run again.
-- CTRL key skip events are ignored (there's nowhere to skip *to*).
+- CTRL plays another file when the scene's `file` names several (a
+  directory, say); otherwise there's nowhere to skip *to* and it is ignored.
 - The C= (Commodore key) pause/resume still works.
 - `[playlist] interleave_videos` is ignored (an inserted video would
   promote the playlist to multi-scene mode and defeat the demo).

@@ -310,8 +310,9 @@ file = "~/Videos/promo.mp4, ~/clips" # the union of both
 ```
 
 The pool is re-resolved at every scene setup and one member picked at random,
-which is why a directory rotates naturally across the loops of a single-scene
-run while a single literal path stays deterministic.
+with none repeated until all have had a turn. That is why a directory rotates
+naturally across the loops of a single-scene run while a single literal path
+stays deterministic.
 
 **`"auto"`.** A field whose default is the string `"auto"` holds not a value
 but a decision deferred to the point where the answer is knowable: the scene
@@ -522,14 +523,18 @@ is no flag for it; it is detected from the count.
 
 In single-scene mode the interstitial is never built, the scene loops by
 tearing down and setting up again — so a directory of tunes picks a new one
-each time round — and the CTRL skip is ignored, there being nothing to skip
-to. Pause and the style cycle still work. `interleave_videos` is
+each time round — and a CTRL skip plays another of the scene's files, or moves
+a slideshow to its next slide. With only one file there is nothing to skip to,
+and it is ignored. Pause and the style cycle still work. A skip plays another
+file even with `loop = false`; the run ends when a file finishes by itself.
+`interleave_videos` is
 short-circuited, because inserting a video would make the playlist two scenes
 long and silently defeat the mode.
 
 A single scene that cannot start, because its file is missing or unreadable or
-its tune will not load, ends the run with an error that names the scene and
-the reason, and c64cast exits with status 1, looping or not.
+its tune will not load, tries another of its files. After several that will not
+start, or with no other file, the run ends with an error that names the scene
+and the reason, and c64cast exits with status 1, looping or not.
 
 With more than one scene, a scene that cannot start is skipped and the
 playlist moves on. When none of its scenes can start, the run ends with an

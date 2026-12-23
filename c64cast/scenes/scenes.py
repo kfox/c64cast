@@ -41,6 +41,7 @@ from c64cast.control.transport import make_loop_preset_store, timecode
 from c64cast.hw import machine_input
 from c64cast.hw.backend import C64Backend, DacPacing, LinkError
 from c64cast.hw.c64 import CIA1, SCREEN
+from c64cast.scenes.file_rotation import FileRotation
 from c64cast.video.aspect import crop_for_mode, crop_to_aspect, pad_for_mode, screen_aspect
 from c64cast.video.modes import BitmapDisplayMode, DisplayMode
 from c64cast.video.modes_irq import reu_pump_skips_irq_hook
@@ -470,6 +471,13 @@ class Scene:
         the file this one picked rather than rolling a new one, which the
         "UP NEXT" card would not have named. Default: no-op."""
 
+    def play_next_file(self) -> bool:
+        """Called by the Playlist for a skip when this is its only scene: move
+        on to another of the scene's files, by setting `is_done` so the next
+        setup() picks one, or in place. False, having changed nothing, when
+        there is no other file to try. Default: False."""
+        return False
+
     def report_setup_failure(
         self, logger: logging.Logger, msg: str, *args: object, exc_info: bool = False
     ) -> None:
@@ -890,6 +898,12 @@ class SourceScene(Scene):
     def features(self) -> MusicModulation | None:
         return self.audio_source.features()
 
+    def play_next_file(self) -> bool:
+        if not getattr(self.audio_source, "has_other_files", False):
+            return False
+        self.is_done = True
+        return True
+
     def setup(self) -> None:
         super().setup()
         self.start_time = time.time()
@@ -997,12 +1011,15 @@ class MediaFileMixin:
 
     # Whether the last pick succeeded; a failed one is rolled again.
     _pick_held: bool = False
+    _candidate_count: int = 0
 
     MEDIA_EXTS: ClassVar[tuple[str, ...]] = ()
     MEDIA_LABEL: ClassVar[str] = ""
 
     file_spec: str
     filepath: str
+    is_done: bool
+    _rotation: FileRotation
     name_after_content: Callable[[str], None]
     _prepared: bool
     report_setup_failure: Callable[..., None]
@@ -1035,7 +1052,7 @@ class MediaFileMixin:
 
     def _pick_filepath(self) -> bool:
         """Re-resolve the spec (directories rescan between iterations so
-        newly dropped files become eligible), pick a random candidate, and
+        newly dropped files become eligible), pick the rotation's next file, and
         name an unnamed scene after the picked file (extension stripped) so
         the interstitial card + heartbeat log show it. Returns False if the spec
         no longer resolves to anything."""
@@ -1051,7 +1068,9 @@ class MediaFileMixin:
                 e,
             )
             return False
-        self.filepath = random.choice(candidates)
+        self.filepath = self._rotation.order(candidates)[0]
+        self._rotation.take(self.filepath)
+        self._candidate_count = len(candidates)
         self._pick_held = True
         self.name_after_content(self._content_name_for(self.filepath))
         if len(candidates) > 1:
@@ -1072,6 +1091,12 @@ class MediaFileMixin:
 
     def keep_pick_for_resetup(self) -> None:
         self._prepared = self._pick_held
+
+    def play_next_file(self) -> bool:
+        if not self._pick_held or self._candidate_count < 2:
+            return False
+        self.is_done = True
+        return True
 
 
 # 8192 x 8192: 192 MB of BGR, against the ~3 GB OpenCV's own 2^30 limit allows.
@@ -1397,6 +1422,12 @@ class SlideshowScene(MediaFileMixin, Scene):
         self._start_cued_palettes()
         self._queue_next_slide()
 
+    def play_next_file(self) -> bool:
+        if self._current_img is None or len(self._candidates) < 2:
+            return False
+        self._image_start = -math.inf
+        return True
+
     def _push_slide_palette(self) -> None:
         if self._hw_palette is not None and self._current_picture is not None:
             _push_source_palette(self, self._hw_palette, [self._current_picture])
@@ -1533,6 +1564,7 @@ class VideoScene(MediaFileMixin, Scene):
         `tempo_scale` None takes the link's bitmap tempo at each setup and
         follows the drain from it; a number is fixed."""
         self.file_spec = file
+        self._rotation = FileRotation()
         # Resolve once so a bad spec raises at construction; picked again at
         # each setup().
         candidates = self._resolve_candidates()
@@ -2615,6 +2647,7 @@ class LauncherScene(MediaFileMixin, Scene):
         launch_grace_s: float = 1.5,
     ):
         self.file_spec = file
+        self._rotation = FileRotation()
         # Resolve once so a bad spec raises at construction; re-resolved at each
         # setup() so a newly dropped file becomes eligible.
         candidates = self._resolve_candidates()

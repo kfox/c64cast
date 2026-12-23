@@ -78,6 +78,7 @@ the two lists account for every module in the tree.
 | `audio/dsp.py` | [Audio output](architecture/audio.md#dsppy--host-side-audio-dsp-for-the-4-bit-dac-path) |
 | `scenes/effects.py` | [Scenes, sources & overlays](architecture/scenes.md#effectspy--the-frameeffect-registry) |
 | `app/ensemble.py` | [Config, CLI & ensemble](architecture/config.md#ensemblepy--audio-slot-coordination) |
+| `scenes/file_rotation.py` | [Scenes, sources & overlays](architecture/scenes.md#file_rotationpy--which-file-plays-next) |
 | `scenes/frame_source.py` | [Scenes, sources & overlays](architecture/scenes.md#frame_sourcepy) |
 | `video/framebuffer.py` | [Video input & the color pipeline](architecture/video-color.md#framebufferpy--previewpy--the-software-mirror-behind-preview-and-recording) |
 | Framerate pacing & frame-dropping | [Video input & the color pipeline](architecture/video-color.md#framerate-pacing--frame-dropping) |

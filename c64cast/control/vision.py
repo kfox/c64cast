@@ -555,7 +555,7 @@ class VisionController:
             st.last_fire = now
             st.swipe_run = 0
         elif cooled and is_swipe and self._skip_event is not None:
-            self.log.info("swipe detected — skipping to next scene")
+            self.log.info("swipe detected — skipping")
             self._skip_event.set()
             st.last_fire = now
             st.swipe_run = 0

@@ -29,7 +29,7 @@ from _fakes import FakeAPI
 from c64cast import _midi
 from c64cast._midi import MIDI_AVAILABLE
 from c64cast.app import playlist_support
-from c64cast.app.playlist import Playlist
+from c64cast.app.playlist import SINGLE_SCENE_START_TRIES, Playlist
 from c64cast.control.transport import TransportEvent
 from c64cast.scenes.scenes import OsdState
 
@@ -57,6 +57,9 @@ class FakeScene:
         raise_on_setup=False,
         raise_on_teardown=False,
         prepare_renames_to=None,
+        has_other_files=False,
+        unplayable_setups=0,
+        raising_setups=0,
     ):
         self.name = name
         self.is_done = False
@@ -72,6 +75,9 @@ class FakeScene:
         # when set, prepare_next() renames the scene so the interstitial
         # built right after reflects the pick.
         self.prepare_renames_to = prepare_renames_to
+        self.has_other_files = has_other_files
+        self.unplayable_setups = unplayable_setups
+        self.raising_setups = raising_setups
         self.prepare_next_count = 0
         self.keep_pick_count = 0
         # A real Scene always has one (scenes.py), and `safe_setup` re-stamps
@@ -90,8 +96,15 @@ class FakeScene:
         if self.raise_on_setup:
             raise RuntimeError(f"setup blew up in {self.name}")
         self.setup_count += 1
-        self.is_done = False
+        if self.setup_count <= self.raising_setups:
+            raise ValueError(f"file {self.setup_count} is unusable")
+        self.is_done = self.setup_count <= self.unplayable_setups
         self.frame_count = 0
+
+    def play_next_file(self):
+        if self.has_other_files:
+            self.is_done = True
+        return self.has_other_files
 
     def process_frame(self, current_time):
         self.frame_count += 1
@@ -331,6 +344,128 @@ class PlaylistTest(unittest.TestCase):
         # Teardown happens on each loop boundary (and once more in finally).
         self.assertGreater(s.teardown_count, 1, "scene should tear down on each loop iteration")
 
+    def _single_scene_playlist(self, scene, *, loop=True):
+        stop = threading.Event()
+        pl = Playlist(
+            [scene],
+            FakeApi(),
+            target_fps=10000.0,
+            heartbeat_interval=0.0,
+            stop_event=stop,
+            loop=loop,
+        )
+        return pl, stop
+
+    def test_single_scene_skip_plays_another_file(self):
+        s = FakeScene("A", frames_until_done=10_000_000, has_other_files=True)
+        pl, stop = self._single_scene_playlist(s)
+        driven = _drive(
+            stop,
+            lambda: s.frame_count >= 1,
+            pl.skip_event.set,
+            lambda: s.setup_count == 2 and s.frame_count >= 1,
+        )
+        with self.assertLogs("c64cast.app.playlist", level="INFO") as cap:
+            pl.run()
+        driven["thread"].join(timeout=10.0)
+        self.assertTrue(driven["ok"], "the skip never set the scene up again")
+        self.assertTrue(any("playing another file" in line for line in cap.output), cap.output)
+
+    def test_skip_to_another_file_outlives_loop_false_once(self):
+        # The skip plays another file; that file's own end still stops the run.
+        s = FakeScene("A", frames_until_done=10_000_000, has_other_files=True)
+        pl, stop = self._single_scene_playlist(s, loop=False)
+
+        def end_second_file():
+            s.frames_until_done = 0
+
+        driven = _drive(
+            stop,
+            lambda: s.frame_count >= 1,
+            pl.skip_event.set,
+            lambda: s.setup_count == 2 and s.frame_count >= 1,
+            end_second_file,
+            stop.is_set,
+        )
+        with self.assertLogs("c64cast.app.playlist", level="INFO") as cap:
+            pl.run()
+        driven["thread"].join(timeout=10.0)
+        self.assertTrue(driven["ok"], "the skip stopped the run, or the next file's end did not")
+        self.assertEqual(s.setup_count, 2)
+        self.assertTrue(any("finished and loop=False" in line for line in cap.output), cap.output)
+
+    def test_single_scene_tries_another_file_when_one_cannot_start(self):
+        s = FakeScene("A", frames_until_done=10_000_000, has_other_files=True, unplayable_setups=2)
+        pl, stop = self._single_scene_playlist(s)
+        driven = _drive(stop, lambda: s.frame_count >= 1)
+        with self.assertLogs("c64cast.app.playlist", level="ERROR") as cap:
+            pl.run()
+        driven["thread"].join(timeout=10.0)
+        self.assertTrue(driven["ok"], "the playable file never ran")
+        self.assertFalse(pl.failed_to_start)
+        self.assertEqual(s.setup_count, 3)
+        self.assertEqual(s.teardown_count, 3)
+        self.assertEqual(sum("could not start" in line for line in cap.output), 2)
+
+    def test_single_scene_tries_another_file_when_a_setup_raises(self):
+        s = FakeScene("A", frames_until_done=10_000_000, has_other_files=True, raising_setups=2)
+        pl, stop = self._single_scene_playlist(s)
+        driven = _drive(stop, lambda: s.frame_count >= 1)
+        with self.assertLogs("c64cast.app.playlist", level="ERROR") as cap:
+            pl.run()
+        driven["thread"].join(timeout=10.0)
+        self.assertTrue(driven["ok"], "the playable file never ran")
+        self.assertFalse(pl.failed_to_start)
+        self.assertEqual(s.setup_count, 3)
+        self.assertEqual(s.teardown_count, 3)
+        self.assertEqual(sum("could not start" in line for line in cap.output), 2)
+
+    def test_single_scene_stops_when_none_of_its_files_start(self):
+        s = FakeScene("A", has_other_files=True, unplayable_setups=10_000)
+        pl, stop = self._single_scene_playlist(s)
+        arm_deadline(self, 5.0, stop.set)
+        with self.assertLogs("c64cast.app.playlist", level="ERROR"):
+            pl.run()
+        self.assertTrue(pl.failed_to_start)
+        self.assertEqual(s.setup_count, SINGLE_SCENE_START_TRIES)
+
+    def test_a_skip_leaves_a_clip_over_the_single_scene_alone(self):
+        # The skip would mark the lap due on a clip's end, not the scene's.
+        pl, _ = self._single_scene_playlist(FakeScene("A", has_other_files=True))
+        clip = FakeScene("CLIP", has_other_files=True)
+        pl.skip_event.set()
+        with self.assertLogs("c64cast.app.playlist", level="INFO") as cap:
+            pl._apply_frame_events(clip, still_active=True)
+        self.assertFalse(clip.is_done)
+        self.assertTrue(any("skip ignored" in line for line in cap.output), cap.output)
+
+    def test_a_skip_cuts_the_fades_only_when_it_ends_the_single_scene(self):
+        for ends in (True, False):
+            with self.subTest(ends=ends):
+                scene = FakeScene("A", has_other_files=True)
+                if not ends:
+                    scene.play_next_file = lambda: True
+                pl, _ = self._single_scene_playlist(scene)
+                pl.fades.fade_in_remaining = 5
+                pl.skip_event.set()
+                with self.assertLogs("c64cast.app.playlist", level="INFO"):
+                    pl._apply_frame_events(scene, still_active=True)
+                self.assertIs(scene.is_done, ends)
+                self.assertIs(pl.fades.ended_via_skip, ends)
+                self.assertEqual(pl.fades.fade_in_remaining, 0 if ends else 5)
+
+    def test_a_restart_whose_setup_raises_stops_a_single_scene_as_failed(self):
+        scene = FakeScene("A")
+        pl, _ = self._single_scene_playlist(scene, loop=False)
+        with self.assertLogs("c64cast.app.playlist", level="INFO"):
+            pl._advance()
+            scene.raise_on_setup = True
+            pl._set_up_again_after_restart()
+            pl.run_one_frame(scene, 0.0)
+            pl._advance()
+        self.assertTrue(pl.failed_to_start)
+        self.assertTrue(pl.stop_event.is_set())
+
     def test_single_scene_ignores_skip_event(self):
         # Each skip is fired only after the previous one was consumed (the run
         # loop clears the event), so all five provably went through the skip
@@ -352,9 +487,11 @@ class PlaylistTest(unittest.TestCase):
         for _ in range(5):
             steps += [pl.skip_event.set, lambda: not pl.skip_event.is_set()]
         driven = _drive(stop, *steps)
-        pl.run()
+        with self.assertLogs("c64cast.app.playlist", level="INFO") as cap:
+            pl.run()
         driven["thread"].join(timeout=10.0)
         self.assertTrue(driven["ok"], "watcher timed out — a skip was never consumed")
+        self.assertEqual(sum("skip ignored" in line for line in cap.output), 5)
         self.assertEqual(
             counter["n"], 0, "interstitial factory must not run on skip in single-scene mode"
         )

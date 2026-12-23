@@ -22,7 +22,6 @@ from __future__ import annotations
 import logging
 import math
 import os
-import random
 import threading
 import time
 from collections import deque
@@ -31,6 +30,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, Protocol, cast, runtime_checkable
 
 from c64cast._teardown import run_teardown_steps
+from c64cast.scenes.file_rotation import FileRotation
 
 if TYPE_CHECKING:
     from c64cast.app.config import AudioCfg, AudioFeaturesCfg
@@ -496,10 +496,13 @@ class AudioFileSource:
         self._drain_measured = measured_drain is not None
         # At build time, so a misconfigured single scene raises there
         # (parity with SidFileAudioSource.__init__).
+        self._rotation = FileRotation()
         self._pick_and_probe()
+        # setup() picks again, so this file has not had its turn.
+        self._rotation.forget()
 
     def _pick_and_probe(self) -> None:
-        """Re-resolve the spec, shuffle, and probe the first file that opens.
+        """Re-resolve the spec and probe its files in rotation until one opens.
         Sets self._path + self.duration_s. Raises if none open."""
         from c64cast.app.scene_factory import AUDIO_EXTS, resolve_file_spec
         from c64cast.video.video import av_open, ensure_pyav
@@ -508,11 +511,11 @@ class AudioFileSource:
             raise RuntimeError(
                 "PyAV not installed; install with `uv tool install --force 'c64cast[all]'`"
             )
+        self.has_other_files = False
         candidates = resolve_file_spec(self.file_spec, AUDIO_EXTS, label="audio file")
-        pool = list(candidates)
-        random.shuffle(pool)
         last_error: Exception | None = None
-        for path in pool[: self._MAX_PICK_ATTEMPTS]:
+        for path in self._rotation.order(candidates)[: self._MAX_PICK_ATTEMPTS]:
+            self._rotation.take(path)
             try:
                 container = av_open(path)
                 try:
@@ -526,6 +529,7 @@ class AudioFileSource:
                 last_error = e
                 continue
             self._path = path
+            self.has_other_files = len(candidates) > 1
             if len(candidates) > 1:
                 log.info(
                     "audio file: picked %s from %d candidates",
@@ -1054,7 +1058,10 @@ class SidFileAudioSource:
         self._sid_session = SidHwSession(api)
         # At build time, so a misconfigured single scene raises there
         # (parity with WaveformScene.__init__).
+        self._rotation = FileRotation()
         self._pick_and_load()
+        # setup() picks again, so this tune has not had its turn.
+        self._rotation.forget()
 
     def _validate_candidate(
         self, path: str, budget: HostEmuBudget | None = None
@@ -1103,25 +1110,25 @@ class SidFileAudioSource:
         return sid_bytes, song, header
 
     def _pick_and_load(self) -> None:
-        """Re-resolve the spec, shuffle, and load the first candidate that
+        """Re-resolve the spec and load the next candidate in rotation that
         validates. Sets self._sid_file/sid_bytes/song/header. Raises if every
         attempt fails (mirrors WaveformScene._pick_and_load_sid)."""
         from c64cast.app.scene_factory import SID_EXTS, resolve_file_spec
         from c64cast.sid.sid_host_emu import HostEmuBudget
 
+        self.has_other_files = False
         # Same recursion into the default SID dir the factory's validate
         # pass used, so a setup() re-pick sees the same HVSC pool.
         candidates = resolve_file_spec(
             self.file_spec, SID_EXTS, label="sid audio", recurse_default_sid_dir=True
         )
-        pool = list(candidates)
-        random.shuffle(pool)
         # ONE budget for the whole walk: each candidate costs a host-emulated
         # INIT plus a 50-pass pre-flight, so a per-candidate bound bounds
         # nothing.
         budget = HostEmuBudget()
         last_error: Exception | None = None
-        for path in pool[: self._MAX_PICK_ATTEMPTS]:
+        for path in self._rotation.order(candidates)[: self._MAX_PICK_ATTEMPTS]:
+            self._rotation.take(path)
             try:
                 sid_bytes, song, header = self._validate_candidate(path, budget)
             except ValueError as e:
@@ -1129,6 +1136,7 @@ class SidFileAudioSource:
                 last_error = e
                 continue
             self._sid_file = path
+            self.has_other_files = len(candidates) > 1
             self.sid_bytes = sid_bytes
             self.song = song
             self.header = header

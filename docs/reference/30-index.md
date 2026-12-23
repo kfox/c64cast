@@ -329,7 +329,7 @@ Every name c64cast answers to — 478 of them — and the pages that discuss eac
 | `logo` | [The Overlays (2)](03-vocabulary.md#the-overlays), [`logo` (C)](22-appendix-c-overlays.md#logo), [The Matrix (D)](23-appendix-d-compatibility.md#the-matrix) |
 | `lon` | [The Overlays (2)](03-vocabulary.md#the-overlays), [`weather` (C)](22-appendix-c-overlays.md#weather) |
 | `--loop` | [Media on the Command Line (1)](02-config-rules.md#media-on-the-command-line), [Positional Arguments (G)](26-appendix-g-cli-flags.md#positional-arguments), [Playlist (G)](26-appendix-g-cli-flags.md#playlist) |
-| `loop` | [Media on the Command Line (1)](02-config-rules.md#media-on-the-command-line), [Scenes and Playlists (1)](02-config-rules.md#scenes-and-playlists), [What Ends a Scene (2)](03-vocabulary.md#what-ends-a-scene) |
+| `loop` | [Media on the Command Line (1)](02-config-rules.md#media-on-the-command-line), [Scenes and Playlists (1)](02-config-rules.md#scenes-and-playlists), [Single-Scene Mode (1)](02-config-rules.md#single-scene-mode) |
 | `loop_audio` | [Driving a Video (6)](07-inputs-and-outputs.md#driving-a-video), [`midi_control` (A)](20-appendix-a-configuration.md#midi_control) |
 
 ## M
