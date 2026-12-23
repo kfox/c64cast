@@ -60,6 +60,7 @@ from .scene_factory import (
     dither_cfg_error,
     flicker_tolerance_cfg_error,
     hardware_palette_cfg_error,
+    has_sid_scene,
     input_smoothing_cfg_error,
     motion_smoothing_cfg_error,
     resolve_cell_strategy,
@@ -1637,10 +1638,7 @@ def _validate_wled(loaded: LoadResult) -> list[Diagnostic]:
         if broadcast_on:
             kind = "multicast" if b_host == "239.0.0.1" else "unicast"
             target = f"{kind} {b_host}:{b_port}"
-            has_sid = any(
-                s.type == "waveform" or (s.type == "generative" and s.audio_source == "sid")
-                for s in cfg.scenes
-            )
+            has_sid = has_sid_scene(cfg)
             out.append(
                 Diagnostic(
                     level="ok" if has_sid else "warn",
@@ -2177,7 +2175,9 @@ def _wants_rest_runner(cfg: Config) -> tuple[bool, list[str]]:
     for an error.) TR is handled on its own branch; its launcher uses
     LaunchFile, not REST.
     """
-    if any(s.type == "launcher" and _may_name_a_cartridge(s.file) for s in cfg.scenes):
+    if any(
+        s.type == "launcher" and _may_name_a_cartridge(s.file) for _, s in scene_and_clip_cfgs(cfg)
+    ):
         return True, ["launcher (.crt via run_crt) scene(s)"]
     return False, []
 
@@ -2323,6 +2323,10 @@ def _probe_system_mode(name: str, cfg: Config, api: object) -> list[Diagnostic]:
     ]
 
 
+def _plays_the_dac_in_bitmap_modes(api: object) -> bool:
+    return bool(getattr(getattr(api, "profile", None), "supports_dac_in_bitmap_modes", True))
+
+
 def _probe_reu_status(name: str, cfg: Config, api: object) -> list[Diagnostic]:
     """If the config wants REU, check the U64's REU setting via REST.
     Returns an empty list when REU isn't requested. Emits:
@@ -2330,7 +2334,9 @@ def _probe_reu_status(name: str, cfg: Config, api: object) -> list[Diagnostic]:
       * error — REU disabled (the staged-path opt-ins won't work)
       * warn  — REST query failed; can't tell either way
     """
-    wants, reasons = hw_provision.wants_reu(cfg)
+    wants, reasons = hw_provision.wants_reu(
+        cfg, dac_in_bitmap_modes=_plays_the_dac_in_bitmap_modes(api)
+    )
     if not wants:
         return []
 
@@ -2429,9 +2435,12 @@ def _probe_sampler_status(name: str, cfg: Config, api: object) -> list[Diagnosti
                 off / muted but the run will auto-enable it live, OR backend is
                 'auto' on hardware without the feature (falls back to the DAC)
       * warn  — REST query failed, or an explicit 'sampler' on a no-sampler backend
-      * error — explicit 'sampler' but the U64 firmware lacks the feature
+      * error — the U64 firmware lacks the feature, and the backend is an
+                explicit 'sampler' or a scene cannot play the DAC either
     """
-    wants, reasons = hw_provision.wants_sampler(cfg)
+    dac_in_bitmap_modes = _plays_the_dac_in_bitmap_modes(api)
+    dac_refused = not dac_in_bitmap_modes and hw_provision.plays_a_file_in_a_bitmap_mode(cfg)
+    wants, reasons = hw_provision.wants_sampler(cfg, dac_in_bitmap_modes=dac_in_bitmap_modes)
     if not wants:
         return []
 
@@ -2472,6 +2481,19 @@ def _probe_sampler_status(name: str, cfg: Config, api: object) -> list[Diagnosti
             )
         ]
     if not state.present:
+        if dac_refused:
+            return [
+                Diagnostic(
+                    level="error",
+                    category="connectivity",
+                    subject=subject,
+                    message="this Ultimate II+ cannot play the 4-bit DAC beside a "
+                    "bitmap or Kawari picture, and its firmware does not expose the Ultimate Audio "
+                    "sampler that would play instead.",
+                    hint="Update the firmware, set display to petscii or mcm, or set "
+                    "audio = false on the scene.",
+                )
+            ]
         if backend == "sampler":
             return [
                 Diagnostic(
@@ -2519,7 +2541,8 @@ def _probe_sampler_status(name: str, cfg: Config, api: object) -> list[Diagnosti
             subject=subject,
             message=f"{' + '.join(off_bits)}; will be enabled live for this run ({reason_str}).",
             hint="Auto-enable is volatile (reverts on power-cycle) and restored at "
-            "teardown. Set [audio].backend = 'dac' to use the 4-bit DAC instead.",
+            "teardown."
+            + ("" if dac_refused else " Set [audio].backend = 'dac' to use the 4-bit DAC instead."),
         )
     ]
 
@@ -2633,14 +2656,7 @@ def _wants_sid_autoconfig_check(cfg: Config) -> bool:
     isn't 'off' and a scene will actually drive the SID player — a waveform
     scene, or a generative scene with audio_source = 'sid'
     (SidFileAudioSource; see sid_autoconfig.py's two call sites)."""
-    if cfg.ultimate64.sid_model == "off":
-        return False
-    for s in cfg.scenes:
-        if s.type == "waveform":
-            return True
-        if s.type == "generative" and s.audio_source == "sid":
-            return True
-    return False
+    return cfg.ultimate64.sid_model != "off" and has_sid_scene(cfg)
 
 
 def _probe_sid_autoconfig_status(name: str, cfg: Config, api: object) -> list[Diagnostic]:

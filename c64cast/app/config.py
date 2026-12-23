@@ -747,7 +747,8 @@ class AudioCfg:
         default="auto",
         metadata={
             "help": "Video-audio backend: 'auto' (sampler on a capable U64, else "
-            "DAC), 'dac' (4-bit $D418 NMI DAC, all backends, lo-fi), or 'sampler' "
+            "DAC), 'dac' (4-bit $D418 NMI DAC, all backends, lo-fi; on an "
+            "Ultimate II+ only beside petscii and mcm, and the sampler plays elsewhere), or 'sampler' "
             "(U64 'Ultimate Audio' FPGA PCM, high fidelity, off the C64 bus).",
             "choices": AUDIO_BACKEND_CHOICES,
         },

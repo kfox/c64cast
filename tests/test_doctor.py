@@ -75,6 +75,7 @@ def _fake_ultimate_api(*, base_url: str = "http://fake") -> Iterator[Any]:
         api_instance.session = mock.MagicMock()
         api_instance.probe = mock.MagicMock(return_value="HTTP 200")
         api_instance.close = mock.MagicMock()
+        api_instance.socket_dma = mock.MagicMock()
         # The real __init__ always sets a profile; refine_capabilities (run
         # by _probe_one_system after a successful probe) reads it.
         api_instance.profile = ULTIMATE_PROFILE
@@ -504,6 +505,30 @@ class ConnectivityProbeTest(unittest.TestCase):
                 self.assertIn("launcher", conn[0].message)
                 assert conn[0].hint is not None
                 self.assertIn("web/remote-control service", conn[0].hint)
+
+    def test_a_performance_clip_is_probed_for_what_the_same_scene_would_be(self):
+        [conn] = self._probe_with_dead_rest(
+            '[ultimate64]\nurl = "http://fake"\n[[scenes]]\ntype = "blank"\n'
+            '[[performance.clips]]\nslot = 1\ntype = "launcher"\nfile = "x.crt"\n'
+        )
+        self.assertEqual(conn.level, "error")
+
+        def loaded_with(clip: str) -> cfgmod.LoadResult:
+            return _load(
+                '[wled]\nbroadcast = "enabled"\n[[scenes]]\ntype = "blank"\n'
+                f"[[performance.clips]]\nslot = 1\n{clip}\n"
+            )
+
+        silent = loaded_with('type = "blank"')
+        with self.assertLogs("c64cast.app.scene_factory", level="WARNING"):
+            [broadcast] = doctor._validate_wled(silent)
+        self.assertEqual(broadcast.level, "warn")
+        self.assertFalse(doctor._wants_sid_autoconfig_check(silent.cfgs[0]))
+        sid = loaded_with('type = "waveform"\nfile = "x.sid"')
+        with self.assertNoLogs("c64cast.app.scene_factory", level="WARNING"):
+            [broadcast] = doctor._validate_wled(sid)
+        self.assertEqual(broadcast.level, "ok")
+        self.assertTrue(doctor._wants_sid_autoconfig_check(sid.cfgs[0]))
 
     def test_a_launcher_with_no_file_may_start_a_cartridge(self):
         self.assertTrue(doctor._may_name_a_cartridge(None))
@@ -1252,6 +1277,37 @@ class MasterVolumeProbeTest(unittest.TestCase):
         self.assertEqual(len(master), 1)
         assert master[0].hint is not None
         self.assertIn("Audio Output Settings", master[0].hint)
+
+    def test_a_forced_dac_in_a_bitmap_mode_reports_on_the_sampler_that_plays_instead(self):
+        toml = self._VIDEO.replace("enabled = true", 'enabled = true\n        backend = "dac"')
+        bitmap = toml + '    display = "mhires"\n'
+        characters = toml + '    display = "petscii"\n'
+        mapped, unmapped, lacking = (
+            {
+                "Audio Output Settings": {"Vol Sampler L": " 0 dB", "Vol Sampler R": " 0 dB"},
+                "C64 and Cartridge Settings": {"Map Ultimate Audio $DF20-DFFF": "Enabled"},
+            },
+            {
+                "Audio Output Settings": {"Vol Sampler L": " 0 dB", "Vol Sampler R": " 0 dB"},
+                "C64 and Cartridge Settings": {"Map Ultimate Audio $DF20-DFFF": "Disabled"},
+            },
+            {"Audio Output Settings": {}, "C64 and Cartridge Settings": {}},
+        )
+        for sections, level, text in (
+            (mapped, "ok", "mapped + audible"),
+            (unmapped, "ok", "will be enabled live"),
+            (lacking, "error", "cannot play the 4-bit DAC"),
+        ):
+            with self.subTest(text):
+                [d] = self._of(self._diags(sections, toml=bitmap), "(Ultimate Audio sampler)")
+                self.assertEqual(d.level, level)
+                self.assertIn(text, d.message)
+                self.assertNotIn("backend = 'dac'", d.hint or "")
+        mapped["C64 and Cartridge Settings"]["RAM Expansion Unit"] = "Disabled"
+        [reu] = self._of(self._diags(mapped, toml=bitmap), "(REU)")
+        self.assertIn("sampler", reu.message + (reu.hint or ""))
+        for subject in ("(Ultimate Audio sampler)", "(REU)"):
+            self.assertEqual(self._of(self._diags(mapped, toml=characters), subject), [])
 
     def test_not_probed_when_the_run_makes_no_sound(self):
         toml = """

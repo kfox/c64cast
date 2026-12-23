@@ -273,7 +273,9 @@ LANDING_PACE_MAX_LANDINGS = 64
 # The longest ring write the NMI period alone may ask for, and so the one
 # write's halt the bank-swap commit window is budgeted for
 # (tests/test_commit_window.py); the fastest rate's write, after the link's
-# write-rate floor, fits under it on either backend. Capping the period-derived
+# write-rate floor, fits under it on every link but the Ultimate II+'s, where
+# no bank-swap picture plays beside the DAC
+# (HardwareProfile.supports_dac_in_bitmap_modes). Capping the period-derived
 # size at the fastest rate's halt quantum instead split a 64-byte chunk at
 # 8 kHz into a 55-byte and a 9-byte write, and write count, not size, is what
 # costs on the link.
@@ -1140,6 +1142,7 @@ class AudioStreamer:
             return not self._superseded(generation)
 
         try:
+            self.api.prioritize_writes_from_this_thread()
             write_addr = RING_BUFFER_ADDR
             # Just past the last byte actually written — what the servo needs as
             # the live W head, which the pipeline separates from `write_addr`.

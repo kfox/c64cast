@@ -338,7 +338,9 @@ backend = "auto"
 
 Left on `auto`, c64cast uses the sampler when the hardware has one and falls
 back to the DAC otherwise. Set `backend = "dac"` to force the rough path
-deliberately, which for some material is the more appropriate choice.
+deliberately, which for some material is the more appropriate choice. On an
+Ultimate II+ that works only beside `petscii` and `mcm`; in every other mode the
+sampler plays anyway, with a warning.
 
 > [!NOTE]
 > Because the sampler is off the C64's bus, video scenes using it can run at

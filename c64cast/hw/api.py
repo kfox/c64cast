@@ -50,7 +50,9 @@ from .backend import (
     SYSTEM_MODE_CATEGORY,
     ULTIMATE_64_HALT_CYCLES_PER_BYTE,
     ULTIMATE_64_LINK_COST,
+    ULTIMATE_64_LINK_LIMITS,
     ULTIMATE_II_PLUS_LINK_COST,
+    ULTIMATE_II_PLUS_LINK_LIMITS,
     ULTIMATE_PROFILE,
     BackendCapabilityError,
     BackendSetupError,
@@ -2128,7 +2130,10 @@ class Ultimate64API(_SidPlayerMixin, _StubRunnerBackend):
             self.profile = replace(self.profile, halt_cycles_per_byte=halt)
         self.profile = self.profile.with_link_cost(
             ULTIMATE_64_LINK_COST if has_system_mode else ULTIMATE_II_PLUS_LINK_COST
+        ).with_link_limits(
+            ULTIMATE_64_LINK_LIMITS if has_system_mode else ULTIMATE_II_PLUS_LINK_LIMITS
         )
+        self.socket_dma.max_unanswered_segments = self.profile.max_unanswered_segments
 
         missing = [c for c in SID_CONFIG_CATEGORIES if c not in categories]
         if not missing or not self.profile.supports_sid_config:
@@ -2311,6 +2316,10 @@ class Ultimate64API(_SidPlayerMixin, _StubRunnerBackend):
             "password is set on the device and none is configured. Supply it via "
             f"{_PASSWORD_SOURCES}."
         )
+
+    def prioritize_writes_from_this_thread(self) -> None:
+        if self.profile.max_unanswered_segments is not None:
+            self.socket_dma.prioritize_this_thread()
 
     def flush(self) -> None:
         """Block until every queued DMA write has been processed by the U64.

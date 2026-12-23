@@ -1328,6 +1328,7 @@ class UltimateAudioSampler:
         drains. Past WRITER_GIVE_UP_S of unbroken failure it stops writing
         audio (`_give_up`), and each pass after that tries to bring the
         channel back instead (`_recover`), until one lands."""
+        self.api.prioritize_writes_from_this_thread()
         failing_since: float | None = None
         backoff = 0.0
         while self._is_current(gen):

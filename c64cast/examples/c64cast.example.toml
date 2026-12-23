@@ -436,7 +436,9 @@ backend = "auto"                    # video-audio backend: "auto" = U64 "Ultimat
                                     # Audio" FPGA PCM sampler when available (high
                                     # fidelity, off the C64 bus), else the 4-bit
                                     # DAC; "dac" forces the lo-fi $D418 DAC (all
-                                    # backends); "sampler" forces the sampler
+                                    # backends; on an Ultimate II+ only beside
+                                    # petscii and mcm, and the sampler plays
+                                    # elsewhere); "sampler" forces the sampler
                                     # (warns + falls back to DAC if unavailable).
                                     # mic/webcam audio always uses the DAC.
 sampler_sample_rate = "auto"        # Hz for the sampler backend (1000..48000),

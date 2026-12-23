@@ -232,13 +232,14 @@ def _resolve_sampler_available(cfg: cfgmod.Config, api: C64Backend) -> bool:
     video-scene audio for this system, by asking the U64 whether it's exposed +
     routed (mirrors `_resolve_reu_available`).
 
-    Returns False (→ the 4-bit DAC) unless [audio].backend is auto/sampler AND
+    Returns False (→ the 4-bit DAC) unless [audio].backend is auto/sampler, or
+    the machine cannot play the forced DAC in every display mode, AND
     the backend has the sampler (supports_sampler) AND a probe is allowed AND
     the firmware reports it available. `provision_sampler` runs BEFORE this in
     build_stack, so a box this run just enabled reads available. Any uncertainty
     (forced dac, --skip-probe, no-sampler backend, failed query, mapped-off)
     degrades to the DAC so audio is never silently silent."""
-    if cfg.audio.backend == "dac":
+    if cfg.audio.backend == "dac" and api.profile.supports_dac_in_bitmap_modes:
         return False  # forced DAC ignores the probe entirely
     if not api.profile.supports_sampler:
         return False  # backend (e.g. TeensyROM) has no FPGA sampler
@@ -251,6 +252,10 @@ def _resolve_sampler_available(cfg: cfgmod.Config, api: C64Backend) -> bool:
         return False
 
     avail = hw_provision.sampler_is_available(api)
+    if cfg.audio.backend == "dac":
+        # Scene building warns, or refuses, where it matters: a config reload
+        # or a performance clip can bring in the first such scene.
+        return bool(avail)
     if avail:
         log.info(
             "[audio].backend = %s: Ultimate Audio sampler available — "
@@ -262,7 +267,7 @@ def _resolve_sampler_available(cfg: cfgmod.Config, api: C64Backend) -> bool:
             log.warning(
                 "video audio plays from the Ultimate II+'s own audio jack, not "
                 'the C64\'s audio output; [audio].backend = "dac" plays it '
-                "there instead, at 4 bits.",
+                "there instead, at 4 bits, in the petscii and mcm modes.",
             )
         return True
     if avail is None:

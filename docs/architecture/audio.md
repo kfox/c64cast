@@ -118,7 +118,7 @@ Step 3 is not one write. A host `DMAWRITE` halts the 6510 for the whole transfer
 
 The halt costs **≈1 cycle per byte**. That is HW-measured, not modeled — `scripts/diags/audio_fm_probe.py` fills the ring with a tone that tiles it exactly, arms the NMI, and then issues background writes of a controlled size while capturing off HDMI, so nothing can underrun and contaminate the reading. It measured 1.02 µs/byte on the U64 and 0.97 on a TeensyROM+, holding within a few percent from 32 to 1024 bytes.
 
-At the 12 kHz NTSC default the NMI period is 85 cycles ≈ 83 µs, so the old single 1024-byte write froze the CPU for ≈1064 µs — **12.8 NMI periods, ~12 times a second**. `c64.halt_quantum_bytes` sizes each piece from the NMI period (`period_cycles − HALT_QUANTUM_MARGIN_CYCLES`, ≈65 B for the default's 85 cycles) so a write can never swallow a second underflow, and `_drip_chunk` spreads the pieces evenly across the chunk period. At low rates the period-derived size stops at `RING_WRITE_HALT_CAP_BYTES` (147 B; the fastest rate's write, after the link's write-rate floor, is 128 B) rather than growing with the period: the bank-swap raster commit window budgets for one ring write's halt ([`modes_irq.py`](video-color.md#modes_irqpy--c64-side-irq-handlers--reu-push-helpers)), and an uncapped 1024-byte write at a low rate would land a commit's flip about 10 lines into the picture.
+At the 12 kHz NTSC default the NMI period is 85 cycles ≈ 83 µs, so the old single 1024-byte write froze the CPU for ≈1064 µs — **12.8 NMI periods, ~12 times a second**. `c64.halt_quantum_bytes` sizes each piece from the NMI period (`period_cycles − HALT_QUANTUM_MARGIN_CYCLES`, ≈65 B for the default's 85 cycles) so a write can never swallow a second underflow, and `_drip_chunk` spreads the pieces evenly across the chunk period. At low rates the period-derived size stops at `RING_WRITE_HALT_CAP_BYTES` (147 B; the fastest rate's write, after the link's write-rate floor, is 128 B on an Ultimate 64 and 256 B on an [Ultimate II+](hardware-io.md#the-ultimate-iis-link-limits-c64cast1000)) rather than growing with the period: the bank-swap raster commit window budgets for one ring write's halt ([`modes_irq.py`](video-color.md#modes_irqpy--c64-side-irq-handlers--reu-push-helpers)), and an uncapped 1024-byte write at a low rate would land a commit's flip about 10 lines into the picture.
 
 Measured on hardware against a 376 Hz carrier, U64 plain RAM, matched byte rate:
 
@@ -277,7 +277,7 @@ The hint points at both `auto_reu` and the F2 menu path. `hw_provision.reu_is_en
 
 Because the DMA socket can be up while REST is down, `_probe_connectivity` grades that case by what the config actually needs from REST:
 
-* **error** — `_wants_rest_runner(cfg)` is true: a `launcher` scene whose `file` spec is not all `.prg` files, so it may start a `.crt`. A cartridge *starts* via the REST `run_crt` endpoint (`launch_program`) and cannot run at all without it; PRGs, the SID player's included, start over the DMA socket's DMARUN.
+* **error** — `_wants_rest_runner(cfg)` is true: a `launcher` scene or performance clip whose `file` spec is not all `.prg` files, so it may start a `.crt`. A cartridge *starts* via the REST `run_crt` endpoint (`launch_program`) and cannot run at all without it; PRGs, the SID player's included, start over the DMA socket's DMARUN.
 * **warn** — everything else, the SID scenes and a `.prg`-only launcher included. These paint and start entirely over DMA and merely degrade: no physical-keyboard reads, no machine reset.
 
 `reset()` is REST-only on the Ultimate but is caught and non-fatal — the picture still paints — so it never escalates on its own. The TR backend has no REST surface and is handled on its own probe branch; its SID player and launcher use pure-DMA vector-swap and LaunchFile.
@@ -909,10 +909,11 @@ The gate is never touched. Gate 0→1 restarts playback from the sample start, a
 
 ### Backend resolution and frame rate
 
-`[audio].backend` (`"auto"` | `"dac"` | `"sampler"`) resolves per video scene in `scene_factory.build_scene` via `resolve_audio_backend(setting, *, supports_sampler, sampler_available)`, mirroring `resolve_use_reu_staged`:
+`[audio].backend` (`"auto"` | `"dac"` | `"sampler"`) resolves per video scene in `scene_factory.build_scene` via `resolve_audio_backend(setting, *, supports_sampler, sampler_available, dac_usable=True)`, mirroring `resolve_use_reu_staged`:
 
 * `"auto"` → sampler if both flags are true, else dac.
 * explicit `"sampler"` → warns and falls back to dac when unavailable.
+* a bitmap or Kawari scene (any display but `petscii`, `mcm` and `blank`) on an Ultimate II+ → sampler, whatever the setting. The DAC's ring writes corrupt the C64 there ([why](hardware-io.md#the-ultimate-iis-link-limits-c64cast1000)), so `"dac"` logs a warning that the sampler plays instead, and says its sound leaves by the cartridge's own jack. With no sampler to use the scene is refused, with how to enable it: a video that silently lost its sound is worse than one that says why it did not start. `session._resolve_sampler_available` probes under `"dac"` on such a machine for the same reason. Microphone and webcam audio has no sampler path, so `_resolve_live_audio` warns and runs the picture without it.
 
 The sampler is constructed as the scene's audio object; `VideoScene` drives it polymorphically, with `setup()` branching on `isinstance(audio, UltimateAudioSampler)`. `sampler_sample_rate` and `sampler_bits` are validated by `scene_factory.validate_sampler_cfg`.
 

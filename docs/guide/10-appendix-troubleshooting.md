@@ -125,7 +125,8 @@ and a master turned far down is left as it is. `c64cast --doctor` shows its
 level. On an Ultimate II+, video sound comes out of the cartridge's own audio
 jack rather than the C64's audio output, and the run warns about that; plug
 something into that jack, or set `[audio] backend = "dac"` to hear it through
-the C64.
+the C64. That works in the `petscii` and `mcm`
+modes only; every other mode uses the jack.
 
 **SID tunes play too fast.** Most tunes were written for PAL machines, which
 run at about 50 frames a second, but the interrupt the player uses ticks at 60

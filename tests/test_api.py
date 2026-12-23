@@ -1621,6 +1621,23 @@ class RefineCapabilitiesTest(unittest.TestCase):
             self._refine_with(_U2PLUS_CATEGORIES)
         self.assertEqual(self._link_cost(), ULTIMATE_II_PLUS_LINK_COST)
 
+    def test_u2plus_category_list_limits_the_link(self):
+        with self.assertLogs("c64cast.hw.api", level="INFO"):
+            self._refine_with(_U2PLUS_CATEGORIES)
+        self.assertEqual(self.api.profile.max_write_rate_hz, 110.0)
+        self.assertFalse(self.api.profile.supports_dac_in_bitmap_modes)
+        self.assertEqual(self.api.socket_dma.max_unanswered_segments, 12)
+        self.api.prioritize_writes_from_this_thread()
+        self.assertIn(threading.current_thread(), self.api.socket_dma._lock._priority_threads)
+
+    def test_u64_category_list_leaves_the_link_unlimited(self):
+        self._refine_with([SYSTEM_MODE_CATEGORY, *_U64_CATEGORIES])
+        self.assertEqual(self.api.profile.max_write_rate_hz, 200.0)
+        self.assertTrue(self.api.profile.supports_dac_in_bitmap_modes)
+        self.assertIsNone(self.api.socket_dma.max_unanswered_segments)
+        self.api.prioritize_writes_from_this_thread()
+        self.assertNotIn(threading.current_thread(), self.api.socket_dma._lock._priority_threads)
+
     def test_u64_category_list_keeps_the_ultimate_64_link_cost(self):
         self._refine_with([SYSTEM_MODE_CATEGORY, *_U64_CATEGORIES])
         self.assertEqual(self._link_cost(), ULTIMATE_64_LINK_COST)

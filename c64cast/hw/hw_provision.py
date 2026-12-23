@@ -26,7 +26,7 @@ import logging
 from collections.abc import Mapping, Sequence
 from typing import NamedTuple
 
-from c64cast.app.config import Config
+from c64cast.app.config import Config, SceneCfg, scene_and_clip_cfgs
 from c64cast.hw import kawari, uci
 
 from .backend import SYSTEM_MODE_CATEGORY
@@ -85,12 +85,22 @@ def fetch_config_section(
     return section, data, None
 
 
-def wants_reu(cfg: Config, *, kawari_staging: bool = True) -> tuple[bool, list[str]]:
+_KAWARI_DISPLAYS = ("kawari160", "kawari320")
+_CHARACTER_DISPLAYS = ("petscii", "mcm", "blank")
+
+
+def _scenes_and_clips(cfg: Config) -> list[SceneCfg]:
+    return [scene for _, scene in scene_and_clip_cfgs(cfg)]
+
+
+def wants_reu(
+    cfg: Config, *, kawari_staging: bool = True, dac_in_bitmap_modes: bool = True
+) -> tuple[bool, list[str]]:
     """Return (wants_reu, list of reasons). Reasons name which config flags
     flipped the want, so the doctor message can point the user at the right
     place to either turn the REU on at the U64 or flip the flag off.
     `kawari_staging` False leaves out the Kawari modes, which stage frames in
-    the REU only over an Ultimate."""
+    the REU only over an Ultimate. `dac_in_bitmap_modes` is `wants_sampler`'s."""
     reasons: list[str] = []
     if cfg.audio.use_reu_pump:
         reasons.append("[audio].use_reu_pump = true")
@@ -102,15 +112,18 @@ def wants_reu(cfg: Config, *, kawari_staging: bool = True) -> tuple[bool, list[s
     # The Ultimate Audio sampler streams its PCM ring out of REU SDRAM, so a
     # run that will use it needs the REU enabled + sized. Forward ref to
     # wants_sampler (both are module-level; resolved at call time).
-    wants_samp, _ = wants_sampler(cfg)
+    wants_samp, _ = wants_sampler(cfg, dac_in_bitmap_modes=dac_in_bitmap_modes)
     if wants_samp:
         reasons.append("[audio].backend sampler (REU-backed PCM ring)")
     # A buffered ASID scene streams frame-slots out of a REU ring, so a run
     # with one (asid_buffered_player auto/on) needs the REU enabled + sized.
     # Unlike video's self-healing "auto", both auto and on are a hard want.
-    if any(s.type == "asid" and s.asid_buffered_player in ("auto", "on") for s in cfg.scenes):
+    if any(
+        s.type == "asid" and s.asid_buffered_player in ("auto", "on")
+        for s in _scenes_and_clips(cfg)
+    ):
         reasons.append("[[scenes]] asid with asid_buffered_player (REU ring player)")
-    if kawari_staging and any(s.display in ("kawari160", "kawari320") for s in cfg.scenes):
+    if kawari_staging and any(s.display in _KAWARI_DISPLAYS for s in _scenes_and_clips(cfg)):
         reasons.append("[[scenes]] display = kawari160/kawari320 (frames staged in the REU)")
     return bool(reasons), reasons
 
@@ -205,7 +218,9 @@ def provision_reu(api: object, cfg: Config) -> dict[str, str] | None:
         return None
     if cfg.debug.skip_probe:
         return None
-    wants, reasons = wants_reu(cfg)
+    wants, reasons = wants_reu(
+        cfg, dac_in_bitmap_modes=getattr(profile, "supports_dac_in_bitmap_modes", True)
+    )
     if not wants:
         return None
 
@@ -408,24 +423,45 @@ def sampler_is_available(api: object) -> bool | None:
     return bool(state.map_enabled) and sampler_audible(state)
 
 
-def wants_sampler(cfg: Config) -> tuple[bool, list[str]]:
+def wants_sampler(cfg: Config, *, dac_in_bitmap_modes: bool = True) -> tuple[bool, list[str]]:
     """Return (wants_sampler, reasons). The run wants the sampler when audio is
     enabled, [audio].backend is auto/sampler (not the forced DAC), and a scene is
-    wired to play through it: a ``video`` scene, or a ``generative`` scene with
+    wired to play through it: a ``video`` scene, an interleaved clip, or a ``generative`` scene with
     ``audio_source = "file"`` (a decoded track — the DAC path is staticky, so it
     routes through the sampler too). Provisioning uses this to enable the FPGA
-    map, so missing a sampler-routed scene here leaves it silent."""
+    map, so missing a sampler-routed scene here leaves it silent.
+    `dac_in_bitmap_modes` False (`HardwareProfile.supports_dac_in_bitmap_modes`)
+    adds the bitmap ones among those scenes under the forced DAC too."""
     reasons: list[str] = []
     if not cfg.audio.enabled:
         return False, reasons
     backend = cfg.audio.backend
-    if backend not in ("auto", "sampler"):
-        return False, reasons
-    if any(s.type == "video" for s in cfg.scenes):
+    if backend == "dac":
+        if not dac_in_bitmap_modes and plays_a_file_in_a_bitmap_mode(cfg):
+            reasons.append("bitmap-mode video, where this machine cannot play the DAC")
+        return bool(reasons), reasons
+    if any(s.type == "video" for s in _scenes_and_clips(cfg)):
         reasons.append(f"[audio].backend = {backend!r} + video scene(s)")
-    if any(s.type == "generative" and s.audio_source == "file" for s in cfg.scenes):
+    if cfg.playlist.interleave_videos:
+        reasons.append(f"[audio].backend = {backend!r} + interleaved videos")
+    if any(s.type == "generative" and s.audio_source == "file" for s in _scenes_and_clips(cfg)):
         reasons.append(f'[audio].backend = {backend!r} + generative audio_source="file" scene(s)')
     return bool(reasons), reasons
+
+
+def draws_a_bitmap(scene: SceneCfg) -> bool:
+    """Whether the scene's picture is a bitmap or Kawari one, which C64-side
+    interrupts copy in. An unset `display` is one on every scene type."""
+    return scene.type != "blank" and scene.display not in _CHARACTER_DISPLAYS
+
+
+def plays_a_file_in_a_bitmap_mode(cfg: Config) -> bool:
+    return cfg.playlist.interleave_videos or any(
+        (s.type == "video" or (s.type == "generative" and s.audio_source == "file"))
+        and s.audio is not False
+        and draws_a_bitmap(s)
+        for s in _scenes_and_clips(cfg)
+    )
 
 
 def provision_sampler(api: object, cfg: Config) -> dict[str, str] | None:
@@ -444,7 +480,9 @@ def provision_sampler(api: object, cfg: Config) -> dict[str, str] | None:
         return None
     if cfg.debug.skip_probe:
         return None
-    wants, reasons = wants_sampler(cfg)
+    wants, reasons = wants_sampler(
+        cfg, dac_in_bitmap_modes=getattr(profile, "supports_dac_in_bitmap_modes", True)
+    )
     if not wants:
         return None
 
@@ -526,9 +564,9 @@ def wants_audio(cfg: Config) -> tuple[bool, list[str]]:
     reasons: list[str] = []
     if cfg.audio.enabled:
         reasons.append("[audio].enabled = true")
-    types = {s.type for s in cfg.scenes}
+    types = {s.type for s in _scenes_and_clips(cfg)}
     reasons.extend(f"{t} scene(s)" for t in _SID_DRIVING_SCENE_TYPES if t in types)
-    if any(s.type == "generative" and s.audio_source == "sid" for s in cfg.scenes):
+    if any(s.type == "generative" and s.audio_source == "sid" for s in _scenes_and_clips(cfg)):
         reasons.append('generative audio_source="sid" scene(s)')
     return bool(reasons), reasons
 

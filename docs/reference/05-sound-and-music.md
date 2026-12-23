@@ -31,6 +31,13 @@ get is the single most audible choice in the program.
 one and the DAC everywhere else, and `"dac"` forces the lo-fi path. Microphone
 and webcam audio always take the DAC, on every machine.
 
+The exception is an Ultimate II+, where the DAC corrupts the C64 beside a
+bitmap or Kawari picture. In every mode but `petscii` and `mcm`, a video there
+plays through the sampler even under `"dac"`, and the run warns that it does;
+the sound comes out of the cartridge's own jack. Without a sampler to play it,
+the scene does not start. Microphone and webcam audio is left out in those
+modes, with a warning.
+
 ![Figure 4-1. The two paths out of the host, and what each one costs the 6510.](img/fig-4-1-audio.png)
 
 ### The 4-Bit DAC

@@ -97,6 +97,15 @@ REDIAL_BACKOFF_MAX_S = 8.0
 #: `SocketDMAError` every caller of this module is documented to expect.
 _MAX_COMMAND_PAYLOAD = 0xFFFF
 
+_HEADER_BYTES = 4
+#: The payload of one full TCP segment on an Ethernet LAN.
+_TCP_SEGMENT_BYTES = 1460
+
+
+def _tcp_segments(payload_bytes: int) -> int:
+    """TCP segments a command takes: TCP_NODELAY gives each its own."""
+    return -(-(_HEADER_BYTES + payload_bytes) // _TCP_SEGMENT_BYTES)
+
 
 class SocketDMAError(LinkError):
     """Raised when the DMA service can't be reached, refuses authentication,
@@ -144,6 +153,56 @@ class _ThreadLoss:
         self.pending: str | None = None
 
 
+class _PriorityLock:
+    """A mutex that passes to a waiting prioritized thread before any other
+    waiter, however long the other has waited.
+
+    Unlike with a ``threading.Lock``, a ``KeyboardInterrupt`` can land inside
+    ``acquire()`` or ``release()`` and leave this held by the interrupted
+    thread, so that thread's next ``acquire()`` takes it over."""
+
+    def __init__(self) -> None:
+        self._changed = threading.Condition()
+        self._holder: threading.Thread | None = None
+        self._priority_waiting = 0
+        self._priority_threads: weakref.WeakSet[threading.Thread] = weakref.WeakSet()
+
+    def prioritize_this_thread(self) -> None:
+        with self._changed:
+            self._priority_threads.add(threading.current_thread())
+
+    def acquire(self, blocking: bool = True) -> bool:
+        with self._changed:
+            me = threading.current_thread()
+            if not blocking and self._holder is not None:
+                return False
+            if me in self._priority_threads:
+                self._priority_waiting += 1
+                try:
+                    self._changed.wait_for(lambda: self._holder is None)
+                finally:
+                    self._priority_waiting -= 1
+            else:
+                self._changed.wait_for(
+                    lambda: (
+                        self._holder is me or (self._holder is None and not self._priority_waiting)
+                    )
+                )
+            self._holder = me
+            return True
+
+    def release(self) -> None:
+        with self._changed:
+            self._holder = None
+            self._changed.notify_all()
+
+    def __enter__(self) -> bool:
+        return self.acquire()
+
+    def __exit__(self, *exc_info: object) -> None:
+        self.release()
+
+
 class SocketDMAClient:
     """One-connection client. Not multi-process safe — each process should
     open its own. Within a process, ``dmawrite()`` and ``flush()`` are
@@ -183,6 +242,14 @@ class SocketDMAClient:
     ``check_for_loss()`` to know when that memory may no longer match the
     machine.
 
+    ``max_unanswered_segments`` bounds how far the client runs ahead of the
+    server: a command that would take the TCP segments sent since the last
+    answered IDENTIFY past it waits for another answer first. ``None``, the
+    default, leaves only the socket buffer, which on a server slower than its
+    callers fills with seconds of commands that ``flush()`` then times out
+    behind. A thread that called ``prioritize_this_thread()`` sends ahead of
+    every other thread waiting for the connection.
+
     An implicit redial that fails refuses the ones after it, with no network
     I/O, for a doubling backoff (``REDIAL_BACKOFF_MIN_S`` to
     ``REDIAL_BACKOFF_MAX_S``), so an outage does not dial on every write."""
@@ -204,7 +271,9 @@ class SocketDMAClient:
         self.idle_verify_after_s = idle_verify_after_s
 
         self._sock: socket.socket | None = None
-        self._lock = threading.Lock()
+        self._lock = _PriorityLock()
+        self.max_unanswered_segments: int | None = None
+        self._unanswered_segments = 0
         # Per-sendall latency window; 256 samples ≈ 5 s at 50 writes/s, which
         # matches the typical --profile-interval. Guarded by the socket's own
         # lock. t0 is taken right before the send that actually goes out, never
@@ -488,6 +557,7 @@ class SocketDMAClient:
         connection has run, and the server's idle timer restarts now."""
         self._last_send = time.monotonic()
         self._unconfirmed = False
+        self._unanswered_segments = 0
         self._unconfirmed_writers.clear()
 
     def _abandon_locked(self, reason: str, *, benign: bool = False) -> None:
@@ -616,6 +686,26 @@ class SocketDMAClient:
         if gone is not None:
             self._redial_locked(gone[0], benign=gone[1])
 
+    def prioritize_this_thread(self) -> None:
+        """Let the calling thread's commands go ahead of other threads' that
+        are waiting for the connection."""
+        self._lock.prioritize_this_thread()
+
+    def _send_within_limit_locked(self, opcode: int, payload: bytes) -> None:
+        """``_send_cmd_locked()``, after waiting for the server to answer for
+        the commands before it when ``max_unanswered_segments`` is reached."""
+        segments = _tcp_segments(len(payload))
+        limit = self.max_unanswered_segments
+        if (
+            limit is not None
+            and self._unanswered_segments
+            and self._unanswered_segments + segments > limit
+        ):
+            self._identify_roundtrip_locked()
+            self._note_answered_locked()
+        self._send_cmd_locked(opcode, payload)
+        self._unanswered_segments += segments
+
     def _send_with_reconnect(self, opcode: int, payload: bytes) -> None:
         """sendall + one transparent reconnect-and-retry on OSError. Used
         by the public command methods so a transient network blip or a
@@ -635,12 +725,12 @@ class SocketDMAClient:
             self._ensure_live_locked()
             try:
                 t0 = time.perf_counter()
-                self._send_cmd_locked(opcode, payload)
+                self._send_within_limit_locked(opcode, payload)
             except OSError as e:
                 self._redial_locked(f"send failed ({e})")
                 try:
                     t0 = time.perf_counter()
-                    self._send_cmd_locked(opcode, payload)
+                    self._send_within_limit_locked(opcode, payload)
                 except OSError as e2:
                     # A partially-sent command left on the socket would
                     # misframe the next one.

@@ -116,6 +116,9 @@ class _Channel:
         self.finished_at: float | None = None
         self.length_writes = 0
 
+    def prioritize_writes_from_this_thread(self) -> None:
+        pass
+
     def _position(self) -> int:
         t = self.clock.now - self.gate_t + self.ahead
         return int(t * self.byte_rate / self.bps) * self.bps

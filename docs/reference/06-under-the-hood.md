@@ -392,7 +392,9 @@ rate.
 | Ultimate II+ | `kawari160` NTSC | no audio | 7.3 | 2026-12-10 |
 | Ultimate II+ | `kawari160` NTSC | sampler 16-bit 16 kHz | 6.9 | 2026-12-10 |
 | Ultimate II+ | `kawari160` NTSC | sampler 16-bit 22.05 kHz | 4.7 | 2026-12-10 |
-| Ultimate II+ | `kawari160` NTSC | DAC 10 kHz | does not work | 2026-12-10 |
+| Ultimate II+ | `kawari160` NTSC | DAC | does not work | 2026-12-22 |
+| Ultimate II+ | `kawari320` NTSC | sampler 16-bit 16 kHz | 4 | 2026-12-22 |
+| Ultimate II+ | `mhires` NTSC | DAC | does not work | 2026-12-22 |
 | TeensyROM+ | `kawari160` PAL | DAC 10 kHz | 14–20 | 2026-12-06 |
 | TeensyROM+ | `kawari320` NTSC | DAC 10 kHz | 8 | 2026-12-07 |
 | TeensyROM+ | `kawari320` NTSC | DAC 8 kHz | 9.2–9.6 | 2026-12-07 |

@@ -24,6 +24,7 @@ from c64cast.hw import hw_provision
 from c64cast.hw.backend import (
     TEENSYROM_PROFILE,
     ULTIMATE_II_PLUS_LINK_COST,
+    ULTIMATE_II_PLUS_LINK_LIMITS,
     ULTIMATE_PROFILE,
     HardwareProfile,
     LinkCost,
@@ -155,6 +156,10 @@ class _FakeBackend:
         self.flushes = 0
         self.audible_writes = 0  # REU writes carrying anything but silence
         self.delivery_epoch = 0
+        self.prioritized_threads: list[str] = []
+
+    def prioritize_writes_from_this_thread(self) -> None:
+        self.prioritized_threads.append(threading.current_thread().name)
 
     def write_loss_mark(self) -> int:
         # One writer thread: every loss counted is the caller's.
@@ -3204,6 +3209,17 @@ class SamplerFlushTests(unittest.TestCase):
         self.assertFalse(smp._output_silenced)
 
 
+class WriterPriorityTest(unittest.TestCase):
+    def test_the_writer_asks_for_priority_on_the_link_from_its_own_thread(self):
+        api = _FakeBackend()
+        smp = _make(api)
+        ended = smp._writer_gen + 1
+        writer = threading.Thread(target=smp._writer_loop, args=(ended,), name="writer")
+        writer.start()
+        writer.join(5.0)
+        self.assertEqual(api.prioritized_threads, ["writer"])
+
+
 class ResolveAudioBackendTest(unittest.TestCase):
     def test_auto_picks_sampler_when_available(self):
         self.assertEqual(
@@ -3249,6 +3265,29 @@ class ResolveAudioBackendTest(unittest.TestCase):
             ),
             "sampler",
         )
+
+    def test_a_scene_that_cannot_play_the_dac_plays_the_sampler_with_a_warning(self):
+        with self.assertLogs("c64cast.app.scene_factory", level="WARNING") as cm:
+            got = scene_factory.resolve_audio_backend(
+                "dac", supports_sampler=True, sampler_available=True, dac_usable=False
+            )
+        self.assertEqual(got, "sampler")
+        [line] = cm.output
+        self.assertIn("Ultimate II+'s own audio jack", line)
+
+    def test_only_a_forced_dac_is_warned_of(self):
+        for setting in ("auto", "sampler"):
+            with self.subTest(setting), self.assertNoLogs("c64cast", level="WARNING"):
+                scene_factory.resolve_audio_backend(
+                    setting, supports_sampler=True, sampler_available=True, dac_usable=False
+                )
+
+    def test_a_scene_with_neither_dac_nor_sampler_is_refused(self):
+        for setting in ("auto", "dac", "sampler"):
+            with self.subTest(setting), self.assertRaisesRegex(ValueError, "Map Ultimate Audio"):
+                scene_factory.resolve_audio_backend(
+                    setting, supports_sampler=True, sampler_available=False, dac_usable=False
+                )
 
 
 class ValidateSamplerCfgTest(unittest.TestCase):
@@ -3425,6 +3464,27 @@ class SamplerAudioFromConfigTest(unittest.TestCase):
                 self.assertEqual(smp._divider, s.divider_for_rate(16000, _CLOCK))
                 self.assertIn("16-bit 16000 Hz (auto)", cm.output[0])
 
+    def test_the_forced_dac_yields_to_the_sampler_only_where_it_breaks_the_picture(self):
+        cfg = cfgmod.Config()
+        cfg.audio.backend = "dac"
+        ii_plus = _U2PLUS.with_link_limits(ULTIMATE_II_PLUS_LINK_LIMITS)
+        for profile, display, sampler in (
+            (ii_plus, "kawari160", True),
+            (ii_plus, "kawari320", True),
+            (ii_plus, "hires", True),
+            (ii_plus, "hires_edges", True),
+            (ii_plus, "mhires", True),
+            (ii_plus, "dmcm", True),
+            (ii_plus, None, True),
+            (ii_plus, "petscii", False),
+            (ii_plus, "mcm", False),
+            (ULTIMATE_PROFILE, "kawari160", False),
+            (ULTIMATE_PROFILE, "mhires", False),
+        ):
+            with self.subTest(display=display, sampler=sampler), quiet_logging():
+                smp = self._build(self._api(profile), cfg, display)
+                self.assertEqual(smp is not None, sampler)
+
     def test_set_values_reach_the_sampler(self):
         cfg = cfgmod.Config()
         cfg.audio.sampler_bits = 16
@@ -3436,10 +3496,61 @@ class SamplerAudioFromConfigTest(unittest.TestCase):
         self.assertEqual(smp._divider, s.divider_for_rate(44100, _CLOCK))
 
 
+class LiveAudioOnAnUltimateIIPlusTest(unittest.TestCase):
+    """A microphone plays only through the DAC."""
+
+    _II_PLUS = _U2PLUS.with_link_limits(ULTIMATE_II_PLUS_LINK_LIMITS)
+
+    def _live_audio(self, profile: HardwareProfile, **fields: Any) -> tuple[object, object]:
+        api: Any = _FakeBackend()
+        api.profile = profile
+        streamer: Any = object()
+        ctx = scene_factory._SceneBuildContext(
+            s=cfgmod.SceneCfg(**fields),
+            cfg=cfgmod.Config(),
+            api=api,
+            audio=streamer,
+            source=None,
+            is_ensemble=False,
+            reu_available=True,
+            sampler_available=True,
+        )
+        return scene_factory._resolve_live_audio(ctx, "name", "scene"), streamer
+
+    def test_a_bitmap_scene_with_a_microphone_runs_silent_with_a_warning(self):
+        for fields in (
+            {"type": "webcam", "display": "kawari160"},
+            {"type": "webcam"},
+            {"type": "generative", "audio_source": "mic", "display": "mhires"},
+        ):
+            with (
+                self.subTest(fields=fields),
+                self.assertLogs("c64cast.app.scene_factory", level="WARNING") as cm,
+            ):
+                got, _ = self._live_audio(self._II_PLUS, **fields)
+                self.assertIsNone(got)
+            self.assertIn("no microphone sound", cm.output[0])
+
+    def test_every_other_live_scene_keeps_the_dac(self):
+        for profile, fields in (
+            (self._II_PLUS, {"type": "webcam", "display": "mcm"}),
+            (self._II_PLUS, {"type": "blank"}),
+            (ULTIMATE_PROFILE, {"type": "webcam", "display": "kawari160"}),
+            (
+                self._II_PLUS,
+                {"type": "generative", "audio_source": "file", "display": "kawari160"},
+            ),
+        ):
+            with self.subTest(fields=fields), self.assertNoLogs("c64cast", level="WARNING"):
+                got, streamer = self._live_audio(profile, **fields)
+                self.assertIs(got, streamer)
+
+
 class _FakeProfile:
     def __init__(self, supports_sampler: bool = True, supports_config: bool = True) -> None:
         self.supports_sampler = supports_sampler
         self.supports_config = supports_config
+        self.supports_dac_in_bitmap_modes = True
 
 
 class _FakeRestApi:
@@ -3569,6 +3680,27 @@ class SamplerOutputNoticeTest(unittest.TestCase):
         [line] = cm.output
         self.assertIn("Ultimate II+'s own audio jack", line)
         self.assertIn('backend = "dac"', line)
+
+    def test_a_forced_dac_still_asks_for_the_sampler_an_ultimate_ii_plus_may_need(self):
+        api = self._api(ii_plus=True)
+        api.profile = api.profile.with_link_limits(ULTIMATE_II_PLUS_LINK_LIMITS)
+        for reported, expected in ((True, True), (False, False), (None, False)):
+            with (
+                self.subTest(reported=reported),
+                mock.patch.object(hw_provision, "sampler_is_available", return_value=reported),
+                self.assertNoLogs("c64cast"),
+            ):
+                self.assertIs(
+                    session._resolve_sampler_available(_video_cfg(backend="dac"), api), expected
+                )
+
+    def test_a_forced_dac_ignores_the_sampler_elsewhere(self):
+        with mock.patch.object(hw_provision, "sampler_is_available", return_value=True):
+            self.assertFalse(
+                session._resolve_sampler_available(
+                    _video_cfg(backend="dac"), self._api(ii_plus=False)
+                )
+            )
 
     def test_a_run_that_plays_nothing_through_the_sampler_names_no_jack(self):
         muted = _video_cfg(enabled=False)
@@ -3700,6 +3832,56 @@ class WantsSamplerTest(unittest.TestCase):
     def test_not_wanted_with_dac(self):
         self.assertFalse(hw_provision.wants_sampler(_video_cfg(backend="dac"))[0])
 
+    def test_a_forced_dac_wants_it_for_a_file_in_a_bitmap_mode_it_cannot_play(self):
+        video, track = {"type": "video"}, {"type": "generative", "audio_source": "file"}
+        for fields, wanted in (
+            ({**video, "display": "kawari160"}, True),
+            ({**video, "display": "kawari320"}, True),
+            ({**track, "display": "kawari160"}, True),
+            ({**video, "display": "mhires"}, True),
+            (video, True),
+            (track, True),
+            ({**video, "display": "petscii"}, False),
+            ({**track, "display": "mcm"}, False),
+            ({**video, "display": "kawari160", "audio": False}, False),
+            ({"type": "slideshow", "display": "kawari160"}, False),
+        ):
+            cfg = _video_cfg(backend="dac")
+            cfg.scenes = [cfgmod.SceneCfg(**cast(Any, fields))]
+            with self.subTest(fields=fields):
+                self.assertIs(hw_provision.wants_sampler(cfg, dac_in_bitmap_modes=False)[0], wanted)
+                self.assertFalse(hw_provision.wants_sampler(cfg)[0])
+
+    def test_a_performance_clip_wants_what_the_same_scene_would(self):
+        def cfg_with_clip(**clip: Any) -> cfgmod.Config:
+            cfg = _video_cfg(backend="auto")
+            cfg.scenes = [cfgmod.SceneCfg(type="webcam", display="petscii")]
+            cfg.performance.clips = [clip]
+            return cfg
+
+        video = cfg_with_clip(type="video", file="x.mp4", display="mhires")
+        self.assertTrue(hw_provision.wants_sampler(video)[0])
+        video.audio.backend = "dac"
+        self.assertFalse(hw_provision.wants_sampler(video)[0])
+        self.assertTrue(hw_provision.wants_sampler(video, dac_in_bitmap_modes=False)[0])
+        self.assertFalse(hw_provision.wants_reu(cfg_with_clip(type="blank"))[0])
+        self.assertTrue(
+            hw_provision.wants_reu(cfg_with_clip(type="webcam", display="kawari160"))[0]
+        )
+        sid = cfg_with_clip(type="waveform", file="x.sid")
+        sid.audio.enabled = False
+        self.assertTrue(hw_provision.wants_audio(sid)[0])
+
+    def test_interleaved_videos_want_it_beside_scenes_that_do_not(self):
+        cfg = _video_cfg(backend="auto")
+        cfg.scenes = [cfgmod.SceneCfg(type="blank")]
+        self.assertFalse(hw_provision.wants_sampler(cfg)[0])
+        cfg.playlist.interleave_videos = True
+        self.assertTrue(hw_provision.wants_sampler(cfg)[0])
+        cfg.audio.backend = "dac"
+        self.assertFalse(hw_provision.wants_sampler(cfg)[0])
+        self.assertTrue(hw_provision.wants_sampler(cfg, dac_in_bitmap_modes=False)[0])
+
     def test_not_wanted_without_audio(self):
         self.assertFalse(hw_provision.wants_sampler(_video_cfg(enabled=False))[0])
 
@@ -3750,6 +3932,14 @@ class ProvisionSamplerTest(unittest.TestCase):
         api = _FakeRestApi(map_status="Disabled")
         self.assertIsNone(hw_provision.provision_sampler(api, _video_cfg(backend="dac")))
         self.assertEqual(api.put_calls, [])
+
+    def test_a_forced_dac_that_a_kawari_scene_cannot_play_enables_it(self):
+        api = _FakeRestApi(map_status="Disabled")
+        api.profile.supports_dac_in_bitmap_modes = False
+        cfg = _video_cfg(backend="dac")
+        cfg.scenes = [cfgmod.SceneCfg(type="video", file="x.mp4", display="kawari160")]
+        hw_provision.provision_sampler(api, cfg)
+        self.assertEqual([value for _, _, value in api.put_calls], ["Enabled"])
 
     def test_restore_puts_originals_back(self):
         api = _FakeRestApi(map_status="Disabled", vol_l="OFF", vol_r=" 0 dB")
@@ -3891,6 +4081,23 @@ class WantsReuCouplingTest(unittest.TestCase):
 
     def test_dac_video_does_not_want_reu(self):
         self.assertFalse(hw_provision.wants_reu(_video_cfg(backend="dac"))[0])
+
+    def test_a_forced_dac_that_yields_to_the_sampler_enables_the_reu_under_it(self):
+        api: Any = mock.Mock(profile=_U2PLUS.with_link_limits(ULTIMATE_II_PLUS_LINK_LIMITS))
+        for display, put in (
+            ("mhires", [mock.call("C64 and Cartridge Settings", "RAM Expansion Unit", "Enabled")]),
+            ("petscii", []),
+        ):
+            cfg = _video_cfg(backend="dac")
+            cfg.scenes = [cfgmod.SceneCfg(type="video", file="x.mp4", display=display)]
+            api.put_config_item.reset_mock()
+            with (
+                self.subTest(display),
+                mock.patch.object(hw_provision, "read_reu_config", return_value=(False, "16 MB")),
+                quiet_logging(),
+            ):
+                hw_provision.provision_reu(api, cfg)
+                self.assertEqual(api.put_config_item.mock_calls, put)
 
 
 class _OrderedBackend(_FakeBackend):

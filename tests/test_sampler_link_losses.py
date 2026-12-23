@@ -33,7 +33,7 @@ class FailureMessageTest(unittest.TestCase):
     def _loop_once(self, error: Exception) -> list[str]:
         """Run the writer loop through one failed step and one that writes,
         returning what it logged."""
-        smp = s.UltimateAudioSampler(cast(Any, None), sample_rate=8000, bits=16)
+        smp = s.UltimateAudioSampler(mock.Mock(), sample_rate=8000, bits=16)
         smp._running = True
         steps: list[Exception | bool] = [error, True]
 

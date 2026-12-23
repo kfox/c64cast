@@ -217,7 +217,11 @@ class FakeSocketDMA:
 
 
 class FakeAPI:
+    def prioritize_writes_from_this_thread(self) -> None:
+        self.prioritized_threads.append(threading.current_thread().name)
+
     def __init__(self):
+        self.prioritized_threads: list[str] = []
         self.regions: dict[int, bytes] = {}
         self.regs: dict[str, tuple[int, ...]] = {}
         self.mem_files: dict[str, bytes] = {}
