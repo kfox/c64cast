@@ -363,7 +363,7 @@ class CommodoreKeyPoller:
             self.log.info("C= press detected — pausing")
             self._pause_event.set()
         elif ctrl_edge and self._skip_event is not None:
-            self.log.info("CTRL press detected — skipping to next scene")
+            self.log.info("CTRL press detected — skipping")
             self._skip_event.set()
         elif shift_edge and not cbm and not ctrl and self._cycle_event is not None:
             self.log.info("SHIFT press detected — cycling display style")

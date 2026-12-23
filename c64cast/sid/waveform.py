@@ -28,7 +28,6 @@ from __future__ import annotations
 import logging
 import math
 import os
-import random
 import threading
 import time
 from collections.abc import Callable, Sequence
@@ -52,6 +51,7 @@ from c64cast.hw.c64 import (
     VIC_BANK_2,
     RegionID,
 )
+from c64cast.scenes.file_rotation import FileRotation
 from c64cast.scenes.modulation import MusicModulation
 from c64cast.scenes.scenes import Scene
 from c64cast.video.palette import C64_COLORS
@@ -398,7 +398,10 @@ class WaveformScene(VoiceScopeRenderer, Scene):
         # candidate fails the payload-extent check. setup() re-picks from a fresh
         # rescan, so directory contents can change between iterations.
         self._candidates = resolve_file_spec(file, SID_EXTS, label="waveform")
+        self._rotation = FileRotation()
         self._pick_and_load_sid()
+        # A pool's setup() picks again, so this tune has not had its turn.
+        self._rotation.forget()
 
         name = self.header.name.strip() or os.path.splitext(os.path.basename(self._sid_file))[0]
         super().__init__(api, audio, None, f"SID: {name} #{self.song}")
@@ -676,6 +679,8 @@ class WaveformScene(VoiceScopeRenderer, Scene):
                 len(fits),
                 len(pool),
             )
+            # The misses may never play, so the fits keep a round of their own.
+            fits = self._rotation.order(fits)
             return fits if mode == "require" else fits + misses
         log.warning(
             "waveform: host_sid_tune_match=%s but none of the %d candidates match "
@@ -688,7 +693,7 @@ class WaveformScene(VoiceScopeRenderer, Scene):
         return pool
 
     def _pick_and_load_sid(self) -> None:
-        """Re-resolve the spec, pick a random candidate, load it. Retries
+        """Re-resolve the spec, load the next candidate in rotation. Retries
         on ValueError up to _MAX_PICK_ATTEMPTS with the offending file
         removed from the shuffled pool. Raises if every attempt fails.
 
@@ -704,12 +709,11 @@ class WaveformScene(VoiceScopeRenderer, Scene):
         running out of the show; the raise below is the same "none could be
         loaded" the caller already handles."""
         self._candidates = self._resolve_candidates()
-        pool = list(self._candidates)
-        random.shuffle(pool)
-        pool = self._order_by_host_fit(pool)
+        pool = self._order_by_host_fit(self._rotation.order(self._candidates))
         budget = HostEmuBudget()
         last_error: Exception | None = None
         for path in pool[: self._MAX_PICK_ATTEMPTS]:
+            self._rotation.take(path)
             try:
                 self._load_sid_file(path, budget)
             except ValueError as e:
@@ -817,6 +821,12 @@ class WaveformScene(VoiceScopeRenderer, Scene):
 
     def keep_pick_for_resetup(self) -> None:
         self._prepared = self._pick_held
+
+    def play_next_file(self) -> bool:
+        if not self._pick_held or len(self._candidates) < 2:
+            return False
+        self.is_done = True
+        return True
 
     def setup(self):
         self.is_done = False

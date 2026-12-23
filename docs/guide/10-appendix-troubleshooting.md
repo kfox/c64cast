@@ -152,7 +152,8 @@ asks the machine what it is.
 **One scene loops forever and there is no card between scenes.** That is
 single-scene mode, and it is deliberate: a configuration with exactly one
 scene loops it and skips the interstitial. Add a second scene to get the
-normal behavior.
+normal behavior. Until then, <kbd>CTRL</kbd> plays another file from the
+scene's folder.
 
 **A scene runs past its `duration_s`.** An overlay is still busy. A
 `big_text` message part-way through its scroll defers the transition until

@@ -31,7 +31,8 @@ color and effect keys covered in Chapter 3.
 Four things, in this order of authority:
 
 **A CTRL skip** always wins, immediately, from the keyboard, the control
-plane, a MIDI pad or a gesture.
+plane, a MIDI pad or a gesture. When the playlist has only that scene, a skip
+plays another of its files.
 
 **The source running out.** A video scene ends when its file does, however
 long its `duration_s`.
@@ -84,7 +85,8 @@ another system holds it, and the loader warns about that at load.
 
 Scenes that read media take the asset spec described in Chapter 1: a
 comma-separated list of paths, directories and globs, re-resolved at every
-setup with one member picked at random. Each type has a default directory it
+setup with one member picked at random, none twice until all have played. Each
+type has a default directory it
 falls back to when `file` is omitted, named in that type's entry below.
 
 ## Between One Scene and the Next

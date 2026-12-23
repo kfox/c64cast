@@ -390,9 +390,9 @@ If skip never works at all, you're missing the `control` extra —
 reinstall with `uv tool install --force 'c64cast[all]'`. The control plane
 silently disables itself with one warning if FastAPI isn't installed.
 
-Also: skip is intentionally a no-op in **single-scene mode** (when the
-config defines exactly one scene). Look for `skip ignored — single-scene
-mode` in `-v` logs. See
+Also: when the config defines exactly one scene, skip plays another of that
+scene's files. If it has only one, there is nothing to skip to, and the log
+says `skip ignored — the only scene has no other file to play`. See
 [caveats.md → "Single-scene mode"](caveats.md#single-scene-mode-is-automatic-not-opt-in).
 
 ### "Interstitial never appears between scenes"

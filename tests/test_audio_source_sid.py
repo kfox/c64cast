@@ -314,7 +314,7 @@ class SidFileAudioSourceTest(unittest.TestCase):
         with open(os.path.join(d, "good.sid"), "wb") as f:
             f.write(make_psid(init=0x1000, play=0x1001, payload=(0x60, 0x60)))
         # The skip logs a warning; assertLogs verifies it and keeps the console clean.
-        with patch("c64cast.audio.audio_source.random.shuffle", lambda x: x.sort()):
+        with patch("c64cast.scenes.file_rotation.random.shuffle", lambda x: x.sort()):
             with self.assertLogs("c64cast.audio.audio_source", level="WARNING"):
                 src = self._src(d + "/*.sid", is_bitmapped=False)
         self.assertEqual(os.path.basename(src._sid_file), "good.sid")

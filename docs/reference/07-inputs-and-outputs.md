@@ -25,7 +25,7 @@ modifiers, plus <kbd>SPACE</kbd> when the on-C64 menu is enabled:
 | Key | While running | While paused |
 |---|---|---|
 | <kbd>C=</kbd> | Pause: the scene tears down and the machine idles | Held for 3 s, resume |
-| <kbd>CTRL</kbd> | Skip to the next scene | Nothing |
+| <kbd>CTRL</kbd> | Skip to the next scene, or to another file of the only scene | Nothing |
 | <kbd>SHIFT</kbd> | Cycle the style of the scene, the display mode and every overlay | Nothing |
 | <kbd>SPACE</kbd> | Open the on-C64 menu, with `[menu].enabled` | Nothing |
 
