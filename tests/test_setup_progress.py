@@ -55,7 +55,7 @@ class BarStyleForTest(unittest.TestCase):
 
 class CharBarTest(unittest.TestCase):
     def _bar(self, api):
-        return sp.SetupProgressBar(api, sp.bar_style_for(PETSCIIDisplayMode()))
+        return sp.ScreenProgressBar(api, sp.bar_style_for(PETSCIIDisplayMode()))
 
     def test_half_fills_twenty_cells_white(self):
         api = FakeAPI()
@@ -92,7 +92,7 @@ class CharBarTest(unittest.TestCase):
 class BitmapBarTest(unittest.TestCase):
     def test_stripes_land_in_the_bank0_bitmap_row(self):
         api = FakeAPI()
-        bar = sp.SetupProgressBar(api, sp.bar_style_for(HiresDisplayMode()))
+        bar = sp.ScreenProgressBar(api, sp.bar_style_for(HiresDisplayMode()))
         bar.show(0.5)
         addr, data = _writes(api)[0]
         self.assertEqual(addr, _ROW_BITMAP)
@@ -108,7 +108,7 @@ class BitmapBarTest(unittest.TestCase):
 
     def test_mhires_lights_both_screen_nibbles(self):
         api = FakeAPI()
-        bar = sp.SetupProgressBar(api, sp.bar_style_for(MultiHiresDisplayMode()))
+        bar = sp.ScreenProgressBar(api, sp.bar_style_for(MultiHiresDisplayMode()))
         bar.show(1.0)
         self.assertEqual(_writes(api)[1], (_ROW_SCREEN, bytes([0x11]) * 40))
 

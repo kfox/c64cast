@@ -30,6 +30,7 @@ from c64cast.hw.backend import (
 )
 from c64cast.hw.c64 import KERNAL, REU
 from c64cast.scenes import scenes
+from c64cast.scenes.setup_progress import BAR_ROW, make_setup_bar
 from c64cast.video import frame_delta, modes_irq
 from c64cast.video.modes import kawari_hires as hires
 from c64cast.video.modes import packed
@@ -1205,6 +1206,82 @@ class UltimateHoldTest(unittest.TestCase):
         self.machine.holds.clear()
         self._write_palette()
         self.assertEqual(self.machine.holds, [])
+
+
+class SetupBarTest(unittest.TestCase):
+    """The bar a video's setup draws into the picture on screen."""
+
+    def _on_each_link_and_mode(self, check) -> None:
+        for machine_class in (_Machine, _Ultimate):
+            for mode_class, _parts in _MODES:
+                with self.subTest(machine=machine_class.__name__, mode=mode_class.name):
+                    machine = machine_class()
+                    if isinstance(machine, _Ultimate):
+                        mode = _set_up_ultimate(machine, mode_class)
+                    else:
+                        mode = _set_up(machine, mode_class)
+                    bar = make_setup_bar(_api(machine), mode)
+                    assert bar is not None
+                    check(machine, mode, bar)
+
+    def _shown(self, machine: _Machine, mode: hires.KawariHiresDisplayMode) -> np.ndarray:
+        width, height = mode.frame_target_size
+        start = machine.hires_block * mode.block_bytes
+        packed_rows = np.frombuffer(
+            bytes(machine.vram[start : start + mode.frame_bytes]), dtype=np.uint8
+        )
+        return np.stack([packed_rows >> 4, packed_rows & 0x0F], axis=1).reshape(height, width)
+
+    def _expected(self, mode: hires.KawariHiresDisplayMode, cells: int) -> np.ndarray:
+        width, height = mode.frame_target_size
+        hires_dots = np.zeros((height, 320), dtype=np.uint8)
+        for y in range(BAR_ROW * 8, BAR_ROW * 8 + 8):
+            for x in range(cells * 8):
+                hires_dots[y, x] = (x + y) % 4 == 0
+        return hires_dots.reshape(height, width, -1).max(axis=2)
+
+    def test_white_stripes_grow_across_the_row_on_a_black_picture(self):
+        def check(machine, mode, bar):
+            for fraction, cells in ((0.5, 20), (0.525, 21), (1.0, 40)):
+                bar.show(fraction)
+                np.testing.assert_array_equal(
+                    self._shown(machine, mode), self._expected(mode, cells)
+                )
+
+        self._on_each_link_and_mode(check)
+
+    def test_frames_after_the_bar_carry_none_of_it(self):
+        def check(machine, mode, bar):
+            bar.show(1.0)
+            show_armed = machine.field if isinstance(machine, _Ultimate) else machine.flip
+            with mock.patch.object(hires.time, "monotonic", _Clock()):
+                for value in (2, 5, 6):
+                    frame = np.full(mode.frame_bytes, value * 0x11, dtype=np.uint8)
+                    mode.push(_api(machine), {"pixels": frame})
+                    for _ in range(12):
+                        show_armed()
+                    self.assertEqual(set(self._shown(machine, mode).flat), {value})
+
+        self._on_each_link_and_mode(check)
+
+    def test_over_an_ultimate_the_bar_reads_nothing(self):
+        machine = _Ultimate()
+        bar = make_setup_bar(_api(machine), _set_up_ultimate(machine))
+        assert bar is not None
+        with mock.patch.object(machine, "read_memory") as read:
+            bar.show(1.0)
+        read.assert_not_called()
+
+    def test_over_a_teensyrom_the_bar_waits_for_its_copy(self):
+        machine = _Machine()
+        bar = make_setup_bar(_api(machine), _set_up(machine))
+        assert bar is not None
+        machine.stall_dma = True
+        with (
+            mock.patch.object(hires, "DMA_WAIT_S", 0.01),
+            self.assertLogs("c64cast.video.modes.kawari_hires", "WARNING"),
+        ):
+            bar.show(1.0)
 
 
 class NmiAudioTest(unittest.TestCase):
