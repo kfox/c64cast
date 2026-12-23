@@ -26,9 +26,11 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import time
+import wave
 from datetime import datetime
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -498,6 +500,102 @@ def refind_sd_audio_input(audio: AudioInput) -> int:
         f"audio input {audio.name!r} {reason} after the re-enumeration, so none is "
         "opened. Inputs found:\n" + _audio_listing(inputs)
     )
+
+
+#: Capture sample rate of every WAV ``AudioRecording`` writes.
+WAV_RATE = 48000
+#: Shorter than one capture buffer (512 samples, 10.7 ms). ffmpeg's default of
+#: 100 ms leaves a lone dropped buffer unfilled and shifts what follows it.
+GAP_FILL_THRESHOLD_S = 0.005
+#: How far a WAV may fall short of the requested length without a warning.
+WAV_SHORTFALL_TOLERANCE_S = 0.1
+#: How long past its own end a recorder may run: a device that delivers no
+#: audio never advances ffmpeg to the end of ``-t``.
+RECORDER_GRACE_S = 30.0
+
+_SILENCE_ADDED = re.compile(r"adding (\d+) audio samples of silence")
+
+
+def gap_filling_recorder_argv(input_args: list[str], seconds: float, wav: str | Path) -> list[str]:
+    """The ffmpeg command recording ``input_args`` as a mono WAV that puts
+    silence wherever the input's timestamps skip.
+
+    ``async=1`` only pads and trims. A larger value stretches the audio to
+    match the timestamps, which would change the pitch the tools measure.
+    The first ``aresample`` brings the input to ``WAV_RATE``, so the padding
+    the second one logs is counted in WAV samples; ``repeat`` keeps ffmpeg
+    from folding identical lines of that log into one."""
+    gap_fill = f"aresample=async=1:min_hard_comp={GAP_FILL_THRESHOLD_S}"
+    return [
+        "ffmpeg", "-hide_banner", "-nostats", "-loglevel", "repeat+level+verbose", "-y",
+        *input_args,
+        "-t", str(seconds),
+        "-af", f"aresample={WAV_RATE},{gap_fill}",
+        "-ac", "1", "-ar", str(WAV_RATE), str(wav),
+    ]  # fmt: skip
+
+
+def filled_silence_s(ffmpeg_log: str) -> float:
+    """Seconds of silence the recorder's log says it put in for missing audio.
+    Silence the input itself carried is not in that log."""
+    return sum(int(n) for n in _SILENCE_ADDED.findall(ffmpeg_log)) / WAV_RATE
+
+
+def describe_recording(wav: str | Path, wav_s: float, requested_s: float, filled_s: float) -> str:
+    """What the WAV covers, how much of it is fill, and a warning if it is short."""
+    lines = [f"[audio] {wav}: {wav_s:.2f} s of the {requested_s:.2f} s requested"]
+    if filled_s > 0:
+        lines.append(
+            f"[audio] the capture dropped {filled_s:.2f} s ({filled_s / wav_s:.1%} of the WAV); "
+            "silence fills those gaps, so they sound like dropouts"
+        )
+    else:
+        lines.append("[audio] the capture dropped nothing")
+    if wav_s < requested_s - WAV_SHORTFALL_TOLERANCE_S:
+        lines.append(
+            f"[audio] WARNING: the WAV is {requested_s - wav_s:.2f} s short, so it does not "
+            "cover the whole run"
+        )
+    return "\n".join(lines)
+
+
+class AudioRecording:
+    """An ffmpeg recording of an avfoundation audio input, running from
+    construction until ``finish``."""
+
+    def __init__(self, device: str, seconds: float, wav: str | Path) -> None:
+        self.wav = Path(wav)
+        self.seconds = seconds
+        self.log = Path(f"{wav}.ffmpeg.log")
+        input_args = ["-f", "avfoundation", "-i", device]
+        with open(self.log, "wb") as log:
+            self._process = subprocess.Popen(
+                gap_filling_recorder_argv(input_args, seconds, wav),
+                stdin=subprocess.DEVNULL,
+                stderr=log,
+            )
+
+    def finish(self) -> bool:
+        """Wait for the recording to end and print what it covers. False when
+        there is no WAV from this recording to analyze."""
+        finished = self._stopped_cleanly()
+        log = self.log.read_text(errors="replace")
+        if not finished:
+            print(f"[audio] recording FAILED (ffmpeg exited {self._process.returncode}):")
+            print("\n".join(ln for ln in log.splitlines() if "[error]" in ln or "[fatal]" in ln))
+            return False
+        with wave.open(str(self.wav)) as w:
+            wav_s = w.getnframes() / w.getframerate()
+        print(describe_recording(self.wav, wav_s, self.seconds, filled_silence_s(log)))
+        return True
+
+    def _stopped_cleanly(self) -> bool:
+        try:
+            return self._process.wait(timeout=self.seconds + RECORDER_GRACE_S) == 0
+        except subprocess.TimeoutExpired:
+            self._process.kill()
+            self._process.wait()
+            return False
 
 
 def python_exe() -> str:

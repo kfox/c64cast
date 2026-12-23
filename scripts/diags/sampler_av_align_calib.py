@@ -7,12 +7,11 @@ Why this method
 The sampler plays PCM out of a REU ring at REF/divider; a U64's real REF differs
 from the firmware-nominal 6.25 MHz (~1.44% slow), so sampler audio drifts against
 the host-clock-paced video. Measuring that with a single captured pitch is limited
-by the Cam Link path's own ASRC offset (~0.5%) AND — the bigger problem — a uniform
-time compression in the avfoundation capture: it drops samples under heavy host DMA
-load (the sampler's own REU-streaming writes, bitmap re-uploads elsewhere), so the
-recorded timeline runs short by a DMA-LOAD-DEPENDENT factor (~0.90 in a light click
-train, ~0.77-0.87 under this tool's streaming — see avfoundation_capture_drops_samples).
-It is NOT the sampler and NOT a fixed capture-clock constant.
+by the Cam Link path's own ASRC offset (~0.5%) AND by the avfoundation capture, which
+drops samples under heavy host DMA load (the sampler's own REU-streaming writes, bitmap
+re-uploads elsewhere). The recorder now puts silence in their place. Before it did, the
+recorded timeline ran short by a DMA-LOAD-DEPENDENT factor (~0.90 in a light click
+train, ~0.77-0.87 under this tool's streaming), and this method was built to cancel it.
 
 This tool sidesteps ALL of that. At each wall-clock instant t_k = k*period it emits
 TWO markers that both land in the SAME captured audio stream:
@@ -45,7 +44,6 @@ unless --no-reset.
 from __future__ import annotations
 
 import argparse
-import subprocess
 import threading
 import time
 import wave
@@ -237,22 +235,7 @@ def play_and_capture(
 
         cap_secs = run_s + 8
         print(f"[cap] {cap_secs:.0f}s HDMI audio ({audio_dev}) -> {wav.name}")
-        ff = subprocess.Popen(
-            [
-                "ffmpeg",
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-f",
-                "avfoundation",
-                "-i",
-                audio_dev,
-                "-t",
-                str(cap_secs),
-                "-y",
-                str(wav),
-            ],
-        )
+        recording = d.AudioRecording(audio_dev, cap_secs, wav)
         time.sleep(1.5)  # let ffmpeg warm up before markers begin
 
         sampler.start()
@@ -280,8 +263,10 @@ def play_and_capture(
             _border(api, 0x0E)  # back to standard border
             k += 1
 
-        ff.wait()
+        recorded = recording.finish()
         sampler.stop()
+        if not recorded:
+            raise SystemExit("no recording to analyze")
     finally:
         hw_provision.restore_sampler(api, samp_restore)
         hw_provision.restore_master_volume(api, master_restore)

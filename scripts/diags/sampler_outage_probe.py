@@ -21,9 +21,10 @@ from what it already has, which is what the probe measures. Audio comes from
 the HDMI capture device's audio input, recorded across the whole run, and the
 report gives the AC level in each window plus the longest silent stretch.
 
-The capture path drops samples under DMA load (docs/architecture/audio.md,
-"The measurement"), so capture time runs short of wall time: read the
-silent stretch against ``--for``, less the lead (about 1 s), scaled by that.
+Capture buffers dropped under DMA load are recorded as silence, so the markers
+and the level table share one clock up to the recorder's start-up time. Read
+the silent stretch against ``--for``, less the lead (about 1 s), and against
+the amount of fill the recorder reports.
 
 c64cast runs a built-in test clip (a 440 Hz tone under a test pattern) in
 quick playback, so the run ends on its own and c64cast's clean exit resets
@@ -45,7 +46,6 @@ import _diaglib as d
 
 SILENT_DB = -60.0  # AC level below which a window counts as silent
 END_MARGIN_S = 5.0  # the outage ends at least this long before the clip does
-SHORT_CAPTURE_RATIO = 0.95  # a WAV shorter than this share of the request gets a warning
 
 
 def make_clip(seconds: float) -> Path:
@@ -195,26 +195,6 @@ def analyze(path: str, window: float = 0.25) -> None:
     )
 
 
-def warn_short_capture(path: str, requested_s: float, marks: list[tuple[str, float]]) -> None:
-    """Warn when the WAV holds clearly less audio than was asked for.
-
-    The markers are wall-clock seconds and the level table is WAV seconds, so a
-    capture that drops audio puts the two on different clocks.
-    """
-    with wave.open(path) as w:
-        got_s = w.getnframes() / w.getframerate()
-    if got_s >= SHORT_CAPTURE_RATIO * requested_s:
-        return
-    ratio = got_s / requested_s
-    print(
-        f"warning: the capture holds {got_s:.1f} s of audio but {requested_s:.1f} s was "
-        f"requested ({ratio:.0%}). The markers above are wall-clock time and the level "
-        "table below is capture time, so they cannot be compared directly."
-    )
-    for name, at in marks:
-        print(f"{name:18s} ~{at * ratio:7.2f} s in capture time (scaled estimate)")
-
-
 def main() -> int:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -266,27 +246,7 @@ def main() -> int:
     outage.install()
     gated, done = threading.Event(), threading.Event()
     record_s = args.seconds + 20.0
-    rec = subprocess.Popen(
-        [
-            "ffmpeg",
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-y",
-            "-f",
-            "avfoundation",
-            "-i",
-            device,
-            "-t",
-            str(record_s),
-            "-ac",
-            "1",
-            "-ar",
-            "48000",
-            wav,
-        ],
-        stdin=subprocess.DEVNULL,
-    )
+    recording = d.AudioRecording(device, record_s, wav)
     t0 = time.monotonic()
     sampler_log = logging.getLogger("c64cast.audio.sampler")
     # DEBUG: a restart after the first logs at debug, and the root handlers
@@ -305,21 +265,13 @@ def main() -> int:
         outage.uninstall()
         sampler.UltimateAudioSampler.__init__ = init  # type: ignore[method-assign]
         sampler_log.removeHandler(ring_up)
-        try:
-            rec.wait(timeout=record_s + 30)
-        except subprocess.TimeoutExpired:
-            rec.kill()
-            rec.wait(timeout=5)
+        recorded = recording.finish()
         timer.join(timeout=1)
     print(f"c64cast exited {rc}")
     for name, at in outage.marks:
         print(f"{name:18s} {at:7.2f} s after the capture started")
-    if not Path(wav).exists():
-        print(f"the recording failed (ffmpeg exited {rec.returncode}); nothing to analyze")
+    if not recorded:
         return 1
-    if rec.returncode != 0:
-        print(f"ffmpeg exited {rec.returncode}: the capture may be cut short")
-    warn_short_capture(wav, record_s, outage.marks)
     analyze(wav)
     if not any(name == "outage start" for name, _ in outage.marks):
         print(

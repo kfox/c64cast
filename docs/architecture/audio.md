@@ -870,9 +870,9 @@ Config: `ref_clock_hz` / `[audio].sampler_clock_hz`.
 * a **SID tone**, clocked by the accurate C64 system crystal — a true wall-clock marker;
 * a **sampler tone**, riding the FPGA clock.
 
-Fitting each band's onset-time-vs-index slope and taking their **ratio** cancels the capture-side time compression. That compression is real and large: the avfoundation/Cam Link path drops samples under heavy host DMA load (here the sampler's REU-streaming writes; elsewhere bitmap re-uploads), uniformly compressing the recorded timeline.
+Fitting each band's onset-time-vs-index slope and taking their **ratio** cancels the capture-side time compression. That compression is real and large: the avfoundation/Cam Link path drops samples under heavy host DMA load (here the sampler's REU-streaming writes; elsewhere bitmap re-uploads), uniformly compressing the timeline of a plain recording. The tool's recorder (`AudioRecording` in `scripts/diags/_diaglib.py`) now puts silence where the capture's timestamps skip, so the factor should sit near 1; the figures here predate it, and the ratio holds either way.
 
-Critically, its magnitude is **DMA-load-dependent**, not a fixed capture-clock property. SID reference markers fired at exact 5.000 s wall-clock landed at a captured factor of ≈0.90 under a light click-train load, but ≈0.77–0.87 under the sampler's streaming DMA. Any absolute-timing method is therefore unusable — which is why the pitch-based `sampler_clock_calib.py` falls back to pitch plus ear-tuning — while the per-run differential measures the factor and cancels it whatever its value.
+Critically, its magnitude is **DMA-load-dependent**, not a fixed capture-clock property. SID reference markers fired at exact 5.000 s wall-clock landed at a captured factor of ≈0.90 under a light click-train load, but ≈0.77–0.87 under the sampler's streaming DMA. An absolute-timing method on such a recording is therefore unusable — which is why the pitch-based `sampler_clock_calib.py` falls back to pitch plus ear-tuning — while the per-run differential measures the factor and cancels it whatever its value.
 
 Results on a U64-II:
 

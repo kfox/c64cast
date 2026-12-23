@@ -82,16 +82,11 @@ def bring_up(api: TeensyROMBackend) -> None:
     api.disable_case_switch()
 
 
-def record_camlink(device: str, seconds: float, out_path: str) -> subprocess.Popen:
+def record_camlink(device: str, seconds: float, out_path: str) -> d.AudioRecording:
     """Start a non-blocking ffmpeg avfoundation capture of the Cam Link audio.
     Start this BEFORE the playback so the boot/first-tick window is covered."""
-    cmd = [
-        "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-        "-f", "avfoundation", "-i", device,
-        "-t", str(seconds), "-ac", "1", "-ar", "48000", out_path,
-    ]  # fmt: skip
     print(f"capture: {seconds:g}s from avfoundation {device} -> {out_path}")
-    return subprocess.Popen(cmd)
+    return d.AudioRecording(device, seconds, out_path)
 
 
 def analyze(path: str) -> None:
@@ -167,7 +162,7 @@ def main() -> int:
         args.device = str(d.resolve_audio_input("avf", args.device).device)
 
     api = build_backend(tcp_host=args.tcp, serial_port=args.serial)
-    cap: subprocess.Popen | None = None
+    cap: d.AudioRecording | None = None
     stop_flash = threading.Event()
     flash_thread: threading.Thread | None = None
     try:
@@ -190,8 +185,7 @@ def main() -> int:
         stop_flash.set()
         if flash_thread is not None:
             flash_thread.join(timeout=1.0)
-        if cap is not None:
-            cap.wait()
+        if cap is not None and cap.finish():
             print("volumedetect:")
             analyze(out_path)
         try:

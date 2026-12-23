@@ -32,11 +32,11 @@ each sets its knobs EXPLICITLY, so results are independent of the shipped defaul
 
 Pitch measurement
 -----------------
-avfoundation drops ~12 % of capture samples non-uniformly (corrupts TIMING, not
-PITCH — see the avfoundation_capture_drops_samples memory), so we do NOT trust
-capture length or beep spacing. Instead: average magnitude spectrum of capture vs
-the clip's OWN decoded audio track, both mapped onto a shared LOG-frequency grid
-over a band both share (below the DAC Nyquist), spectral-tilt-flattened, then
+avfoundation can drop ~12 % of capture samples non-uniformly, and the recorder
+puts silence in their place, so beeps can be missing. Instead of beep spacing:
+average magnitude spectrum of capture vs the clip's OWN decoded audio track, both
+mapped onto a shared LOG-frequency grid over a band both share (below the DAC
+Nyquist), spectral-tilt-flattened, then
 cross-correlated — the peak lag is ln(pitch_ratio). Robust to dropped samples and
 to the DAC low-pass. Early-vs-late windows within a run quantify the glide.
 
@@ -221,11 +221,7 @@ def run_condition(
     cap_len = secs + boot_margin + 2.0
 
     print(f"\n=== {label}: adaptive={adaptive} pitch_mult_mhires={pitch_mult} ===")
-    ff = subprocess.Popen(
-        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-         "-f", "avfoundation", "-i", avf, "-t", str(cap_len),
-         "-ac", "1", "-ar", str(CAP_SR), wav],
-    )  # fmt: skip
+    recording = d.AudioRecording(avf, cap_len, wav)
     time.sleep(1.5)  # let the avfoundation stream come up before c64cast boots
 
     app_log = d.stamped(f"pitch_{label}_app", "log")
@@ -240,7 +236,7 @@ def run_condition(
                 app.wait(timeout=8)
             except subprocess.TimeoutExpired:
                 app.kill()
-    ff.wait()
+    recorded = recording.finish()
     print(f"    app log: {app_log}")
     # Surface the adaptive loop's own R telemetry if it logged any (condition A).
     try:
@@ -249,7 +245,8 @@ def run_condition(
             print(f"    [log] {ln.split('] ', 1)[-1]}")
     except OSError:
         pass
-    analyze(wav, clip)
+    if recorded:
+        analyze(wav, clip)
     return wav
 
 

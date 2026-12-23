@@ -11,7 +11,7 @@ unit's real REF differs from the firmware's nominal 6.25 MHz, the audio plays
 off-speed and drifts against the (host-clock-paced) video — audible as the beep
 sliding off the flash on an A/V-sync test, worse over minutes. Host-side
 telemetry can't see it (it's all referenced to the same host clock), and the
-avfoundation audio capture drops samples (corrupting *timing*) — but it preserves
+avfoundation audio capture drops samples (recorded as silence) — but it preserves
 *pitch*. So this plays a sustained tone through the PRODUCTION sampler, captures
 the HDMI audio, and measures the tone's pitch: pitch/nominal = real_rate/assumed,
 which yields the effective REF.
@@ -31,7 +31,6 @@ Cam Link rig (HDMI->USB) and ffmpeg; resets the machine on exit unless --no-rese
 from __future__ import annotations
 
 import argparse
-import subprocess
 import threading
 import time
 from pathlib import Path
@@ -207,26 +206,13 @@ def main() -> int:
     wav = d.stamped("sampler_clock", "wav")
     cap_secs = args.seconds + 6
     print(f"[cap] {cap_secs:.0f}s of HDMI audio ({audio_dev}) -> {wav}")
-    ff = subprocess.Popen(
-        [
-            "ffmpeg",
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-f",
-            "avfoundation",
-            "-i",
-            audio_dev,
-            "-t",
-            str(cap_secs),
-            "-y",
-            str(wav),
-        ],
-    )
+    recording = d.AudioRecording(audio_dev, cap_secs, wav)
     try:
         play_tone(args.url, args.seconds, args.freq, args.ref, args.no_reset)
     finally:
-        ff.wait()
+        recorded = recording.finish()
+    if not recorded:
+        return 1
     res = measure_pitch(wav, args.freq)
     if res is None:
         print(f"!! no steady tone in {wav} (check capture device / volume)")

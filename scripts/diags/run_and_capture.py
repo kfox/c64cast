@@ -21,6 +21,9 @@ first-PLAY window isn't missed; frames are grabbed across the run; on exit
 c64cast is stopped and — unless --no-reset — the machine is reset (the
 standing end-of-test rule).
 
+The WAV covers the wall-clock window: capture buffers the device drops become
+silence, and the run prints how much was filled and whether the WAV is short.
+
 Outputs (audio wav + frames + a label) land under scripts/diags/out/.
 Uses the same interpreter (.venv) to spawn `-m c64cast`.
 """
@@ -158,30 +161,11 @@ def main() -> int:
     audio_len = args.seconds + boot_margin + 2.0
     out = d.out_dir()
 
-    audio_proc = None
+    recording = None
     if not args.no_audio:
         wav = str(d.stamped(f"{args.label}_audio", "wav"))
         # Non-blocking: start the recorder, THEN launch c64cast.
-        audio_proc = subprocess.Popen(
-            [
-                "ffmpeg",
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-y",
-                "-f",
-                "avfoundation",
-                "-i",
-                str(avf_audio),
-                "-t",
-                str(audio_len),
-                "-ac",
-                "1",
-                "-ar",
-                "48000",
-                wav,
-            ],
-        )
+        recording = d.AudioRecording(str(avf_audio), audio_len, wav)
         print(f"[audio] recording {audio_len:g}s -> {wav}")
         time.sleep(1.5)  # let the avfoundation stream actually come up
 
@@ -291,16 +275,12 @@ def main() -> int:
             app.kill()
         app_log_fh.close()
         print(f"[run] app log: {app_log}")
-        if audio_proc is not None:
-            try:
-                audio_proc.wait(timeout=max(2.0, audio_len))
-            except subprocess.TimeoutExpired:
-                audio_proc.kill()
+        recorded = recording is not None and recording.finish()
         if not args.no_reset:
             ok = d.machine_reset(args.url)
             print(f"[reset] {args.url}: {'OK' if ok else 'FAILED — RESET THE MACHINE BY HAND'}")
 
-    if audio_proc is not None:
+    if recorded:
         from audio_capture import analyze  # reuse the volumedetect summary
 
         analyze(wav)
