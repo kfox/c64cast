@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import gc
 import hashlib
 import http.server
 import importlib.util
@@ -1492,6 +1493,7 @@ class _ObsPeer:
         self.stop = threading.Event()
         self.released: list[threading.Event] = []
         self.connect_request = b""
+        self.auth: str | None = None
         self.polls = 0
         self._listener = socket.create_server(("127.0.0.1", 0))
         self.port = self._listener.getsockname()[1]
@@ -1573,6 +1575,32 @@ class _ObsPeer:
         self.identify(conn)
         self.receive(conn)
         self.flood(conn, _HUGE_FRAME_HEADER)
+
+    def close_frame(self, conn) -> None:
+        """Answers a request the way OBS does as it quits, then waits for the
+        client to close the socket."""
+        self.identify(conn)
+        self.receive(conn)
+        conn.sendall(struct.pack("!BBH", 0x88, 2, 1001))
+        conn.settimeout(4.0)
+        while conn.recv(4096):
+            pass
+
+    def refuse_with_a_page(self, conn) -> None:
+        self._read_request(conn)
+        page = b"\x1b[2J\n" + b"x" * 100_000
+        conn.sendall(b"HTTP/1.1 404 Not Found\r\nContent-Length: %d\r\n\r\n" % len(page) + page)
+
+    def behave_with_auth(self, conn) -> None:
+        self.upgrade(conn)
+        self.send(
+            conn,
+            {"op": 0, "d": {"rpcVersion": 1, "authentication": {"salt": "s", "challenge": "c"}}},
+        )
+        self.auth = self.receive(conn)["d"].get("authentication")
+        self.send(conn, {"op": 2, "d": {"negotiatedRpcVersion": 1}})
+        while not self.stop.is_set():
+            self.reply(conn, self.receive(conn))
 
     def redirect(self, conn) -> None:
         self._read_request(conn)
@@ -1735,6 +1763,15 @@ class ObsPeerTest(unittest.TestCase):
         self.assertGreaterEqual(peer.polls, 20)
         self.assertEqual(len(peer.released), 1)
 
+    def test_a_connection_the_peer_closes_is_released(self):
+        # websocket-client's object is a reference cycle, so a collection would
+        # close a socket the overlay had only dropped.
+        gc.disable()
+        self.addCleanup(gc.enable)
+        ov, peer = self.start(_ObsPeer.close_frame, _ObsPeer.behave)
+        self.assert_reads(ov, ["LIVE", "DROP    5"])
+        self.assertTrue(peer.released[0].wait(2.0), "the socket was left open")
+
     def test_a_redirect_is_refused(self):
         ov, _ = self.start(_ObsPeer.redirect, _ObsPeer.drip_http, deadline_s=30.0)
         self.assert_reads(ov, ["OBS OFFLINE"], seconds=3.0)
@@ -1766,16 +1803,35 @@ class ObsPeerTest(unittest.TestCase):
 
 @unittest.skipUnless(importlib.util.find_spec("obsws_python"), "needs the obs extra (obsws-python)")
 class ObsConnectLogTest(unittest.TestCase):
-    def test_a_failed_connect_is_logged_without_the_password(self):
-        peer = _ObsPeer(lambda peer, conn: None)
+    def poll_once(self, behavior, level):
+        peer = _ObsPeer(behavior)
         self.addCleanup(peer.close)
         ov = _obs_overlay(host="127.0.0.1", port=peer.port, password="hunter2")
         stop = MagicMock()
         stop.is_set.side_effect = [False, True]
-        with self.assertLogs(level="DEBUG") as logs:
+        with self.assertLogs(level=level) as logs:
             ov._worker(stop)
-        self.assertIn("cannot connect to OBS", "\n".join(logs.output))
-        self.assertNotIn("hunter2", "\n".join(logs.output))
+        return ov, peer, "\n".join(logs.output)
+
+    def test_a_failed_connect_is_logged_without_the_password(self):
+        _, _, logged = self.poll_once(lambda peer, conn: None, "DEBUG")
+        self.assertIn("cannot connect to OBS", logged)
+        self.assertNotIn("hunter2", logged)
+
+    def test_the_password_authenticates_without_being_logged(self):
+        ov, peer, logged = self.poll_once(_ObsPeer.behave_with_auth, "DEBUG")
+        self.assertEqual(ov.compute_strings(t=0.0), ["LIVE", "DROP    5"])
+        secret = base64.b64encode(hashlib.sha256(b"hunter2" + b"s").digest())
+        self.assertEqual(
+            peer.auth, base64.b64encode(hashlib.sha256(secret + b"c").digest()).decode()
+        )
+        self.assertNotIn("hunter2", logged)
+
+    def test_a_page_from_the_wrong_server_is_not_logged_whole(self):
+        _, _, logged = self.poll_once(_ObsPeer.refuse_with_a_page, "ERROR")
+        self.assertIn("404 Not Found", logged)
+        self.assertLess(len(logged), 1000)
+        self.assertNotIn("\x1b", logged)
 
 
 if __name__ == "__main__":

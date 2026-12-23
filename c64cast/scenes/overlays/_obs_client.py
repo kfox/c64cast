@@ -39,8 +39,17 @@ class BoundedReqClient(ReqClient):
             self.base_client.authenticate()
         except Exception as e:
             self.base_client.ws.shutdown()
-            log.error("cannot connect to OBS at %s:%s: %s: %s", host, port, type(e).__name__, e)
+            # A server that is not OBS has its whole error page in the message.
+            log.error(
+                "cannot connect to OBS at %s:%s: %s: %.300r", host, port, type(e).__name__, str(e)
+            )
             raise
+
+    def disconnect(self) -> None:
+        # websocket-client's close() leaves the socket open once the peer has
+        # sent a close frame, as OBS does when it quits.
+        super().disconnect()
+        self.base_client.ws.shutdown()
 
     def watch(self, watchdog: _fetch.Watchdog) -> None:
         """Put the open connection under a new exchange's limits."""
