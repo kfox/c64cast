@@ -21,8 +21,8 @@ pitch_mult 1.0) and the RATE is swept.
 
 Pitch measurement is imported from nmi_pitch_ab (log-f spectral cross-correlation
 vs the clip's own decoded track — robust to the ~12 % non-uniform avfoundation
-capture drops, which corrupt timing but not pitch; see the
-avfoundation_capture_drops_samples memory). No REST polling of the C64 during
+capture drops, which the recorder fills with silence and which leave the pitch
+alone). No REST polling of the C64 during
 capture (that can wedge the unit — no_rapid_u64_reads_during_capture memory).
 
     scripts/diags/nmi_rate_sweep_ab.py                       # default sweep, mhires
@@ -43,7 +43,7 @@ from pathlib import Path
 import _diaglib as d
 
 # Reuse the validated pitch-analysis pipeline rather than re-deriving it.
-from nmi_pitch_ab import CAP_SR, analyze  # noqa: E402
+from nmi_pitch_ab import analyze  # noqa: E402
 
 DEFAULT_CLIP = "assets/videos/dsp_test_music.mp4"
 DEFAULT_RATES = (11600, 12000, 12500, 12800)
@@ -84,11 +84,7 @@ def run_rate(url: str, clip: str, rate: int, display: str, secs: float, avf: str
     cap_len = secs + boot_margin + 2.0
 
     print(f"\n=== {rate} Hz @ {display} (Nyquist ~{rate / 2000:.1f} kHz) ===")
-    ff = subprocess.Popen(
-        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-         "-f", "avfoundation", "-i", avf, "-t", str(cap_len),
-         "-ac", "1", "-ar", str(CAP_SR), wav],
-    )  # fmt: skip
+    recording = d.AudioRecording(avf, cap_len, wav)
     time.sleep(1.5)  # let the avfoundation stream come up before c64cast boots
 
     app_log = d.stamped(f"rate_{rate}_{display}_app", "log")
@@ -103,7 +99,7 @@ def run_rate(url: str, clip: str, rate: int, display: str, secs: float, avf: str
                 app.wait(timeout=8)
             except subprocess.TimeoutExpired:
                 app.kill()
-    ff.wait()
+    recorded = recording.finish()
     print(f"    app log: {app_log}")
     # Surface underrun telemetry + servo R read if the teardown path logged them.
     try:
@@ -114,7 +110,8 @@ def run_rate(url: str, clip: str, rate: int, display: str, secs: float, avf: str
                 print(f"    [log] {ln.split('] ', 1)[-1]}")
     except OSError:
         pass
-    analyze(wav, clip)
+    if recorded:
+        analyze(wav, clip)
 
 
 def main() -> int:

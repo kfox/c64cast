@@ -36,29 +36,9 @@ CAP_RATE = 48000
 
 def _capture(wav_path: Path, seconds: float, audio_dev: str) -> bool:
     """Record `seconds` of Cam Link audio to wav_path via ffmpeg. False on fail."""
-    cmd = [
-        "ffmpeg",
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-y",
-        "-f",
-        "avfoundation",
-        "-i",
-        audio_dev,
-        "-t",
-        f"{seconds:g}",
-        "-ac",
-        "1",
-        "-ar",
-        str(CAP_RATE),
-        str(wav_path),
-    ]
-    r = subprocess.run(cmd, capture_output=True)
-    if r.returncode != 0:
-        print(f"[ffmpeg] FAILED: {r.stderr.decode(errors='replace')[:400]}")
-        return False
-    return wav_path.exists() and wav_path.stat().st_size > 1024
+    return (
+        d.AudioRecording(audio_dev, seconds, wav_path).finish() and wav_path.stat().st_size > 1024
+    )
 
 
 def _load_mono(wav_path: Path) -> tuple[np.ndarray, int]:

@@ -24,6 +24,9 @@ Inter-click intervals in the capture are the measurement:
   * intervals scattered non-uniformly, total span well under N × (mean ratio)
       → capture really does drop samples non-uniformly; the memory stands.
 
+The recording is plain ffmpeg, without the silence ``_diaglib.AudioRecording``
+puts in for dropped buffers: here the drops are the measurement.
+
 No REST polling of the C64 during capture (wedges the unit —
 no_rapid_u64_reads_during_capture memory). Makes sound on the real U64; resets
 on exit unless --no-reset.

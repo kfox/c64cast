@@ -8,6 +8,9 @@ tool used when "I heard audio / I heard silence" needs to become a number.
     scripts/diags/audio_capture.py -D :5           # name the avfoundation input
     scripts/diags/audio_capture.py --analyze x.wav # just analyze an existing file
 
+Capture buffers the device drops become silence, so the WAV keeps wall-clock
+time; the run prints how much was filled and warns if the WAV is short.
+
 Capture-window gotcha (bitten repeatedly): c64cast takes ~5s to boot + reach
 the first PLAY tick, so START THE CAPTURE FIRST, then launch c64cast in
 another shell, and make -t long enough to cover boot + scene + margin. The
@@ -25,27 +28,9 @@ import sys
 import _diaglib as d
 
 
-def record(device: str, seconds: float, out_path: str) -> None:
-    cmd = [
-        "ffmpeg",
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-y",
-        "-f",
-        "avfoundation",
-        "-i",
-        device,
-        "-t",
-        str(seconds),
-        "-ac",
-        "1",
-        "-ar",
-        "48000",
-        out_path,
-    ]
+def record(device: str, seconds: float, out_path: str) -> bool:
     print(f"recording {seconds:g}s from avfoundation {device} -> {out_path}")
-    subprocess.run(cmd, check=True)
+    return d.AudioRecording(device, seconds, out_path).finish()
 
 
 def analyze(path: str) -> None:
@@ -85,7 +70,8 @@ def main() -> int:
 
     device = str(d.resolve_audio_input("avf", args.device).device)
     out_path = args.out or str(d.stamped("camlink_audio", "wav"))
-    record(device, args.seconds, out_path)
+    if not record(device, args.seconds, out_path):
+        return 1
     analyze(out_path)
     return 0
 

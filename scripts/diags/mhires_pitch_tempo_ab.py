@@ -27,7 +27,7 @@ import time
 from pathlib import Path
 
 import _diaglib as d
-from nmi_pitch_ab import CAP_SR, analyze
+from nmi_pitch_ab import analyze
 
 DEFAULT_CLIP = "assets/videos/Wham! - Wake Me Up Before You Go-Go (Official Video).mp4"
 CLOCK_RE = re.compile(r"clock/wall=([0-9.]+)")
@@ -63,11 +63,7 @@ def run(url: str, clip: str, display: str, secs: float, avf: str) -> None:
     cap_len = secs + boot_margin + 2.0
 
     print(f"\n===== {display} =====")
-    ff = subprocess.Popen(
-        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-         "-f", "avfoundation", "-i", avf, "-t", str(cap_len),
-         "-ac", "1", "-ar", str(CAP_SR), wav],
-    )  # fmt: skip
+    recording = d.AudioRecording(avf, cap_len, wav)
     time.sleep(1.5)
     argv = ["--config", str(cfg), "--url", url, "-v"]
     with open(app_log, "w") as fh:
@@ -81,13 +77,14 @@ def run(url: str, clip: str, display: str, secs: float, avf: str) -> None:
             except subprocess.TimeoutExpired:
                 app.kill()
                 app.wait(timeout=5)
-    ff.wait()
+    recorded = recording.finish()
 
     clocks = [float(m) for m in CLOCK_RE.findall(Path(app_log).read_text())]
     steady = clocks[2:] if len(clocks) > 3 else clocks
     cw = sorted(steady)[len(steady) // 2] if steady else None
     print(f"  clock/wall (host) median = {cw}")
-    analyze(wav, clip)
+    if recorded:
+        analyze(wav, clip)
 
 
 def main() -> int:
