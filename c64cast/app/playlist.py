@@ -671,16 +671,17 @@ class Playlist:
                 scene.is_done = False
 
     def _set_up_single_scene(self, scene: Scene) -> bool:
-        """Set up the one scene. A setup that leaves the scene already done
-        failed to start it: try up to `SINGLE_SCENE_START_TRIES` of its files,
-        then stop the run, as there is no other scene to play. False when
-        nothing started. One that raises renders nothing and ends, and
-        `_advance_single_scene` stops the run then."""
+        """Set up the one scene. A setup that raises, or leaves the scene
+        already done, failed to start it: try up to `SINGLE_SCENE_START_TRIES`
+        of its files, then stop the run, as there is no other scene to play.
+        False when nothing started."""
         for tries_left in reversed(range(SINGLE_SCENE_START_TRIES)):
             self.safe_setup(scene)
-            if not scene.is_done or self.stop_event.is_set():
+            raised = self.setup_failed(scene)
+            if self.stop_event.is_set() or not (raised or scene.is_done):
                 return True
-            self._log_failed_start(scene)
+            if not raised:
+                self._log_failed_start(scene)
             if not (tries_left and scene.play_next_file()):
                 break
             self.log.info("trying another file of the only scene")

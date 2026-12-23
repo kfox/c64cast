@@ -399,6 +399,7 @@ class WaveformScene(VoiceScopeRenderer, Scene):
         # rescan, so directory contents can change between iterations.
         self._candidates = resolve_file_spec(file, SID_EXTS, label="waveform")
         self._rotation = FileRotation()
+        self._host_fits: list[str] = []
         self._pick_and_load_sid()
         # A pool's setup() picks again, so this tune has not had its turn.
         self._rotation.forget()
@@ -657,6 +658,7 @@ class WaveformScene(VoiceScopeRenderer, Scene):
         model the user doesn't have) is a configuration mistake, and degrading
         to today's behavior surfaces it as a line in the log instead of a scene
         that can never start."""
+        self._host_fits = []
         mode = getattr(self._pick_api.profile, "host_sid_tune_match", "off")
         if mode == "off" or len(pool) < 2:
             return pool
@@ -680,7 +682,7 @@ class WaveformScene(VoiceScopeRenderer, Scene):
                 len(pool),
             )
             # The misses may never play, so the fits keep a round of their own.
-            fits = self._rotation.order(fits)
+            fits = self._host_fits = self._rotation.order(fits)
             return fits if mode == "require" else fits + misses
         log.warning(
             "waveform: host_sid_tune_match=%s but none of the %d candidates match "
@@ -823,7 +825,8 @@ class WaveformScene(VoiceScopeRenderer, Scene):
         self._prepared = self._pick_held
 
     def play_next_file(self) -> bool:
-        if not self._pick_held or len(self._candidates) < 2:
+        rotating = self._host_fits if self._sid_file in self._host_fits else self._candidates
+        if not self._pick_held or len(rotating) < 2:
             return False
         self.is_done = True
         return True

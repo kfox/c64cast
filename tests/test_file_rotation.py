@@ -111,6 +111,17 @@ class PlayNextFileTest(unittest.TestCase):
         self.assertNotEqual(scene._current_path, first)
         self.assertGreater(scene._image_start, -math.inf)
 
+    def test_a_slideshow_of_one_picture_has_no_next_file(self):
+        self._write("a.png")
+        scene = SlideshowScene(mock_backend(), MagicMock(frame_target_size=(160, 200)), self.dir)
+        slide = np.zeros((4, 4, 3), dtype=np.uint8)
+        with mock.patch.object(scene, "_load_slide", return_value=slide):
+            scene.setup()
+            self.addCleanup(scene.teardown)
+            shown_at = scene._image_start
+            self.assertFalse(scene.play_next_file())
+        self.assertEqual(scene._image_start, shown_at)
+
     def test_a_slideshow_that_decoded_nothing_has_no_next_file(self):
         self._write("a.png")
         self._write("b.png")
@@ -162,6 +173,36 @@ class PlayNextFileTest(unittest.TestCase):
                     scene.prepare_next()
                     played.append(os.path.basename(scene._sid_file))
                 self.assertEqual(set(played), fits)
+
+    def test_the_only_tune_that_fits_the_machine_has_no_next_file(self):
+        from c64cast.sid.waveform import WaveformScene
+
+        for name in ("fits.sid", "misfit.sid", "other_misfit.sid"):
+            self._write(name, make_psid())
+        for mode in ("prefer", "require"):
+            with self.subTest(mode=mode):
+                scene = WaveformScene(cast(C64Backend, FakeAPI()), audio=None, file=self.dir)
+                scene._pick_api.profile = replace(scene._pick_api.profile, host_sid_tune_match=mode)
+                with mock.patch.object(
+                    scene, "_host_fit_of", side_effect=lambda p: os.path.basename(p) == "fits.sid"
+                ):
+                    scene.prepare_next()
+                self.assertFalse(scene.play_next_file())
+                self.assertFalse(scene.is_done)
+
+    def test_misfits_rotate_when_the_only_fitting_tune_does_not_load(self):
+        from c64cast.sid.waveform import WaveformScene
+
+        self._write("fits.sid", b"junk")
+        for name in ("misfit.sid", "other_misfit.sid"):
+            self._write(name, make_psid())
+        scene = WaveformScene(cast(C64Backend, FakeAPI()), audio=None, file=self.dir)
+        scene._pick_api.profile = replace(scene._pick_api.profile, host_sid_tune_match="prefer")
+        with mock.patch.object(
+            scene, "_host_fit_of", side_effect=lambda p: os.path.basename(p) == "fits.sid"
+        ):
+            scene.prepare_next()
+        self.assertTrue(scene.play_next_file())
 
     def test_a_sid_audio_source_gives_its_build_time_pick_a_turn(self):
         from c64cast.audio.audio_source import SidFileAudioSource

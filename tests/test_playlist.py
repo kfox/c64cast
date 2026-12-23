@@ -59,6 +59,7 @@ class FakeScene:
         prepare_renames_to=None,
         has_other_files=False,
         unplayable_setups=0,
+        raising_setups=0,
     ):
         self.name = name
         self.is_done = False
@@ -76,6 +77,7 @@ class FakeScene:
         self.prepare_renames_to = prepare_renames_to
         self.has_other_files = has_other_files
         self.unplayable_setups = unplayable_setups
+        self.raising_setups = raising_setups
         self.prepare_next_count = 0
         self.keep_pick_count = 0
         # A real Scene always has one (scenes.py), and `safe_setup` re-stamps
@@ -94,6 +96,8 @@ class FakeScene:
         if self.raise_on_setup:
             raise RuntimeError(f"setup blew up in {self.name}")
         self.setup_count += 1
+        if self.setup_count <= self.raising_setups:
+            raise ValueError(f"file {self.setup_count} is unusable")
         self.is_done = self.setup_count <= self.unplayable_setups
         self.frame_count = 0
 
@@ -403,6 +407,19 @@ class PlaylistTest(unittest.TestCase):
         self.assertEqual(s.teardown_count, 3)
         self.assertEqual(sum("could not start" in line for line in cap.output), 2)
 
+    def test_single_scene_tries_another_file_when_a_setup_raises(self):
+        s = FakeScene("A", frames_until_done=10_000_000, has_other_files=True, raising_setups=2)
+        pl, stop = self._single_scene_playlist(s)
+        driven = _drive(stop, lambda: s.frame_count >= 1)
+        with self.assertLogs("c64cast.app.playlist", level="ERROR") as cap:
+            pl.run()
+        driven["thread"].join(timeout=10.0)
+        self.assertTrue(driven["ok"], "the playable file never ran")
+        self.assertFalse(pl.failed_to_start)
+        self.assertEqual(s.setup_count, 3)
+        self.assertEqual(s.teardown_count, 3)
+        self.assertEqual(sum("could not start" in line for line in cap.output), 2)
+
     def test_single_scene_stops_when_none_of_its_files_start(self):
         s = FakeScene("A", has_other_files=True, unplayable_setups=10_000)
         pl, stop = self._single_scene_playlist(s)
@@ -421,6 +438,33 @@ class PlaylistTest(unittest.TestCase):
             pl._apply_frame_events(clip, still_active=True)
         self.assertFalse(clip.is_done)
         self.assertTrue(any("skip ignored" in line for line in cap.output), cap.output)
+
+    def test_a_skip_cuts_the_fades_only_when_it_ends_the_single_scene(self):
+        for ends in (True, False):
+            with self.subTest(ends=ends):
+                scene = FakeScene("A", has_other_files=True)
+                if not ends:
+                    scene.play_next_file = lambda: True
+                pl, _ = self._single_scene_playlist(scene)
+                pl.fades.fade_in_remaining = 5
+                pl.skip_event.set()
+                with self.assertLogs("c64cast.app.playlist", level="INFO"):
+                    pl._apply_frame_events(scene, still_active=True)
+                self.assertIs(scene.is_done, ends)
+                self.assertIs(pl.fades.ended_via_skip, ends)
+                self.assertEqual(pl.fades.fade_in_remaining, 0 if ends else 5)
+
+    def test_a_restart_whose_setup_raises_stops_a_single_scene_as_failed(self):
+        scene = FakeScene("A")
+        pl, _ = self._single_scene_playlist(scene, loop=False)
+        with self.assertLogs("c64cast.app.playlist", level="INFO"):
+            pl._advance()
+            scene.raise_on_setup = True
+            pl._set_up_again_after_restart()
+            pl.run_one_frame(scene, 0.0)
+            pl._advance()
+        self.assertTrue(pl.failed_to_start)
+        self.assertTrue(pl.stop_event.is_set())
 
     def test_single_scene_ignores_skip_event(self):
         # Each skip is fired only after the previous one was consumed (the run
