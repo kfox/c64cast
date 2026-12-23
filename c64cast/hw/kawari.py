@@ -306,6 +306,9 @@ class Kawari:
             if not _activate(bus):
                 return False
             _write_flags(bus, FLAGS_PORT_A_INC)
+            # Outside DMA this is port A's index, and a table staged but never
+            # copied leaves its count there, even for the next run.
+            _write_word(bus, DMA_COUNT, 0)
             _write_word(bus, VIDEO_MEM_1_ADDR, PALETTE_SLOT)
             for i, value in enumerate(table):
                 # Writing past $D03B would land on port B, so each byte

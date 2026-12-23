@@ -236,6 +236,24 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
             self._kawari.leave_hires()
         api.invalidate_cache()
 
+    def paint_shown_rows(self, api: C64Backend, top: int, rows: np.ndarray) -> None:
+        """Put up to `PART_BYTES` of packed `rows` into the picture on screen,
+        from line `top`. Only between setup and the first push: the staging
+        area and the block on screen are then no frame's."""
+        assert self._kawari is not None
+        offset = top * self.frame_target_size[0] // 2
+        staged_at = STAGING_ADDRS[0]
+        part = FramePart([(staged_at, rows.tobytes())], staged_at, offset, len(rows))
+        with self._kawari.frame_copies():
+            api.write_spans([*part.writes, *self._copy(self.blocks[self._shown], part)])
+            api.flush()
+            if self._c64_copies:
+                # Timed, because polling the count over an Ultimate is a REST
+                # read, and the sampler may already be filling its ring.
+                time.sleep(PART_COPY_S)
+            else:
+                self._await_copy(api, time.monotonic())
+
     def push(self, api: C64Backend, buffers: PackedComposeBuffers) -> None:
         assert self._kawari is not None
         pixels = buffers["pixels"]

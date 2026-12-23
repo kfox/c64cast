@@ -2047,7 +2047,9 @@ class VideoScene(MediaFileMixin, Scene):
         (e.g. the file turns out to have no audio stream) is absorbed by
         finish()."""
         segments = [("open", 1.0)]
-        if self.display_mode is not None and self._color.force_palette:
+        if self.display_mode is not None and (
+            self._color.force_palette or self.pushes_hardware_palette
+        ):
             segments.append(("prescan", 3.0))
         if isinstance(self.audio, UltimateAudioSampler):
             segments.append(("audio-start", 1.0))

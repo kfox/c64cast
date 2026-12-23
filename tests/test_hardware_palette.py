@@ -1149,6 +1149,11 @@ class VideoPushTest(unittest.TestCase):
         self.control.release.assert_called_once()
         self.control.show_machine.assert_not_called()
 
+    def test_the_setup_bar_has_room_left_for_the_pre_scan(self):
+        self.assertIn("prescan", dict(self.scene._setup_segments()))
+        self.scene._color.hardware_palette = "off"
+        self.assertNotIn("prescan", dict(self.scene._setup_segments()))
+
     def test_auto_pre_scans_and_pushes_as_source_does(self):
         self.scene._color.hardware_palette = "auto"
         self.assertTrue(self.scene.pushes_hardware_palette)

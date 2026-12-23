@@ -2,17 +2,20 @@
 screen row ``BAR_ROW`` while ``VideoScene.setup()`` does its blocking work.
 
 It paints via ``write_memory_file``, outside the ``write_region`` delta cache,
-and never erases itself. ``bar_style_for`` supplies the per-mode fill and
-returns None for an unknown or absent display mode.
+and never erases itself. ``bar_style_for`` supplies the per-mode fill;
+``KawariProgressBar`` draws in a Kawari's video memory instead.
 
 See docs/architecture/scenes.md#setup_progresspy--the-video-setup-progress-bar.
 """
 
 from __future__ import annotations
 
+from abc import ABC, abstractmethod
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Final, Literal
+
+import numpy as np
 
 from c64cast.hw.backend import C64Backend
 from c64cast.hw.c64 import SCREEN, VIC_BANK_0
@@ -20,8 +23,10 @@ from c64cast.video.modes.base import DisplayMode
 from c64cast.video.modes.bitmap import BitmapDisplayMode
 from c64cast.video.modes.char import CharDisplayMode
 from c64cast.video.modes.dmcm import BAR_CHAR, DMCMDisplayMode
+from c64cast.video.modes.kawari_hires import KawariHiresDisplayMode
 from c64cast.video.modes.mcm import MCMDisplayMode
 from c64cast.video.modes.mhires import MultiHiresDisplayMode
+from c64cast.video.modes.packed import pack_pixels
 
 BAR_ROW: Final = 22
 
@@ -53,7 +58,7 @@ class BarStyle:
 
 
 def bar_style_for(mode: DisplayMode | None) -> BarStyle | None:
-    """The bar style for ``mode``, or None when no bar can be drawn.
+    """The bar style for ``mode``, or None when C64 RAM holds no screen of its.
 
     Subclass checks go most-specific first: MCM is a CharDisplayMode with
     its own charset semantics, mhires a BitmapDisplayMode with its own
@@ -71,14 +76,13 @@ def bar_style_for(mode: DisplayMode | None) -> BarStyle | None:
     return None
 
 
-class SetupProgressBar:
+class SetupProgressBar(ABC):
     """Paints the bar. ``show(fraction)`` quantizes to whole cells and only
-    writes the newly filled span — repeated or shrinking fractions are
+    writes when it has new ones — repeated or shrinking fractions are
     no-ops, so callers can report freely."""
 
-    def __init__(self, api: C64Backend, style: BarStyle, row: int = BAR_ROW):
+    def __init__(self, api: C64Backend, row: int = BAR_ROW):
         self.api = api
-        self.style = style
         self.row = row
         self._cells = 0
 
@@ -86,11 +90,26 @@ class SetupProgressBar:
         cells = round(max(0.0, min(1.0, fraction)) * SCREEN.W_CHARS)
         if cells <= self._cells:
             return
-        if self.style.kind == "char":
-            self._extend_char(self._cells, cells)
-        else:
-            self._extend_bitmap(self._cells, cells)
+        self._extend(self._cells, cells)
         self._cells = cells
+
+    @abstractmethod
+    def _extend(self, start: int, end: int) -> None:
+        """Fill the cells from ``start`` up to ``end``."""
+
+
+class ScreenProgressBar(SetupProgressBar):
+    """The bar in the C64 RAM the VIC-II draws its screen from."""
+
+    def __init__(self, api: C64Backend, style: BarStyle, row: int = BAR_ROW):
+        super().__init__(api, row)
+        self.style = style
+
+    def _extend(self, start: int, end: int) -> None:
+        if self.style.kind == "char":
+            self._extend_char(start, end)
+        else:
+            self._extend_bitmap(start, end)
 
     def _extend_char(self, start: int, end: int) -> None:
         base = self.row * SCREEN.W_CHARS + start
@@ -106,6 +125,32 @@ class SetupProgressBar:
         n = end - start
         self.api.write_memory_file(f"{bitmap:04X}", _STRIPE_CELL * n)
         self.api.write_memory_file(f"{nibbles:04X}", bytes([self.style.color_byte]) * n)
+
+
+class KawariProgressBar(SetupProgressBar):
+    """The bar in the picture a Kawari's hires mode shows. White is palette
+    entry 1 there too, whatever colors an earlier scene left: a fitted table
+    keeps it (``palette.HARDWARE_PALETTE_PINNED``)."""
+
+    def __init__(self, api: C64Backend, mode: KawariHiresDisplayMode, row: int = BAR_ROW):
+        super().__init__(api, row)
+        self.mode = mode
+
+    def _extend(self, start: int, end: int) -> None:
+        """The row's lines sit end to end in video memory, so the whole row
+        goes in one copy, where the new cells alone would take eight."""
+        width = self.mode.frame_target_size[0]
+        stripes = _stripe_pixels(width // SCREEN.W_CHARS)
+        row = np.zeros((8, width), dtype=np.uint8)
+        row[:, : end * stripes.shape[1]] = np.tile(stripes, end) * _WHITE
+        self.mode.paint_shown_rows(self.api, self.row * 8, pack_pixels(row))
+
+
+def _stripe_pixels(cell_width: int) -> np.ndarray:
+    """``_STRIPE_CELL`` at ``cell_width`` pixels a cell. A pixel wider than a
+    hires one is lit if any it covers is, as in mhires."""
+    bits = np.unpackbits(np.frombuffer(_STRIPE_CELL, dtype=np.uint8))
+    return bits.reshape(8, cell_width, -1).any(axis=2)
 
 
 class SegmentedProgress:
@@ -160,5 +205,7 @@ class SegmentedProgress:
 
 def make_setup_bar(api: C64Backend, mode: DisplayMode | None) -> SetupProgressBar | None:
     """The bar for ``mode``'s screen, or None when the mode can't host one."""
+    if isinstance(mode, KawariHiresDisplayMode):
+        return KawariProgressBar(api, mode)
     style = bar_style_for(mode)
-    return None if style is None else SetupProgressBar(api, style)
+    return None if style is None else ScreenProgressBar(api, style)
