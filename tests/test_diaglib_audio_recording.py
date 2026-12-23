@@ -64,6 +64,11 @@ class GapFillTest(unittest.TestCase):
             whole[gap.start * BUFFER : gap.stop * BUFFER] = 0
         np.testing.assert_array_equal(audio, whole)
 
+    def test_the_fill_is_counted_in_wav_time_when_the_input_has_another_rate(self) -> None:
+        source = f"sine=r=44100:samples_per_frame={BUFFER}:d={SECONDS}"
+        _, filled = self.record(rf"{source},aselect=not(between(n\,100\,149))")
+        self.assertAlmostEqual(filled, 50 * BUFFER / 44100, places=4)
+
 
 class ReportTest(unittest.TestCase):
     def test_a_short_wav_is_warned_about(self) -> None:

@@ -525,7 +525,7 @@ def gap_filling_recorder_argv(input_args: list[str], seconds: float, wav: str | 
     The first ``aresample`` brings the input to ``WAV_RATE``, so the padding
     the second one logs is counted in WAV samples; ``repeat`` keeps ffmpeg
     from folding identical lines of that log into one."""
-    gap_fill = f"aresample=async=1:first_pts=0:min_hard_comp={GAP_FILL_THRESHOLD_S}"
+    gap_fill = f"aresample=async=1:min_hard_comp={GAP_FILL_THRESHOLD_S}"
     return [
         "ffmpeg", "-hide_banner", "-nostats", "-loglevel", "repeat+level+verbose", "-y",
         *input_args,
