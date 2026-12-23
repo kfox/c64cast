@@ -46,10 +46,11 @@ class FakeKawari:
     a read of one answers with the last byte read, as on a build without
     them or one whose EEPROM bank names another chip model.
 
-    Video memory, port A's auto-increment and the VMEM copy (into the overlay
-    too) follow the Kawari's register doc; `copies` counts the copies. Any
-    other address is plain C64 RAM, and `commit` runs a page-flip handler's
-    palette cue against it, as the swap IRQ does when it shows a frame."""
+    Video memory, port A's auto-increment and index (the count's low byte) and
+    the VMEM copy (into the overlay too) follow the Kawari's register doc;
+    `copies` counts the copies. Any other address is plain C64 RAM, and
+    `commit` runs a page-flip handler's palette cue against it, as the swap
+    IRQ does when it shows a frame."""
 
     def __init__(
         self,
@@ -174,7 +175,7 @@ class FakeKawari:
             elif self._takes(self.port_addr & 0xFF):
                 self.overlay[self.port_addr & 0xFF] = value
         elif addr == kawari.VIDEO_MEM_1_VAL:
-            self.vram[self.port_addr] = value
+            self.vram[(self.port_addr + (self.dma_count & 0xFF)) & 0xFFFF] = value
             if self.flags & 0x03 == kawari.FLAGS_PORT_A_INC:
                 self.port_addr = (self.port_addr + 1) & 0xFFFF
         elif addr == kawari.HIRES_MODE:
@@ -531,6 +532,20 @@ class HiresTest(unittest.TestCase):
         self.assertTrue(found.stage_palette([0] * kawari.PALETTE_CHANNELS, lambda: False))
         found.leave_hires()
         self.assertEqual(fake.ram[CIA2.PORT_A], CIA2.PORT_A_BANK_0)
+
+    def test_a_table_staged_and_never_copied_does_not_shift_the_next_one(self):
+        fake = FakeKawari()
+        found = _a_kawari(fake)
+        composite = tuple(_COMPOSITE)
+        self.assertTrue(
+            found.stage_palette([9] * kawari.PALETTE_CHANNELS, lambda: False, composite)
+        )
+        found.drop_palette()
+        table = list(range(kawari.PALETTE_CHANNELS))
+        self.assertTrue(found.stage_palette(table, lambda: False, composite))
+        fake.cue()
+        fake.commit()
+        self.assertEqual(fake.palette_6bit(), table)
 
     def test_an_unanswered_read_sends_no_unlock_to_active_registers(self):
         fake = FakeKawari()
