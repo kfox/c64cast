@@ -32,11 +32,18 @@ import unicodedata
 import unittest
 import warnings
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 from urllib.parse import quote
 
-from _fakes import MachineSettingsIsolation, fake_system_stack, quiet_logging
+from _fakes import (
+    FakeMidiSystem,
+    MachineSettingsIsolation,
+    fake_system_stack,
+    quiet_logging,
+    wait_for,
+)
 
 try:
     with warnings.catch_warnings():
@@ -56,7 +63,7 @@ from c64cast.app import config_store, console_library, media_store, paths, serve
 from c64cast.app.serve import SessionState
 from c64cast.app.update_state import STALE_AFTER_DAYS, UpdateCheck, write_update_state
 from c64cast.app.upgrade import running_python
-from c64cast.control import perf_console, web_api
+from c64cast.control import midi_control, midi_learn, midi_profiles, perf_console, web_api
 from c64cast.control import screen as screen_mod
 from c64cast.control.transport import LiveTuneTracker
 
@@ -349,6 +356,17 @@ class WebApiTestCase(unittest.TestCase):
         self.media = media_store.MediaStore(
             read_write={"video": str(self.root), "sid": "", "picture": "", "program": ""}
         )
+        self.controllers = Path(tmp.name) / "controllers"
+        self.midi = FakeMidiSystem()
+        for patcher in (
+            mock.patch.object(paths, "controllers_dir", return_value=self.controllers),
+            mock.patch.object(midi_profiles, "mido", self.midi),
+            mock.patch.object(midi_learn, "mido", self.midi),
+            mock.patch.object(midi_profiles, "MIDI_AVAILABLE", True),
+            mock.patch.object(midi_learn, "MIDI_AVAILABLE", True),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
         self.build = _Build()
         self.factory = _Factory()
         self.log_buffer = serve.SessionLogBuffer(capacity=50)
@@ -2475,7 +2493,126 @@ VIEWER_READABLE = frozenset(
 #: Paths whose GET needs the **full** token, enforced by `require_full` in the
 #: route itself. The middleware's own rule is method-shaped and cannot see
 #: these: the verb says "read", the payload is administrative.
-FULL_ONLY_READS = frozenset({"/api/configs/{ref:path}"})
+FULL_ONLY_READS = frozenset({"/api/configs/{ref:path}", "/api/midi"})
+
+
+class MidiRouteTest(WebApiTestCase):
+    PORT = "Launchpad X MIDI"
+    SKIP = {"type": "note", "number": 36, "action": "skip"}
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.midi.inputs = [self.PORT]
+
+    def learn(self, c: Any) -> str:
+        r = c.post("/api/midi/learn", headers=AUTH, json={"port": self.PORT})
+        self.assertEqual(r.status_code, 200, r.text)
+        return str(r.json()["id"])
+
+    def test_a_viewer_is_refused_every_route(self):
+        with self.client() as c:
+            session = self.learn(c)
+            for method, path in (
+                ("GET", "/api/midi"),
+                ("PUT", "/api/midi/profile"),
+                ("POST", "/api/midi/learn"),
+                ("POST", f"/api/midi/learn/{session}"),
+                ("DELETE", f"/api/midi/learn/{session}"),
+            ):
+                with self.subTest(method=method, path=path):
+                    self.assertEqual(c.request(method, path, headers=VIEWER_AUTH).status_code, 403)
+                    self.assertEqual(c.request(method, path).status_code, 401)
+        self.assertFalse(self.controllers.exists())
+
+    def test_what_was_heard_never_reaches_the_state_socket(self):
+        with self.client() as c:
+            session = self.learn(c)
+            press = SimpleNamespace(type="note_on", note=99, velocity=1)
+            self.midi.opened[0].feed(press)
+            path = f"/api/midi/learn/{session}"
+            self.assertTrue(wait_for(lambda: c.post(path, headers=AUTH).json()["heard"], WAIT))
+            with c.websocket_connect("/api/ws", headers=VIEWER_AUTH) as ws:
+                frame = ws.receive_text()
+        self.assertNotIn(session, frame)
+        self.assertNotIn("heard", frame)
+
+    def test_a_learn_session_from_start_to_stop(self):
+        with self.client() as c:
+            session = self.learn(c)
+            busy = c.post("/api/midi/learn", headers=AUTH, json={"port": self.PORT})
+            self.assertEqual(busy.status_code, 409)
+            path = f"/api/midi/learn/{session}"
+            self.assertIsNone(c.post(path, headers=AUTH).json()["ended"])
+            self.assertEqual(c.delete(path, headers=AUTH).status_code, 200)
+            self.assertTrue(self.midi.opened[0].closed)
+            self.assertEqual(c.post("/api/midi/learn/guess", headers=AUTH).status_code, 404)
+            self.assertEqual(c.delete("/api/midi/learn/guess", headers=AUTH).status_code, 404)
+
+    def test_the_host_going_away_closes_the_port(self):
+        with self.client() as c:
+            self.learn(c)
+        self.assertTrue(self.midi.opened[0].closed)
+
+    def test_starting_a_show_ends_the_session(self):
+        with self.client() as c:
+            session = self.learn(c)
+            c.post("/api/session/start", headers=AUTH)
+            self.assertTrue(wait_for(lambda: self.midi.opened[0].closed, WAIT))
+            ended = c.post(f"/api/midi/learn/{session}", headers=AUTH).json()["ended"]
+        self.assertIn("a show started", ended)
+
+    def test_borrowing_a_running_shows_controller(self):
+        listener = midi_control.MidiControlListener({"a": mock.MagicMock()}, [self.SKIP])
+        listener._opened_port_name = self.PORT
+        with self.client() as c:
+            c.post("/api/session/start", headers=AUTH)
+            self.assertTrue(self.manager.wait_for(SessionState.RUNNING, timeout=WAIT))
+            self.manager.session.midi_control_listener = listener
+            self.assertEqual(c.get("/api/midi", headers=AUTH).json()["held_port"], self.PORT)
+            body = {"port": self.PORT}
+            self.assertEqual(c.post("/api/midi/learn", headers=AUTH, json=body).status_code, 409)
+            r = c.post("/api/midi/learn", headers=AUTH, json={**body, "borrow": True})
+            self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(self.midi.opened, [])
+
+    def test_a_poll_carries_the_users_answers(self):
+        with self.client() as c:
+            path = f"/api/midi/learn/{self.learn(c)}"
+            self.midi.opened[0].feed(SimpleNamespace(type="control_change", control=20, value=127))
+
+            def heard(**answer: bool) -> dict[str, Any]:
+                return c.post(path, headers=AUTH, json=answer).json()["heard"] or {}
+
+            self.assertTrue(wait_for(lambda: heard().get("ask") == "finger_off", WAIT))
+            self.assertIs(heard(finger_off=True)["latching"], True)
+            self.assertEqual(heard(forget=True), {})
+
+    def test_a_port_that_cannot_be_used_is_an_answer(self):
+        with self.client() as c:
+            for port, status in ((None, 400), (7, 400), ("gone", 503)):
+                with self.subTest(port=port):
+                    r = c.post("/api/midi/learn", headers=AUTH, json={"port": port})
+                    self.assertEqual(r.status_code, status)
+
+    def test_a_saved_profile_is_read_back(self):
+        body = {"port": self.PORT, "mappings": [self.SKIP], "feedback": {"active": 9}}
+        with self.client() as c, self.assertLogs("c64cast.control.web_api", "INFO"):
+            r = c.put("/api/midi/profile", headers=AUTH, json=body)
+            self.assertEqual(r.json(), {"ok": True, "profile": "launchpad-x-midi"})
+            controller = c.get("/api/midi", headers=AUTH).json()["controllers"][0]
+        self.assertEqual(controller["mappings"], [self.SKIP])
+        self.assertEqual(controller["feedback"], {"active": 9})
+
+    def test_a_profile_that_would_not_load_is_refused(self):
+        with self.client() as c:
+            bad = {"port": self.PORT, "mappings": [{**self.SKIP, "action": "nope"}]}
+            r = c.put("/api/midi/profile", headers=AUTH, json=bad)
+            self.assertEqual(r.status_code, 422)
+            self.assertIn("cc_map[0].action", r.json()["detail"])
+            big = {"port": self.PORT, "mappings": [], "x": "y" * (256 * 1024)}
+            r = c.put("/api/midi/profile", headers=AUTH, json=big)
+            self.assertEqual(r.status_code, 413)
+        self.assertFalse(self.controllers.exists())
 
 
 class RouteRoleContractTest(WebApiTestCase):

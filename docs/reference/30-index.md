@@ -110,7 +110,7 @@ Every name c64cast answers to — 478 of them — and the pages that discuss eac
 | `--config` | [Files and Where They Are Found (1)](02-config-rules.md#files-and-where-they-are-found), [Media on the Command Line (1)](02-config-rules.md#media-on-the-command-line), [The Ensemble Cascade (1)](02-config-rules.md#the-ensemble-cascade) |
 | `config_roots` | [Browsing And Editing Configurations (6)](07-inputs-and-outputs.md#browsing-and-editing-configurations), [Browsing And Uploading Media (6)](07-inputs-and-outputs.md#browsing-and-uploading-media), [`web` (A)](20-appendix-a-configuration.md#web) |
 | `[control]` | [The Extra Layer (1)](02-config-rules.md#the-extra-layer), [`control` (A)](20-appendix-a-configuration.md#control) |
-| `controller_profile` | [Learning a Controller (6)](07-inputs-and-outputs.md#learning-a-controller), [`midi_control` (A)](20-appendix-a-configuration.md#midi_control) |
+| `controller_profile` | [Learning a Controller (6)](07-inputs-and-outputs.md#learning-a-controller), [The Console (6)](07-inputs-and-outputs.md#the-console), [`midi_control` (A)](20-appendix-a-configuration.md#midi_control) |
 | `corner` | [The Overlays (2)](03-vocabulary.md#the-overlays), [`callsign` (C)](22-appendix-c-overlays.md#callsign), [`clock` (C)](22-appendix-c-overlays.md#clock) |
 | `countdown` | [The Overlays (2)](03-vocabulary.md#the-overlays), [`countdown` (C)](22-appendix-c-overlays.md#countdown), [The Matrix (D)](23-appendix-d-compatibility.md#the-matrix) |
 | `cycle_speed` (source) | [`source` (F)](25-appendix-f-live-targets.md#source) |

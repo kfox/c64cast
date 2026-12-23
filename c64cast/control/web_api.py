@@ -92,9 +92,17 @@ from c64cast.app.media_store import (
     MediaTooLarge,
 )
 from c64cast.app.playlist import Playlist
-from c64cast.app.serve import STARTABLE, SessionManager, SessionStatus, StartRequest, SupervisorBusy
+from c64cast.app.serve import (
+    STARTABLE,
+    SessionManager,
+    SessionState,
+    SessionStatus,
+    StartRequest,
+    SupervisorBusy,
+)
 from c64cast.app.session import SessionConfigError
 
+from . import midi_profiles
 from . import screen as screen_mod
 from .auth import (
     LOGIN_PATH,
@@ -106,6 +114,9 @@ from .auth import (
     require_full,
     viewer_limit,
 )
+from .midi_control import MidiControlListener
+from .midi_learn import LearnRefused, MidiLearner, PortUnavailable, SessionGone, ShowState
+from .midi_profiles import ProfileRejected
 from .screen import ScreenFeed, ScreenUnavailable, multipart_frames
 from .transport import COLOR_FIELD_NAMES, write_live_tune_row
 from .web_static import landing_path
@@ -127,6 +138,9 @@ MAX_SCREEN_WATCHERS = 4
 #: Screen streams a viewer token may never take, so the operator can always
 #: watch. See :func:`auth.viewer_limit`.
 FULL_TOKEN_SCREEN_RESERVE = 1
+
+#: A controller profile is at most `midi_profiles.MAX_MAPPINGS` short entries.
+_MAX_MIDI_BODY = 256 * 1024
 
 #: A request factory re-reads the config from disk and validates it, so a
 #: start picks up an edit made since the host launched. Its argument is the
@@ -351,6 +365,16 @@ def _restamp(cfg: Config, rows: Sequence[Mapping[str, Any]]) -> None:
         write_live_tune_row(cfg, row)
 
 
+def _show_state(manager: SessionManager) -> ShowState:
+    status, session = manager.status(), manager.session
+    listener = session.midi_control_listener if session is not None else None
+    return ShowState(
+        epoch=(str(status.state), status.generation),
+        in_transit=status.state not in (SessionState.RUNNING, *STARTABLE),
+        listener=listener if isinstance(listener, MidiControlListener) else None,
+    )
+
+
 def _close_with_app(app: Any, close: Callable[[], None]) -> None:
     """Run `close` once the ASGI host has finished serving `app`, and publish
     it as ``app.state.stop_web_streams`` for a host that has to run it sooner.
@@ -428,7 +452,13 @@ def register_web_routes(
     # One playlist per system, each holding the backend that system's writes go
     # through — and the screen is a property of that same machine.
     screen = ScreenFeed(lambda: {name: pl.api for name, pl in playlists().items()})
-    _close_with_app(app, screen.close)
+    learner = MidiLearner(lambda: _show_state(manager))
+
+    def _close() -> None:
+        screen.close()
+        learner.close()
+
+    _close_with_app(app, _close)
 
     # Built once: ~150 KB of JSON assembled by walking every config dataclass,
     # every scene type and every overlay. It describes the code, not the run, so
@@ -484,7 +514,7 @@ def register_web_routes(
         except ConfigStoreError as e:
             raise _store_error(e) from e
 
-    async def _body(request: Request) -> Mapping[str, Any]:
+    async def _body(request: Request, *, max_bytes: int | None = None) -> Mapping[str, Any]:
         """The optional JSON body of a POST. Absent is not an error — a start
         with no body is a start of whatever the host was launched with.
 
@@ -493,7 +523,7 @@ def register_web_routes(
         `_STORE_STATUS`) protects the *file*, and only ever saw a body the host
         had already buffered whole."""
         try:
-            raw = await read_body(request)
+            raw = await read_body(request, max_bytes=max_bytes)
         except BodyTooLarge as e:
             raise HTTPException(413, str(e)) from e
         if not raw:
@@ -987,6 +1017,62 @@ def register_web_routes(
             return store.patch(ref, edits)
         except ConfigStoreError as e:
             raise _store_error(e) from e
+
+    @app.get("/api/midi")
+    def api_midi(request: Request) -> dict[str, Any]:
+        """The host's MIDI ports and controller profiles. Full token only: a
+        profile names the operator's equipment, and only an operator can edit
+        one."""
+        require_full(request.scope)
+        return midi_profiles.overview(_show_state(manager))
+
+    @app.put("/api/midi/profile")
+    async def api_midi_profile(request: Request) -> dict[str, Any]:
+        body = await _body(request, max_bytes=_MAX_MIDI_BODY)
+        try:
+            name = await asyncio.to_thread(
+                midi_profiles.save, body.get("port"), body.get("mappings"), body.get("feedback")
+            )
+        except ProfileRejected as e:
+            raise HTTPException(422, str(e)) from e
+        log.info("web console: saved MIDI controller profile %s", name)
+        return {"ok": True, "profile": name}
+
+    # A browser polls for what was heard rather than being sent it: every socket
+    # here is one a viewer may read, and the polling is what keeps a session
+    # alive, so a browser that is gone stops one without saying anything.
+    @app.post("/api/midi/learn")
+    async def api_midi_learn(request: Request) -> dict[str, Any]:
+        body = await _body(request, max_bytes=_MAX_MIDI_BODY)
+        port = body.get("port")
+        if not isinstance(port, str) or not port:
+            raise HTTPException(400, "learning needs the name of a MIDI port")
+        try:
+            return await asyncio.to_thread(learner.start, port, borrow=body.get("borrow") is True)
+        except LearnRefused as e:
+            raise HTTPException(409, str(e)) from e
+        except PortUnavailable as e:
+            raise HTTPException(503, str(e)) from e
+
+    @app.post("/api/midi/learn/{session_id}")
+    async def api_midi_learn_poll(session_id: str, request: Request) -> dict[str, Any]:
+        body = await _body(request, max_bytes=_MAX_MIDI_BODY)
+        try:
+            return learner.poll(
+                session_id,
+                finger_off=body.get("finger_off") is True,
+                forget=body.get("forget") is True,
+            )
+        except SessionGone as e:
+            raise HTTPException(404, str(e)) from e
+
+    @app.delete("/api/midi/learn/{session_id}")
+    def api_midi_learn_stop(session_id: str) -> dict[str, Any]:
+        try:
+            learner.stop(session_id)
+        except SessionGone as e:
+            raise HTTPException(404, str(e)) from e
+        return {"ok": True}
 
     def _apply_command(cmd: Mapping[str, Any]) -> bool:
         """Session commands over the socket, falling through to the

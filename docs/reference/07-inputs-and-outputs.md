@@ -399,8 +399,11 @@ pads. Endless encoders are detected by their value pattern and offered as a jog
 control. For a button that sends a `cc`, it works out from what arrives when you
 let go whether the button is momentary or latching, asking you to confirm that
 the button is up when it has to, and sets `latching` to match. It needs the
-`midi` and `wizard` extras, and it runs instead of playback. The User's Guide walks through it, and through finding a control's
-number and writing the entries the wizard does not offer, in
+`midi` and `wizard` extras, and it runs instead of playback.
+
+The browser console's **MIDI** tab, [below](#the-console), edits the same
+profile and offers every action in the vocabulary. The User's Guide walks
+through both, and through writing an entry yourself, in
 [Mapping Your Controller](../guide/08-going-further.md#mapping-your-controller).
 
 `[midi_control].controller_profile` then layers that profile in. `"auto"` picks
@@ -605,11 +608,16 @@ shows those routes answer `503`: the machine is idle, not broken.
 | `PATCH /api/configs/{path}/scenes/{index}` | Reorder a scene |
 | `DELETE /api/configs/{path}/scenes/{index}` | Remove a scene — refused for the last one |
 | `POST /api/configs/{path}/validate` | Check text without saving it — or, with no text, check the file as it stands on disk |
-| `GET /api/introspect` | Every configuration section, scene type, overlay, display mode and live target, as JSON |
+| `GET /api/introspect` | Every configuration section, scene type, overlay, display mode, live target and MIDI action, as JSON |
 | `GET /api/library` | Favorites and recently-launched configurations |
 | `POST /api/library/favorites` | Star or unstar a configuration |
 | `GET /api/media` | Media a `file =` field could name — browsable by kind, with an optional search |
 | `PUT /api/media/{name}` | Upload a file, streamed straight to disk |
+| `GET /api/midi` | The host's MIDI ports, and each controller's saved profile — full token only |
+| `PUT /api/midi/profile` | Save a controller's profile, checked as a configuration's own mappings are |
+| `POST /api/midi/learn` | Start listening to a controller — one browser at a time |
+| `POST /api/midi/learn/{id}` | What was heard so far; polling this keeps the session open |
+| `DELETE /api/midi/learn/{id}` | Stop listening and give the port back |
 | `GET /api/screen` | Which systems can show a picture, without starting anything |
 | `GET /api/screen.png` | One still frame of the machine's actual screen |
 | `GET /api/screen/stream` | The screen as a live `multipart/x-mixed-replace` stream, which one `<img>` renders with no script |
@@ -772,6 +780,25 @@ saved look; arm **SAVE** first and a pad stores the current clip and effect chai
 instead. Everything here drives the same engine a MIDI controller drives — a
 pad tapped in the browser and a pad tapped on the grid are the same launch —
 and an ensemble puts each machine on its own tab, at its own URL.
+
+**MIDI** maps a controller. It lists the MIDI input ports of the machine running
+the host, not of the one showing the page. **Learn** listens to one and shows
+what each press or turn sent: the message type and number, whether a `cc` comes
+from a button, a knob or an endless encoder, and whether a button latches. The
+form then offers every action in [the vocabulary](#the-vocabulary) that the
+control can perform, with that action's fields. The list below it can be edited,
+and **Save** writes the profile `--midi-setup` writes, keeping its pad-light
+settings. A profile that would not load is refused with the reason.
+
+One browser can learn at a time, and the host gives the port back a few seconds
+after that browser stops asking. When the running show holds the controller, the
+console asks first: the show keeps playing but ignores the controller until
+learning stops. `[midi_control]` is read when a show starts, so a saved profile
+takes effect at the next start, and the tab offers a restart. It also says when
+the selected configuration would not use the profile: `enabled` is off,
+`controller_profile` is not `"auto"`, the MIDI port it names is another device,
+or it has mappings of its own, which switch off the shipped defaults.
+A read-only login has no MIDI tab.
 
 The host's **log** sits in a bar along the bottom of every screen, showing the
 last line and opening in place, so a refused save or a scene that failed is

@@ -113,6 +113,6 @@ slot skips to its next quiet scene.
 | Command | Does |
 |---|---|
 | `c64cast --list-devices` | Cameras and audio inputs, with identifiers |
-| `c64cast --midi-setup` | Learn a controller, write a reusable profile |
+| `c64cast --midi-setup` | Learn a controller (or use the console's MIDI tab) |
 | `c64cast --save-settings` | Persist this machine's URL, devices, SID model |
 | `c64cast --doctor --skip-probe` | Check the environment and the config, offline |

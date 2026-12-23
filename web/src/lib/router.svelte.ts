@@ -5,7 +5,7 @@
  * bookmark and a reload that comes back where it was.
  */
 
-export type Screen = "session" | "config" | "live";
+export type Screen = "session" | "config" | "live" | "midi";
 
 interface Route {
   screen: Screen;
@@ -15,7 +15,7 @@ interface Route {
 }
 
 /** The screens that own a path segment. `session` is the root and so has none. */
-const NAMED: readonly Screen[] = ["config", "live"];
+const NAMED: readonly Screen[] = ["config", "live", "midi"];
 
 function parse(pathname: string): Route {
   const parts = pathname.split("/").filter((p) => p !== "");

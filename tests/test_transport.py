@@ -685,8 +685,10 @@ class LoopPresetStoreTests(unittest.TestCase):
 
     def test_corrupt_file_reads_empty(self):
         self.store.path.parent.mkdir(parents=True, exist_ok=True)
-        self.store.path.write_text("not json", encoding="utf-8")
-        self.assertEqual(self.store.load(), {})
+        for raw in (b"not json", b'{"loops": {}, "video": "caf\xe9"}'):
+            with self.subTest(raw=raw):
+                self.store.path.write_bytes(raw)
+                self.assertEqual(self.store.load(), {})
 
     def test_atomic_write_leaves_no_temp_files(self):
         self.store.save(1, 1.0, 2.0)

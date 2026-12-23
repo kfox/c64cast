@@ -12,9 +12,11 @@
   import { configWrites } from "$lib/configWrites.svelte";
   import { drafts } from "$lib/drafts.svelte";
   import { describeError } from "$lib/errorsLogic";
+  import { midiDrafts } from "$lib/midiDrafts.svelte";
   import { Router, type Screen } from "$lib/router.svelte";
   import ConfigScreen from "$lib/screens/Config.svelte";
   import LiveScreen from "$lib/screens/Live.svelte";
+  import MidiScreen from "$lib/screens/Midi.svelte";
   import SessionScreen from "$lib/screens/Session.svelte";
 
   const host = new Console();
@@ -26,13 +28,14 @@
     router.dispose();
   });
 
-  const tabs: { screen: Screen; label: string }[] = [
+  const tabs = $derived<{ screen: Screen; label: string; unsaved?: number }[]>([
     { screen: "session", label: "Session" },
     { screen: "live", label: "Live" },
-    { screen: "config", label: "Editor" },
-  ];
-
-  const unsaved = $derived(drafts.count);
+    { screen: "config", label: "Editor", unsaved: drafts.count },
+    ...(host.readOnly
+      ? []
+      : [{ screen: "midi" as const, label: "MIDI", unsaved: midiDrafts.count }]),
+  ]);
 
   // The one config every tab shares.
   let selectedConfig = $state("");
@@ -123,10 +126,12 @@
           : 'border-transparent text-[var(--ink-dim)] hover:text-[var(--ink)]'}"
       >
         {tab.label}
-        {#if tab.screen === "config" && unsaved > 0}
+        {#if tab.unsaved}
           <span
             class="ms-1 inline-block size-1.5 rounded-full bg-c64-yellow align-middle"
-            title="{unsaved} file{unsaved === 1 ? '' : 's'} with unsaved edits"
+            title="{tab.unsaved} {tab.screen === 'midi' ? 'controller' : 'file'}{tab.unsaved === 1
+              ? ''
+              : 's'} with unsaved edits"
           ></span>
         {/if}
       </button>
@@ -176,6 +181,8 @@
       <ConfigScreen {host} {router} ondeleted={deselect} />
     {:else if router.screen === "live"}
       <LiveScreen {host} {router} />
+    {:else if router.screen === "midi"}
+      <MidiScreen {host} {router} config={selectedConfig} />
     {:else}
       <SessionScreen {host} {router} selected={selectedConfig} onselect={(ref) => (selectedConfig = ref)} />
     {/if}
@@ -186,7 +193,7 @@
     <span aria-hidden="true"> · </span>
     <a
       class="underline underline-offset-2"
-      href="https://kfox.github.io/c64cast/reference/07-inputs-and-outputs/"
+      href="https://kfox.github.io/c64cast/reference/07-inputs-and-outputs.html"
       rel="noreferrer">Documentation</a
     >
   </footer>

@@ -67,6 +67,9 @@ const INTROSPECTION: Introspection = {
     },
   ],
   overlays: [],
+  live_targets: [],
+  midi_actions: [],
+  midi_types: [],
   palette: [],
 };
 
@@ -987,5 +990,25 @@ describe("the suggestions under a scene's file box", () => {
     slow.resolve();
     await settled();
     expect(mediaSuggestions()).toEqual(MUSIC);
+  });
+});
+
+describe("the MIDI tab", () => {
+  const tab = () =>
+    [...document.querySelectorAll("nav button")].find((b) => b.textContent?.includes("MIDI"));
+
+  it("marks unsaved mappings", async () => {
+    const { midiDrafts } = await import("$lib/midiDrafts.svelte");
+    midiDrafts.set("Grid", { mappings: [], feedback: null });
+    await settled();
+    expect(tab()?.querySelector("[title]")?.getAttribute("title")).toBe(
+      "1 controller with unsaved edits",
+    );
+  });
+
+  it("is not offered to a read-only login", async () => {
+    socket.onmessage?.({ data: JSON.stringify({ role: "viewer" }) });
+    await settled();
+    expect(tab()).toBeUndefined();
   });
 });

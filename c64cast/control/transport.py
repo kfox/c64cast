@@ -123,12 +123,8 @@ class JsonSlotStore:
 
     def load(self) -> dict[str, dict[str, Any]]:
         try:
-            raw = self._path.read_text(encoding="utf-8")
-        except OSError:
-            return {}
-        try:
-            data = json.loads(raw)
-        except ValueError:
+            data = json.loads(self._path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
             return {}
         if not isinstance(data, dict):
             return {}
@@ -956,8 +952,25 @@ def slugify_port(port_name: str) -> str:
     return slug[:60] or "controller"
 
 
-def controller_profile_path(port_name: str) -> Path:
-    return paths.controllers_dir() / f"{slugify_port(port_name)}.json"
+def controller_profile_path(port_name: str, base: Path | None = None) -> Path:
+    """The file holding `port_name`'s profile. Different ports can share a slug
+    (every name written without Latin letters or digits does), so a file that
+    already belongs to another port is left to it and the next number taken.
+    The port's own numbered file is looked for first, because the user may have
+    deleted a lower one."""
+    base = base or paths.controllers_dir()
+    slug = slugify_port(port_name)
+    wanted = port_name.lower()
+    for numbered in sorted(base.glob(f"{slug}-*.json")):
+        number = numbered.stem.removeprefix(f"{slug}-")
+        if number.isdecimal() and ControllerProfileStore(numbered).port().lower() == wanted:
+            return numbered
+    path = base / f"{slug}.json"
+    suffix = 2
+    while ControllerProfileStore(path).port().lower() not in ("", wanted):
+        path = base / f"{slug}-{suffix}.json"
+        suffix += 1
+    return path
 
 
 class ControllerProfileStore:
@@ -984,12 +997,8 @@ class ControllerProfileStore:
 
     def _load_raw(self) -> dict[str, Any]:
         try:
-            raw = self._path.read_text(encoding="utf-8")
-        except OSError:
-            return {}
-        try:
-            data = json.loads(raw)
-        except ValueError:
+            data = json.loads(self._path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
             return {}
         return data if isinstance(data, dict) else {}
 
@@ -1020,7 +1029,11 @@ class ControllerProfileStore:
     def save(
         self, port: str, mappings: list[dict[str, Any]], *, feedback: dict[str, Any] | None = None
     ) -> None:
-        payload: dict[str, Any] = {"schema": self.SCHEMA, "port": port, "mappings": mappings}
+        """Replace the port, mappings and feedback, keeping any other key the
+        file already holds."""
+        payload = self._load_raw()
+        payload.pop("feedback", None)
+        payload |= {"schema": self.SCHEMA, "port": port, "mappings": mappings}
         if feedback:
             payload["feedback"] = feedback
         atomic_write_text(self._path, json.dumps(payload, indent=2, sort_keys=True))

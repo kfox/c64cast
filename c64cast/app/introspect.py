@@ -139,6 +139,44 @@ class LiveTargetDoc:
     vocabulary: str = ""
 
 
+@dataclass(frozen=True)
+class MidiFieldDoc:
+    """One key a ``cc_map`` entry takes beside its type, number and action."""
+
+    name: str
+    kind: str  # "int" | "number" | "choice" | "bool" | "target"
+    help: str
+    required: bool = False
+    choices: tuple[object, ...] = ()
+    lo: float | None = None
+    hi: float | None = None
+    default: object = None
+
+
+@dataclass(frozen=True)
+class MidiActionDoc:
+    """One ``[midi_control].cc_map`` action: what it does, which message types
+    may carry it, and the keys it takes."""
+
+    name: str
+    group: str  # picker section
+    help: str
+    types: tuple[str, ...]
+    fields: tuple[MidiFieldDoc, ...]
+    accepts_latching: bool  # on a cc entry
+    hint: str = ""
+
+
+@dataclass(frozen=True)
+class MidiTypeDoc:
+    """One kind of MIDI message a ``cc_map`` entry can match."""
+
+    name: str
+    help: str
+    numbers: tuple[int, ...] = ()  # empty = 0..127
+    number_names: tuple[str, ...] = ()
+
+
 class _Required:
     def __repr__(self) -> str:
         return "<required>"
@@ -668,6 +706,170 @@ def _jsonable(val: object) -> object:
     return str(val)
 
 
+_MIDI_ACTION_HELP: dict[str, tuple[str, str]] = {
+    "pause": ("Show", "Pause the show"),
+    "resume": ("Show", "Resume the show"),
+    "toggle_pause": ("Show", "Pause or resume the show"),
+    "skip": ("Show", "Skip to the next scene"),
+    "cycle_style": ("Show", "Step to the next display style"),
+    "jump": ("Show", "Jump to a scene"),
+    "param": ("Live parameters", "Change a parameter while the scene plays"),
+    "fx_toggle": ("Live parameters", "Switch an effect layer on or off"),
+    "transport.play_pause": ("Video", "Play or pause the video"),
+    "transport.stop": ("Video", "Stop the video, or finish recording a loop"),
+    "transport.loop_toggle": ("Video", "Mark loop start, then its end, then release it"),
+    "transport.rw": ("Video", "Rewind the video"),
+    "transport.ff": ("Video", "Fast-forward the video"),
+    "transport.jog": ("Video", "Scrub through the video with a knob"),
+    "transport.record": ("Video", "Start recording a loop"),
+    "loop_slot": ("Video", "Recall a saved loop; with Stop held, save it"),
+    "clip_launch": ("Performance", "Launch a clip on the beat"),
+    "tempo_tap": ("Performance", "Tap the tempo"),
+    "look_save": ("Performance", "Save the current look"),
+    "look_recall": ("Performance", "Recall a saved look"),
+    "osd.position": ("On-screen display", "Move the on-screen display; press twice to hide it"),
+    "joystick": ("The C64's inputs", "Hold a joystick direction or button"),
+    "mouse_button": ("The C64's inputs", "Hold a mouse button"),
+    "mouse_move": ("The C64's inputs", "Move the mouse along one axis of an XY pad"),
+}
+
+_MIDI_TYPE_HELP = {
+    "cc": "Control change: a knob, a fader or some buttons",
+    "note": "Note: a key or a pad",
+    "pc": "Program change",
+    "mmc": "MMC: a transport button",
+}
+
+_MIDI_MMC_NAMES = {
+    0x01: "Stop",
+    0x02: "Play",
+    0x04: "Fast-forward",
+    0x05: "Rewind",
+    0x06: "Record",
+    0x09: "Pause",
+}
+
+_NEEDS_A_HOLD = (
+    "Holding it to save or clear a loop needs a note or a momentary button, "
+    "since the others never say they were let go."
+)
+_SCRUBS_WHILE_HELD = (
+    "Runs while the control is held. From a latching button, a program change or MMC, "
+    "one press starts it and the next stops it."
+)
+_MIDI_ACTION_HINTS = {
+    "transport.rw": _SCRUBS_WHILE_HELD,
+    "transport.ff": _SCRUBS_WHILE_HELD,
+    "transport.stop": _NEEDS_A_HOLD,
+    "transport.record": _NEEDS_A_HOLD,
+    "clip_launch": (
+        "A gate clip plays while the control is held. From a latching button, "
+        "a program change or MMC, one press starts it and the next ends it."
+    ),
+    "joystick": "Reaches a program that a launcher scene is running.",
+    "mouse_button": "Reaches a program that a launcher scene is running.",
+    "mouse_move": "Reaches a program that a launcher scene is running.",
+}
+
+
+def _midi_action_fields() -> dict[str, tuple[MidiFieldDoc, ...]]:
+    from c64cast.hw.machine_input import JOYSTICK_INPUTS, MOUSE_BUTTONS
+
+    return {
+        "jump": (MidiFieldDoc("scene", "int", "Scene, counting from 0", required=True, lo=0.0),),
+        "param": (MidiFieldDoc("target", "target", "What the control changes", required=True),),
+        "fx_toggle": (
+            MidiFieldDoc("slot", "int", "Effect layer, counting from 0", required=True, lo=0.0),
+        ),
+        "transport.jog": (
+            MidiFieldDoc(
+                "mode",
+                "choice",
+                "rel for an endless encoder, abs for a knob that stops at both ends",
+                choices=("rel", "abs"),
+                default="rel",
+            ),
+        ),
+        "loop_slot": (MidiFieldDoc("slot", "int", "Loop, counting from 1", required=True, lo=1.0),),
+        "clip_launch": (
+            MidiFieldDoc("slot", "int", "Clip, counting from 1", required=True, lo=1.0),
+        ),
+        "look_save": (MidiFieldDoc("slot", "int", "Look, counting from 1", required=True, lo=1.0),),
+        "look_recall": (
+            MidiFieldDoc("slot", "int", "Look, counting from 1", required=True, lo=1.0),
+        ),
+        "joystick": (
+            MidiFieldDoc(
+                "input", "choice", "Direction or button", required=True, choices=JOYSTICK_INPUTS
+            ),
+            MidiFieldDoc("port", "choice", "Control port", choices=(1, 2), default=2),
+        ),
+        "mouse_button": (
+            MidiFieldDoc("input", "choice", "Button", required=True, choices=MOUSE_BUTTONS),
+        ),
+        "mouse_move": (
+            MidiFieldDoc(
+                "axis",
+                "choice",
+                "Axis of the pad",
+                required=True,
+                choices=cfgmod._MIDI_MOUSE_AXIS_CHOICES,
+            ),
+            MidiFieldDoc(
+                "scale",
+                "number",
+                "Pointer movement for each step of the pad",
+                lo=0.0,
+                hi=cfgmod._MIDI_MOUSE_MAX_SCALE,
+                default=cfgmod._MIDI_MOUSE_DEFAULT_SCALE,
+            ),
+            MidiFieldDoc("invert", "bool", "Reverse the direction", default=False),
+        ),
+    }
+
+
+#: Actions that take fewer than every message type.
+_MIDI_ACTION_TYPES: dict[str, tuple[str, ...]] = {
+    "joystick": ("cc", "note"),
+    "mouse_button": ("cc", "note"),
+    "mouse_move": ("cc",),
+}
+
+
+def midi_actions() -> list[MidiActionDoc]:
+    """Every action a ``cc_map`` entry can name, for a mapping form to offer.
+    ``validate_midi_control_cfg`` decides what an entry may hold; a test builds
+    entries from these docs and holds the two to each other."""
+    fields_of = _midi_action_fields()
+    docs = [
+        MidiActionDoc(
+            name=name,
+            group=_MIDI_ACTION_HELP[name][0],
+            help=_MIDI_ACTION_HELP[name][1],
+            types=_MIDI_ACTION_TYPES.get(name, cfgmod._MIDI_CC_TYPE_CHOICES),
+            fields=fields_of.get(name, ()),
+            accepts_latching=name not in cfgmod._MIDI_NO_LATCHING_ACTION_CHOICES,
+            hint=_MIDI_ACTION_HINTS.get(name, ""),
+        )
+        for name in cfgmod._MIDI_ACTION_CHOICES
+    ]
+    groups = list(dict.fromkeys(group for group, _ in _MIDI_ACTION_HELP.values()))
+    return sorted(docs, key=lambda doc: groups.index(doc.group))
+
+
+def midi_types() -> list[MidiTypeDoc]:
+    commands = cfgmod._MIDI_MMC_COMMAND_CHOICES
+    return [
+        MidiTypeDoc(
+            name=name,
+            help=_MIDI_TYPE_HELP[name],
+            numbers=commands if name == "mmc" else (),
+            number_names=tuple(_MIDI_MMC_NAMES[c] for c in commands) if name == "mmc" else (),
+        )
+        for name in cfgmod._MIDI_CC_TYPE_CHOICES
+    ]
+
+
 def _doc_dict(doc: Any) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for f in fields(doc):
@@ -702,6 +904,8 @@ def as_dict() -> dict[str, Any]:
         "overlays": [_doc_dict(o) for o in overlay_docs()],
         "modes": [_doc_dict(m) for m in display_modes()],
         "live_targets": [_doc_dict(t) for t in live_targets()],
+        "midi_actions": [_doc_dict(a) for a in midi_actions()],
+        "midi_types": [_doc_dict(t) for t in midi_types()],
         "palette": palette_swatches(),
     }
 
