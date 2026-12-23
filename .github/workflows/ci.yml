@@ -190,9 +190,10 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: Install dev deps
-        # `web` and `video` for the same reason as the test legs: a skipped
-        # suite reads as uncovered and tanks the codecov patch/project gates.
-        run: uv sync --frozen --no-default-groups --group dev --extra web --extra video
+        # A skipped suite reads as uncovered and tanks the codecov patch/project
+        # gates. `web` and `video` match the test legs; `obs` is only here, so
+        # those legs keep proving the package works without it.
+        run: uv sync --frozen --no-default-groups --group dev --extra web --extra video --extra obs
 
       - name: Coverage
         run: uv run make coverage

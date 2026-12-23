@@ -3,10 +3,16 @@
 # pyright: reportAttributeAccessIssue=false
 from __future__ import annotations
 
+import base64
 import contextlib
+import gc
+import hashlib
 import http.server
+import importlib.util
+import json
 import os
 import socket
+import struct
 import tempfile
 import threading
 import time
@@ -16,7 +22,7 @@ from typing import cast
 from unittest.mock import MagicMock, patch
 
 import numpy as np
-from _fakes import FakeAPI
+from _fakes import FakeAPI, quiet_logging
 
 from c64cast.hw.backend import C64Backend
 from c64cast.scenes.overlays import (
@@ -1308,6 +1314,9 @@ class _FakeOBSClient:
         self._render_skipped = render_skipped
         self.disconnected = False
 
+    def watch(self, watchdog):
+        pass
+
     def get_current_program_scene(self):
         return type("R", (), {"current_program_scene_name": self._scene})()
 
@@ -1334,6 +1343,12 @@ def _obs_overlay(**kw):
 
 
 class OBSStatusTest(unittest.TestCase):
+    def test_availability_follows_whether_the_extra_is_installed(self):
+        import c64cast.scenes.overlays.obs_status as obs
+
+        installed = importlib.util.find_spec("obsws_python") is not None
+        self.assertEqual(obs.OBSWS_AVAILABLE, installed)
+
     def test_construction_requires_extra(self):
         import c64cast.scenes.overlays.obs_status as obs
 
@@ -1472,6 +1487,357 @@ class OBSStatusTest(unittest.TestCase):
         ov.teardown(api=MagicMock(), scene=MagicMock())
         self.assertFalse(ov._poll.is_running())
         self.assertTrue(client.disconnected)
+
+
+class _ObsPeer:
+    """An obs-websocket v5 server on loopback. Each accepted connection is
+    answered by the next entry of `behaviors`, the last one repeating, and sets
+    its entry in `released` once the client has let go of it."""
+
+    def __init__(self, *behaviors):
+        self.behaviors = list(behaviors)
+        self.stop = threading.Event()
+        self.released: list[threading.Event] = []
+        self.connect_request = b""
+        self.auth: str | None = None
+        self.polls = 0
+        self._listener = socket.create_server(("127.0.0.1", 0))
+        self.port = self._listener.getsockname()[1]
+        self._threads = [threading.Thread(target=self._accept, daemon=True)]
+        self._threads[0].start()
+
+    def close(self) -> None:
+        self.stop.set()
+        with contextlib.suppress(OSError):
+            socket.create_connection(("127.0.0.1", self.port), timeout=1.0).close()
+        for thread in self._threads:
+            thread.join()
+        self._listener.close()
+
+    def _accept(self) -> None:
+        while True:
+            conn, _ = self._listener.accept()
+            if self.stop.is_set():
+                conn.close()
+                return
+            behavior = self.behaviors.pop(0) if len(self.behaviors) > 1 else self.behaviors[0]
+            released = threading.Event()
+            self.released.append(released)
+            thread = threading.Thread(
+                target=self._serve, args=(conn, behavior, released), daemon=True
+            )
+            self._threads.append(thread)
+            thread.start()
+
+    def _serve(self, conn, behavior, released) -> None:
+        with conn, contextlib.suppress(OSError):
+            behavior(self, conn)
+        released.set()
+
+    def drip(self, conn, prefix: bytes = b"") -> None:
+        """`prefix`, then a byte per tick until the client hangs up."""
+        conn.sendall(prefix)
+        while not self.stop.wait(0.05):
+            conn.sendall(b"x")
+
+    def flood(self, conn, prefix: bytes) -> None:
+        conn.sendall(prefix)
+        while not self.stop.is_set():
+            conn.sendall(b"x" * 65536)
+
+    def drip_http(self, conn) -> None:
+        self.drip(conn, b"HTTP/1.1 101 Switching Protocols\r\nX-Drip: ")
+
+    def drip_hello(self, conn) -> None:
+        self.upgrade(conn)
+        self.drip(conn, _HUGE_FRAME_HEADER)
+
+    def drip_identified(self, conn) -> None:
+        self.upgrade(conn)
+        self.send(conn, {"op": 0, "d": {"rpcVersion": 1}})
+        self.receive(conn)
+        self.drip(conn, _HUGE_FRAME_HEADER)
+
+    def drip_reply(self, conn) -> None:
+        self.identify(conn)
+        self.receive(conn)
+        self.drip(conn, _HUGE_FRAME_HEADER)
+
+    def drip_second_poll(self, conn) -> None:
+        self.identify(conn)
+        for _ in range(2):
+            self.reply(conn, self.receive(conn))
+        self.receive(conn)
+        self.drip(conn, _HUGE_FRAME_HEADER)
+
+    def drip_close(self, conn) -> None:
+        """Answers a request with nonsense, then drips over the close handshake."""
+        self.identify(conn)
+        self.receive(conn)
+        self.send(conn, [])
+        self.drip(conn, _HUGE_FRAME_HEADER)
+
+    def flood_reply(self, conn) -> None:
+        self.identify(conn)
+        self.receive(conn)
+        self.flood(conn, _HUGE_FRAME_HEADER)
+
+    def close_frame(self, conn) -> None:
+        """Answers a request the way OBS does as it quits, then waits for the
+        client to close the socket."""
+        self.identify(conn)
+        self.receive(conn)
+        conn.sendall(struct.pack("!BBH", 0x88, 2, 1001))
+        conn.settimeout(4.0)
+        while conn.recv(4096):
+            pass
+
+    def refuse_with_a_page(self, conn) -> None:
+        self._read_request(conn)
+        page = b"\x1b[2J\n" + b"x" * 100_000
+        conn.sendall(b"HTTP/1.1 404 Not Found\r\nContent-Length: %d\r\n\r\n" % len(page) + page)
+
+    def behave_with_auth(self, conn) -> None:
+        self.upgrade(conn)
+        self.send(
+            conn,
+            {"op": 0, "d": {"rpcVersion": 1, "authentication": {"salt": "s", "challenge": "c"}}},
+        )
+        self.auth = self.receive(conn)["d"].get("authentication")
+        self.send(conn, {"op": 2, "d": {"negotiatedRpcVersion": 1}})
+        while not self.stop.is_set():
+            self.reply(conn, self.receive(conn))
+
+    def redirect(self, conn) -> None:
+        self._read_request(conn)
+        conn.sendall(f"HTTP/1.1 302 Found\r\nLocation: ws://127.0.0.1:{self.port}\r\n\r\n".encode())
+
+    def behave(self, conn) -> None:
+        self.identify(conn)
+        while not self.stop.is_set():
+            self.reply(conn, self.receive(conn))
+
+    def tunnel_then_behave(self, conn) -> None:
+        self.connect_request = self._read_request(conn)
+        conn.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+        self.behave(conn)
+
+    def identify(self, conn) -> None:
+        self.upgrade(conn)
+        self.send(conn, {"op": 0, "d": {"rpcVersion": 1}})
+        self.receive(conn)
+        self.send(conn, {"op": 2, "d": {"negotiatedRpcVersion": 1}})
+
+    def reply(self, conn, request) -> None:
+        self.polls += request["d"]["requestType"] == "GetStats"
+        data = {
+            "GetCurrentProgramScene": {"currentProgramSceneName": "Live"},
+            "GetStats": {"outputSkippedFrames": 2, "renderSkippedFrames": 3},
+        }[request["d"]["requestType"]]
+        d = {**request["d"], "requestStatus": {"result": True, "code": 100}, "responseData": data}
+        self.send(conn, {"op": 7, "d": d})
+
+    def upgrade(self, conn) -> None:
+        request = self._read_request(conn).decode()
+        key = request.split("Sec-WebSocket-Key: ")[1].split("\r\n")[0]
+        digest = hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()
+        accept = base64.b64encode(digest).decode()
+        conn.sendall(
+            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
+            f"Connection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n".encode()
+        )
+
+    def send(self, conn, message) -> None:
+        payload = json.dumps(message).encode()
+        conn.sendall(struct.pack("!BBH", 0x81, 126, len(payload)) + payload)
+
+    def receive(self, conn):
+        opcode, length = self._read(conn, 2)
+        length &= 0x7F
+        if length == 126:
+            (length,) = struct.unpack("!H", self._read(conn, 2))
+        mask = self._read(conn, 4)
+        payload = bytes(b ^ mask[i % 4] for i, b in enumerate(self._read(conn, length)))
+        if opcode & 0x0F == 0x08:
+            raise ConnectionResetError("the client closed")
+        return json.loads(payload)
+
+    def _read_request(self, conn) -> bytes:
+        request = b""
+        while not request.endswith(b"\r\n\r\n"):
+            request += self._read(conn, 1)
+        return request
+
+    def _read(self, conn, count: int) -> bytes:
+        data = b""
+        while len(data) < count:
+            if not (chunk := conn.recv(count - len(data))):
+                raise ConnectionResetError("the client hung up")
+            data += chunk
+        return data
+
+
+_HUGE_FRAME_HEADER = struct.pack("!BBQ", 0x81, 127, 1 << 40)
+
+
+@unittest.skipUnless(importlib.util.find_spec("obsws_python"), "needs the obs extra (obsws-python)")
+class ObsPeerTest(unittest.TestCase):
+    """The overlay's worker against a real loopback peer that misbehaves."""
+
+    def start(self, *behaviors, deadline_s=0.5, host="127.0.0.1"):
+        import c64cast.scenes.overlays.obs_status as obs
+
+        quiet = quiet_logging()
+        quiet.__enter__()
+        self.addCleanup(quiet.__exit__, None, None, None)
+        for name, value in (
+            ("EXCHANGE_DEADLINE_S", deadline_s),
+            ("CLOSE_DEADLINE_S", 0.5),
+            ("INITIAL_BACKOFF_S", 0.01),
+        ):
+            patcher = patch.object(obs, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        peer = _ObsPeer(*behaviors)
+        ov = _obs_overlay(host=host, port=peer.port, refresh_s=0.01)
+        self.addCleanup(self._join_worker, ov)
+        self.addCleanup(peer.close)
+        self.addCleanup(ov._poll.stop)
+        ov.setup(api=MagicMock(), scene=MagicMock())
+        return ov, peer
+
+    def _join_worker(self, ov) -> None:
+        worker = ov._poll._thread
+        ov._poll.stop()
+        if worker is not None:
+            worker.join()
+
+    def assert_reads(self, ov, lines, seconds=5.0):
+        give_up = time.monotonic() + seconds
+        while ov.compute_strings(t=0.0) != lines and time.monotonic() < give_up:
+            time.sleep(0.01)
+        self.assertEqual(ov.compute_strings(t=0.0), lines)
+
+    def test_a_peer_that_drips_is_dropped_at_the_deadline_and_polled_again(self):
+        for drip in (
+            _ObsPeer.drip_http,
+            _ObsPeer.drip_hello,
+            _ObsPeer.drip_identified,
+            _ObsPeer.drip_reply,
+            _ObsPeer.drip_close,
+        ):
+            with self.subTest(drip=drip.__name__):
+                ov, peer = self.start(drip, _ObsPeer.behave)
+                self.assert_reads(ov, ["OBS OFFLINE"], seconds=3.0)
+                self.assert_reads(ov, ["LIVE", "DROP    5"])
+                self.assertTrue(peer.released[0].wait(2.0), "the socket was left open")
+
+    def test_a_connection_already_polled_is_held_to_the_deadline_again(self):
+        ov, peer = self.start(_ObsPeer.drip_second_poll, _ObsPeer.behave)
+        self.assert_reads(ov, ["LIVE", "DROP    5"])
+        self.assert_reads(ov, ["OBS OFFLINE"], seconds=3.0)
+        self.assertTrue(peer.released[0].wait(2.0), "the socket was left open")
+        self.assert_reads(ov, ["LIVE", "DROP    5"])
+
+    def test_a_dripping_peer_does_not_hold_the_worker_past_teardown(self):
+        ov, peer = self.start(_ObsPeer.drip_reply)
+        while not peer.released:
+            time.sleep(0.01)
+        worker = ov._poll._thread
+        assert worker is not None
+        before = time.monotonic()
+        ov.teardown(api=MagicMock(), scene=MagicMock())
+        self.assertLess(time.monotonic() - before, 2.0)
+        worker.join(3.0)
+        self.assertFalse(worker.is_alive(), "the worker outlived the deadline")
+        self.assertTrue(peer.released[0].wait(2.0), "the socket was left open")
+
+    def test_a_message_past_the_byte_cap_drops_the_connection_before_the_deadline(self):
+        ov, peer = self.start(_ObsPeer.flood_reply, _ObsPeer.behave, deadline_s=30.0)
+        self.assert_reads(ov, ["LIVE", "DROP    5"])
+        self.assertTrue(peer.released[0].wait(2.0), "the socket was left open")
+
+    def test_the_byte_cap_is_per_exchange_not_per_connection(self):
+        from c64cast.scenes.overlays import _obs_client
+
+        # One exchange, the handshake included, is under 1 KiB here.
+        with patch.object(_obs_client, "MAX_EXCHANGE_BYTES", 1024):
+            _, peer = self.start(_ObsPeer.behave)
+            give_up = time.monotonic() + 5.0
+            while peer.polls < 20 and time.monotonic() < give_up:
+                time.sleep(0.01)
+        self.assertGreaterEqual(peer.polls, 20)
+        self.assertEqual(len(peer.released), 1)
+
+    def test_a_connection_the_peer_closes_is_released(self):
+        # websocket-client's object is a reference cycle, so a collection would
+        # close a socket the overlay had only dropped.
+        gc.disable()
+        self.addCleanup(gc.enable)
+        ov, peer = self.start(_ObsPeer.close_frame, _ObsPeer.behave)
+        self.assert_reads(ov, ["LIVE", "DROP    5"])
+        self.assertTrue(peer.released[0].wait(2.0), "the socket was left open")
+
+    def test_a_redirect_is_refused(self):
+        ov, _ = self.start(_ObsPeer.redirect, _ObsPeer.drip_http, deadline_s=30.0)
+        self.assert_reads(ov, ["OBS OFFLINE"], seconds=3.0)
+
+    def test_an_http_proxy_carries_the_connection(self):
+        proxy = _ObsPeer(_ObsPeer.tunnel_then_behave)
+        self.addCleanup(proxy.close)
+        with self.proxied(f"http://user:pw@127.0.0.1:{proxy.port}"):
+            ov, _ = self.start(_ObsPeer.behave, host="obs.invalid")
+            self.assert_reads(ov, ["LIVE", "DROP    5"])
+        self.assertIn(b"CONNECT obs.invalid:", proxy.connect_request)
+        self.assertIn(b"Basic " + base64.b64encode(b"user:pw"), proxy.connect_request)
+
+    def test_a_proxy_that_drips_its_answer_is_dropped_at_the_deadline(self):
+        proxy = _ObsPeer(lambda peer, conn: peer.drip(conn, b"HTTP/1.1 200 "))
+        self.addCleanup(proxy.close)
+        with self.proxied(f"http://127.0.0.1:{proxy.port}"):
+            ov, _ = self.start(_ObsPeer.behave, host="obs.invalid")
+            self.assert_reads(ov, ["OBS OFFLINE"], seconds=3.0)
+        self.assertTrue(proxy.released[0].wait(2.0), "the socket was left open")
+
+    @contextmanager
+    def proxied(self, url):
+        with patch.dict(os.environ, {"http_proxy": url, "HTTP_PROXY": url}):
+            for name in ("no_proxy", "NO_PROXY"):
+                os.environ.pop(name, None)
+            yield
+
+
+@unittest.skipUnless(importlib.util.find_spec("obsws_python"), "needs the obs extra (obsws-python)")
+class ObsConnectLogTest(unittest.TestCase):
+    def poll_once(self, behavior, level):
+        peer = _ObsPeer(behavior)
+        self.addCleanup(peer.close)
+        ov = _obs_overlay(host="127.0.0.1", port=peer.port, password="hunter2")
+        stop = MagicMock()
+        stop.is_set.side_effect = [False, True]
+        with self.assertLogs(level=level) as logs:
+            ov._worker(stop)
+        return ov, peer, "\n".join(logs.output)
+
+    def test_a_failed_connect_is_logged_without_the_password(self):
+        _, _, logged = self.poll_once(lambda peer, conn: None, "DEBUG")
+        self.assertIn("cannot connect to OBS", logged)
+        self.assertNotIn("hunter2", logged)
+
+    def test_the_password_authenticates_without_being_logged(self):
+        ov, peer, logged = self.poll_once(_ObsPeer.behave_with_auth, "DEBUG")
+        self.assertEqual(ov.compute_strings(t=0.0), ["LIVE", "DROP    5"])
+        secret = base64.b64encode(hashlib.sha256(b"hunter2" + b"s").digest())
+        self.assertEqual(
+            peer.auth, base64.b64encode(hashlib.sha256(secret + b"c").digest()).decode()
+        )
+        self.assertNotIn("hunter2", logged)
+
+    def test_a_page_from_the_wrong_server_is_not_logged_whole(self):
+        _, _, logged = self.poll_once(_ObsPeer.refuse_with_a_page, "ERROR")
+        self.assertIn("404 Not Found", logged)
+        self.assertLess(len(logged), 1000)
+        self.assertNotIn("\x1b", logged)
 
 
 if __name__ == "__main__":
