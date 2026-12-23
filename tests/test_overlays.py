@@ -1343,6 +1343,12 @@ def _obs_overlay(**kw):
 
 
 class OBSStatusTest(unittest.TestCase):
+    def test_availability_follows_whether_the_extra_is_installed(self):
+        import c64cast.scenes.overlays.obs_status as obs
+
+        installed = importlib.util.find_spec("obsws_python") is not None
+        self.assertEqual(obs.OBSWS_AVAILABLE, installed)
+
     def test_construction_requires_extra(self):
         import c64cast.scenes.overlays.obs_status as obs
 

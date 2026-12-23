@@ -20,18 +20,11 @@ import threading
 
 from c64cast._pollthread import PollThread
 
-from . import _fetch, register
+from . import _fetch, _obs_client, register
+from ._obs_client import OBSWS_AVAILABLE
 from .corner_text import CornerTextOverlay
 
 log = logging.getLogger(__name__)
-
-try:
-    from . import _obs_client
-
-    OBSWS_AVAILABLE = True
-except ImportError:
-    _obs_client = None
-    OBSWS_AVAILABLE = False
 
 READ_TIMEOUT_S = 2.0
 EXCHANGE_DEADLINE_S = 10.0
@@ -97,7 +90,6 @@ class OBSStatusOverlay(CornerTextOverlay):
         self._poll = PollThread(self._worker, name="obs-status", manual=True, join_timeout=1.0)
 
     def _connect(self):
-        assert _obs_client is not None
         return _obs_client.BoundedReqClient(
             host=self.host, port=self.port, password=self.password, timeout=READ_TIMEOUT_S
         )

@@ -6,7 +6,8 @@ neither library limits how much one message may hold. Here the socket is opened
 under `_fetch.deadline`, which can end any read on it, and stops at
 `MAX_EXCHANGE_BYTES`.
 
-Importing this module needs the ``obs`` extra.
+Without the ``obs`` extra the module still imports, with `OBSWS_AVAILABLE`
+false and nothing in it usable.
 """
 
 from __future__ import annotations
@@ -14,16 +15,29 @@ from __future__ import annotations
 import json
 import logging
 import socket
+from typing import Any
 
-import websocket
-from obsws_python.baseclient import ObsClient
-from obsws_python.reqs import ReqClient
 from urllib3.util import make_headers
-from websocket._url import get_proxy_info, parse_url
 
 from . import _fetch
 
 log = logging.getLogger(__name__)
+
+try:
+    import websocket as _websocket_module
+    import websocket._url as _websocket_url_module
+    from obsws_python import baseclient as _baseclient
+    from obsws_python import reqs as _reqs
+
+    websocket: Any = _websocket_module
+    websocket_url: Any = _websocket_url_module
+    ObsClient: Any = _baseclient.ObsClient
+    ReqClient: Any = _reqs.ReqClient
+    OBSWS_AVAILABLE = True
+except ImportError:
+    websocket = websocket_url = None
+    ObsClient = ReqClient = object
+    OBSWS_AVAILABLE = False
 
 MAX_EXCHANGE_BYTES = 1024 * 1024
 _DEFAULT_PROXY_PORT = 80
@@ -81,8 +95,8 @@ class _BoundedObsClient(ObsClient):
 
 def _open_socket(url: str, timeout: float) -> _CappedSocket:
     # websocket-client honors http_proxy only for a socket it opens itself.
-    host, port, _, is_secure = parse_url(url)
-    proxy_host, proxy_port, proxy_auth = get_proxy_info(host, is_secure)
+    host, port, _, is_secure = websocket_url.parse_url(url)
+    proxy_host, proxy_port, proxy_auth = websocket_url.get_proxy_info(host, is_secure)
     if proxy_host:
         conn = _fetch.WatchedConnection(
             proxy_host, proxy_port or _DEFAULT_PROXY_PORT, timeout=timeout
