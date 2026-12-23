@@ -1272,6 +1272,31 @@ class SetupBarTest(unittest.TestCase):
             bar.show(1.0)
         read.assert_not_called()
 
+    def test_the_bar_keeps_the_registers_until_its_copy_can_be_done(self):
+        def check(machine, mode, bar):
+            events = []
+            write = machine._write
+
+            def spy_write(addr, value):
+                if addr == kawari.VIDEO_MEM_1_VAL:
+                    events.append(("copy", mode._kawari._lock.locked()))
+                write(addr, value)
+
+            def spy_sleep(seconds):
+                self.assertAlmostEqual(seconds, hires.PART_COPY_S, places=2)
+                events.append(("wait", mode._kawari._lock.locked()))
+
+            with (
+                mock.patch.object(machine, "_write", spy_write),
+                mock.patch.object(machine, "flush", lambda: events.append(("flush", True))),
+                mock.patch.object(hires.time, "monotonic", return_value=1.0),
+                mock.patch.object(hires.time, "sleep", spy_sleep),
+            ):
+                bar.show(1.0)
+            self.assertEqual(events, [("copy", True), ("flush", True), ("wait", True)])
+
+        self._on_each_link_and_mode(check)
+
     def test_over_a_teensyrom_the_bar_waits_for_its_copy(self):
         machine = _Machine()
         bar = make_setup_bar(_api(machine), _set_up(machine))
