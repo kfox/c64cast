@@ -1,5 +1,5 @@
 """One bounded HTTP GET for the overlays that poll a remote service (`rss`,
-`weather`).
+`weather`), and the deadline it runs under, which `_obs_client` shares.
 
 `requests`' timeout bounds each socket read, not the response: a peer that
 sends a byte inside every timeout — during the TLS handshake, the status line,
@@ -14,6 +14,7 @@ from __future__ import annotations
 import contextlib
 import socket
 import threading
+from collections.abc import Iterator
 from functools import cache
 from urllib.parse import urljoin
 
@@ -30,7 +31,7 @@ _READ_SIZE = 64 * 1024
 
 
 class BodyLimitExceeded(Exception):
-    """The response ran past `MAX_BODY_BYTES` or `RESPONSE_DEADLINE_S`."""
+    """The peer ran past the exchange's byte cap or its deadline."""
 
 
 def get_body(url: str, *, timeout: float, headers: dict[str, str] | None = None) -> bytes:
@@ -40,28 +41,33 @@ def get_body(url: str, *, timeout: float, headers: dict[str, str] | None = None)
     # The body is asked for uncompressed and read undecoded, so the byte cap
     # bounds what is held: a compressed stream decodes to many times its size.
     headers = {**(headers or {}), "Accept-Encoding": "identity"}
-    watchdog = _Watchdog(RESPONSE_DEADLINE_S)
+    with deadline(RESPONSE_DEADLINE_S, url), requests.Session() as session:
+        adapter = _WatchedAdapter()
+        session.mount("http://", adapter)
+        session.mount("https://", adapter)
+        return _follow(session, url, timeout, headers)
+
+
+@contextlib.contextmanager
+def deadline(seconds: float, peer: str) -> Iterator[Watchdog]:
+    """Shut down every socket this thread opens through `WatchedConnection`, or
+    hands to the yielded watchdog, once `seconds` pass. The block then raises
+    `BodyLimitExceeded`, even if it ended normally: a read that a shutdown ended
+    can look like an early end of the reply."""
+    watchdog = Watchdog(seconds)
     _calls.watchdog = watchdog
+    past_deadline = BodyLimitExceeded(f"{peer}: no complete response within {seconds:g} s")
     try:
-        with requests.Session() as session:
-            adapter = _WatchedAdapter()
-            session.mount("http://", adapter)
-            session.mount("https://", adapter)
-            body = _follow(session, url, timeout, headers)
-    except (requests.RequestException, urllib3.exceptions.HTTPError) as e:
+        yield watchdog
+    except Exception as e:
         if watchdog.fired:
-            raise _past_deadline(url) from e
+            raise past_deadline from e
         raise
     finally:
         _calls.watchdog = None
         watchdog.close()
     if watchdog.fired:
-        raise _past_deadline(url)
-    return body
-
-
-def _past_deadline(url: str) -> BodyLimitExceeded:
-    return BodyLimitExceeded(f"{url}: no complete response within {RESPONSE_DEADLINE_S:g} s")
+        raise past_deadline
 
 
 def _follow(session: requests.Session, url: str, timeout: float, headers: dict[str, str]) -> bytes:
@@ -120,7 +126,7 @@ def _read_capped(raw: urllib3.BaseHTTPResponse, url: str) -> bytes:
     return bytes(body)
 
 
-class _Watchdog:
+class Watchdog:
     def __init__(self, deadline_s: float):
         self.fired = False
         self._lock = threading.Lock()
@@ -161,7 +167,7 @@ def _shutdown(sock: socket.socket) -> None:
 _calls = threading.local()
 
 
-class _WatchedConnection(HTTPConnection):
+class WatchedConnection(HTTPConnection):
     def _new_conn(self) -> socket.socket:
         sock = super()._new_conn()
         _calls.watchdog.watch(sock)
@@ -171,7 +177,7 @@ class _WatchedConnection(HTTPConnection):
 @cache
 def _watched_pool(pool_cls: type[HTTPConnectionPool]) -> type[HTTPConnectionPool]:
     conn_cls = type(
-        pool_cls.ConnectionCls.__name__, (_WatchedConnection, pool_cls.ConnectionCls), {}
+        pool_cls.ConnectionCls.__name__, (WatchedConnection, pool_cls.ConnectionCls), {}
     )
     return type(pool_cls.__name__, (pool_cls,), {"ConnectionCls": conn_cls})
 

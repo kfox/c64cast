@@ -20,26 +20,33 @@ import threading
 
 from c64cast._pollthread import PollThread
 
-from . import register
+from . import _fetch, register
 from .corner_text import CornerTextOverlay
 
 log = logging.getLogger(__name__)
 
 try:
-    import obsws_python as _obsws
+    from . import _obs_client
 
     OBSWS_AVAILABLE = True
 except ImportError:
-    _obsws = None
+    _obs_client = None
     OBSWS_AVAILABLE = False
+
+READ_TIMEOUT_S = 2.0
+EXCHANGE_DEADLINE_S = 10.0
+CLOSE_DEADLINE_S = 3.0
+INITIAL_BACKOFF_S = 1.0
+MAX_BACKOFF_S = 30.0
 
 
 def _disconnect(client) -> None:
     try:
-        # obsws-python's ReqClient has .disconnect() under both v1.x and v2.x.
-        close = getattr(client, "disconnect", None) or getattr(client, "close", None)
-        if close is not None:
-            close()
+        # The close handshake waits for the peer's reply, so it needs a deadline
+        # of its own.
+        with _fetch.deadline(CLOSE_DEADLINE_S, "OBS") as watchdog:
+            client.watch(watchdog)
+            client.disconnect()
     except Exception:
         log.debug("OBS disconnect failed", exc_info=True)
 
@@ -90,12 +97,9 @@ class OBSStatusOverlay(CornerTextOverlay):
         self._poll = PollThread(self._worker, name="obs-status", manual=True, join_timeout=1.0)
 
     def _connect(self):
-        assert _obsws is not None
-        return _obsws.ReqClient(
-            host=self.host,
-            port=self.port,
-            password=self.password or None,
-            timeout=2.0,
+        assert _obs_client is not None
+        return _obs_client.BoundedReqClient(
+            host=self.host, port=self.port, password=self.password, timeout=READ_TIMEOUT_S
         )
 
     def _poll_once(self, client) -> list[str]:
@@ -117,23 +121,27 @@ class OBSStatusOverlay(CornerTextOverlay):
         # when teardown's bounded join gives up lands after teardown has
         # returned, and only this thread is left to close it.
         client = None
-        backoff = 1.0
+        backoff = INITIAL_BACKOFF_S
         try:
             while not stop.is_set():
                 try:
-                    if client is None:
-                        client = self._connect()
-                    lines = self._poll_once(client)
-                    backoff = 1.0
+                    with _fetch.deadline(EXCHANGE_DEADLINE_S, "OBS") as watchdog:
+                        if client is None:
+                            client = self._connect()
+                        else:
+                            client.watch(watchdog)
+                        lines = self._poll_once(client)
+                    backoff = INITIAL_BACKOFF_S
                     with self._lines_lock:
                         self._lines = lines
                 except Exception as e:
                     log.debug("OBS poll failed: %s", e)
                     with self._lines_lock:
                         self._lines = ["OBS OFFLINE"]
-                    _disconnect(client)
-                    client = None
-                    backoff = min(backoff * 2.0, 30.0)
+                    if client is not None:
+                        _disconnect(client)
+                        client = None
+                    backoff = min(backoff * 2.0, MAX_BACKOFF_S)
                 stop.wait(timeout=max(self.poll_interval, backoff))
         finally:
             if client is not None:
