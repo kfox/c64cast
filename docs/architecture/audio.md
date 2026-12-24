@@ -714,6 +714,24 @@ The four geometries sit within a few dB of each other except for the short fade 
 
 The servo leaves the pitch where it was in both modes. Under mhires, the lead overshoots to ~6 KB in the first 10 s and settles within about 20 s. The off-tone windows (260 to 286 Hz) and the low continuity figure under mhires come from the halt gaps chopping the tone, and they are present on origin/main too. The splices cost about 3 points of continuity on top of that, which is the skipped content. Captures through avfoundation run short (68 to 75 s of an 86 s request) whichever tree is running.
 
+## `reu_stream.py` — ReuStream, a streamed soundtrack on the REU pump
+
+With `[audio].use_reu_pump` on, a local file's soundtrack is staged in the REU whole. A network input has no end to stage to, so its sound goes through a 64 KB ring at `REU_MIC_BASE` instead (#828): the demuxer pushes into the streamer's queue as it does for the host-DMA worker, `ReuStream.run` moves the queue into the ring, and a C64-side pump carries it to the `$4000` ring the NMI plays. A link without reads (`profile.supports_read` false) keeps the host-DMA worker, because the clock below is read back.
+
+**The pump** is the tracked staged pump with the governor, less the carry into the bank byte (`REU_STREAM_PUMP_BODY_SUBROUTINE`): the ring fills one 64 KB bank, so the 16-bit source address wraps by itself. It is governed always. `reu_pump_governor = false` is not honored, since the clock needs the pump to stay half a ring ahead of the NMI.
+
+**The clock is read, not counted.** Once a second `read_mic_pump` returns the source tracker, the write head and the NMI's read pointer in one span; the source less the unplayed part of the `$4000` ring is the position the NMI is at. `PlayedEstimate` runs on between readings at the rate it measured over the last 8 s. The mic path's wall clock would not do: the NMI plays 2–3 % slow under video, which on a clip minutes long is seconds of picture ahead of the sound.
+
+**The lead is two seconds** (`LEAD_BYTES`). It is bounded by the picture, not by the ring: the demuxer interleaves, so it has to hold every frame between the newest sound pushed and the sound being heard, and its buffer is 240 frames. For the same reason the queue gets none of the extra depth the host-DMA start asks for.
+
+**Running dry.** The ring ahead of the head always holds silence, so a stalled source is heard as silence rather than as the ring's previous lap. Once the head is too near the NMI for a write to be fetched in time, `_keep_ahead` steps it forward over that silence and records the step as padding, which the clock leaves out: the picture waits with the sound. After the producer's end it is counted as sound instead, so the clock runs on past the track and the scene can end.
+
+**A seek** calls `cut()`, which rewinds the head to the nearest position a write still reaches (`MIN_LEAD_BYTES`, about half a second) and silences what was queued past it. Running dry until the lead is back is the seek's doing and is not counted as an underrun.
+
+**If the pump never arms** the scene plays silent with its clock on the wall's, since a picture slaved to a clock that stands still would freeze.
+
+**Pitch.** The NMI's lost ticks slow the sound and lower it together, so `atempo`, which keeps pitch, would fix half of it. The decoder resamples instead (`tempo_by_rate`, [video-color.md](video-color.md#bitmap--d418-dac-tempo-compensation-tempo_scale)), and the scene follows `ReuStream.measured_drain`. On a U64 a 440 Hz tone in an `mhires` clip measured 428 Hz through the staged pump, which compensates for nothing, and 439–440 Hz through the stream.
+
 ## `audio_handlers.py` — the 6502 machine-code layer
 
 Everything the DAC path uploads to C64 RAM, split out of `audio.py` (2026-08) so the byte arrays and their memory map live apart from the streamer that drives them: the `$C020` NMI DAC routine (`NMI_ROUTINE`), the `$C100` REU pump IRQ handlers (`REU_IRQ_HANDLER`, `REU_IRQ_HANDLER_GOVERNOR`, `REU_IRQ_HANDLER_TRACKED`), the `$C180` tracked pump-body subroutine in its open-loop, governed and mic forms (`REU_PUMP_BODY_SUBROUTINE`, `REU_PUMP_BODY_SUBROUTINE_GOVERNOR`, `REU_MIC_PUMP_BODY_SUBROUTINE`) that both `REU_IRQ_HANDLER_TRACKED` and `modes_irq.py`'s chunked bank-swap dispatchers JSR into, the ring/pump memory-map constants (`RING_BUFFER_*`, the `$C200` tracker slots), the streamer and pump tuning constants, and the pure ring helper `stomp_spans`. The host-side rate controllers that pace the ring moved out to [`audio_servo.py`](#audio_servopy--the-host-side-rate-controllers).

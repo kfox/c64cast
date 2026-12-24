@@ -9,7 +9,7 @@ For end-user configuration see [the Programmer’s Reference Guide](reference/RE
 ## Topic areas
 
 * **[Hardware I/O & transports](architecture/hardware-io.md)** — `hw/backend.py`, `hw/api.py`, `hw/teensyrom_api.py`, `hw/teensyrom_dma.py`, `hw/vic_stream.py`, Startup: BASIC clear-and-loop program, `hw/char_rom.py`, `hw/uci.py`, `hw/kawari.py`, `hw/kawari_composite.py`, `hw/menu_screen.py`, `hw/machine_input.py`
-* **[Audio output](architecture/audio.md)** — `audio/audio.py`, `audio/audio_handlers.py`, `audio/audio_servo.py`, `audio/mic_lead.py`, `audio/sampler.py`, `audio/dsp.py`, `audio/audio_features.py`
+* **[Audio output](architecture/audio.md)** — `audio/audio.py`, `audio/audio_handlers.py`, `audio/audio_servo.py`, `audio/mic_lead.py`, `audio/reu_stream.py`, `audio/sampler.py`, `audio/dsp.py`, `audio/audio_features.py`
 * **[Video input & the color pipeline](architecture/video-color.md)** — `video/video.py`, `video/aspect.py`, `video/modes/`, `video/modes_irq.py`, `video/frame_delta.py`, `video/run_walker.py`, `video/flicker.py`, `video/rolling_palette.py`, `video/palette.py`, `video/shots.py`, `hw/hardware_palette.py`, `video/palette_shots.py`, Framerate pacing & frame-dropping, `video/framebuffer.py`, `video/preview.py`
 * **[Scenes, sources & overlays](architecture/scenes.md)** — `scenes/scenes.py`, Composable scenes, `scenes/overlays/`, `scenes/interstitial.py`, `scenes/backgrounds.py`
 * **[SID playback & the oscilloscope](architecture/sid.md)** — `sid/voice_scope.py`, SID player PRG, `sid/waveform.py`, `sid/sidemu.py`, `sid/sid_host_emu.py`, `sid/sid_panning.py`, `sid/sid_volume.py`, `sid/sid_resolved.py`, `sid/midi_scene.py`, `sid/asid.py`, `sid/asid_scene.py`
@@ -45,6 +45,7 @@ the two lists account for every module in the tree.
 | `audio/audio_servo.py` | [Audio output](architecture/audio.md#audio_servopy--the-host-side-rate-controllers) |
 | `audio/heard_ring.py` | [Audio output](architecture/audio.md#get_recent_samples--what-is-being-heard) |
 | `audio/mic_lead.py` | [Audio output](architecture/audio.md#mic_leadpy--reu-mic-lead-servo) |
+| `audio/reu_stream.py` | [Audio output](architecture/audio.md#reu_streampy--reustream-a-streamed-soundtrack-on-the-reu-pump) |
 | `audio/audio_features.py` | [Audio output](architecture/audio.md#audio_featurespy--audio-input-music-features-reactive-visuals-from-live-input) |
 | `audio/audio_marker.py` | [Audio output](architecture/audio.md#audio_markerpy--the-capture-alignment-marker) |
 | `audio/audio_source.py` | [Audio output](architecture/audio.md#audio_sourcepy--audiofilesource-audio-file-reactive-source) |

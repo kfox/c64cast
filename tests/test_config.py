@@ -11,7 +11,7 @@ import tempfile
 import tomllib
 import unittest
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 from unittest import mock
 
 import numpy as np
@@ -3382,13 +3382,38 @@ class BuildSceneTempoScaleTest(unittest.TestCase):
         self.assertEqual(scene.tempo_scale, 1.0)
 
     def test_reu_pump_bitmap_compensates_a_network_input(self):
-        # Its sound streams over the DAC as with the pump off, so it stretches.
+        # A link the pump's clock cannot be read back over streams it over the
+        # DAC as with the pump off, so it stretches.
         cfg = self._dac_cfg()
         cfg.audio.use_reu_pump = True
         scene = self._scene(cfg, display="mhires", audio=SimpleNamespace(use_reu_pump=True))
         scene.filepath = "https://stub.invalid/clip.mp4"
         scene._take_tempo()
         self.assertEqual(scene.tempo_scale, 0.80)
+
+    def test_a_network_input_streamed_to_the_reu_follows_the_measured_drain(self):
+        from c64cast.scenes import scenes
+
+        cfg = self._dac_cfg()
+        cfg.audio.use_reu_pump = True
+        audio = SimpleNamespace(use_reu_pump=True, can_stream_to_reu=True, measured_drain=None)
+        for display in ("petscii", "mhires"):
+            with self.subTest(display=display):
+                scene = self._scene(cfg, display=display, audio=audio)
+                self.assertFalse(scene.streams_to_reu, "a local file is preloaded")
+                scene.filepath = "https://stub.invalid/clip.mp4"
+                scene._take_tempo()
+                self.assertTrue(scene.streams_to_reu)
+                self.assertEqual(scene.tempo_scale, scenes.REU_STREAM_DRAIN)
+                source = SimpleNamespace(
+                    tempo_scale=scene.tempo_scale, request_tempo_scale=mock.Mock()
+                )
+                scene.source = cast(Any, source)
+                for drain, asked in ((None, []), (0.977, []), (0.969, [mock.call(0.969)])):
+                    audio.measured_drain = drain
+                    scene._follow_drain(20.0, 20.0)
+                    self.assertEqual(source.request_tempo_scale.mock_calls, asked)
+                audio.measured_drain = None
 
     def test_sampler_bitmap_is_off(self):
         # Sampler path (off the C64 bus) never stretches → no compensation.

@@ -47,7 +47,7 @@ sampler_sample_rate = "auto"  # auto
 | **`sampler_sample_rate`**<br>*Type:* `int \| str`<br>*Default:* `'auto'` | Sample rate (Hz) for the Ultimate Audio sampler backend: 1000..48000, or 'auto' (default), chosen with [audio].sampler_bits for what the link to the machine can carry beside video: 44100 (CD quality) on an Ultimate 64, less on the slower link of an Ultimate II+. With sampler_bits set and this 'auto', the fastest of 44100/32000/22050/16000/11025 Hz that fits. The FPGA plays at the nearest divider of the reference clock in [audio].sampler_clock_hz, which is also the resample target — so the quantization is a small constant pitch offset, drift-free. Do not read a 6.25 MHz nominal into this: the shipped default clock is the measured ~6.16 MHz (see sampler_clock_hz), and the divider is computed against whatever that field says. Choices: `auto`. |
 | **`sid_filter_cutoff`**<br>*Type:* `int`<br>*Default:* `0` | SID low-pass cutoff for the PWM carrier voice (0 = disabled). Attenuates the carrier above the audio band. |
 | **`source_alignment_marker`**<br>*Type:* `bool`<br>*Default:* `False` | DEBUG/CAPTURE ONLY: prepend a 100 ms chirp to REU audio as a capture-alignment anchor. Turn OFF for production listening. |
-| **`use_reu_pump`**<br>*Type:* `bool`<br>*Default:* `False` | EXPERIMENTAL: stream video/mic audio from a REU ring (bus-clean) instead of per-write host DMA. Requires REU enabled. |
+| **`use_reu_pump`**<br>*Type:* `bool`<br>*Default:* `False` | EXPERIMENTAL: play video/mic audio from the REU (bus-clean) instead of per-write host DMA. A local video's sound is loaded whole before it starts; a network video's is streamed. Requires REU enabled. |
 
 ## `[audio_features]`
 

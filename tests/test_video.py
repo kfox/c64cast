@@ -781,6 +781,7 @@ def _make_emit_audio_stub(sink: list[np.ndarray], *, tempo_scale: float = 1.0) -
     src.audio_gain = 1.0
     src._tempo_scale = tempo_scale
     src._atempo_graph = None
+    src._tempo_by_rate = False
     return src
 
 
@@ -2852,7 +2853,12 @@ class VideoSceneEndsAudioInputTest(unittest.TestCase):
     def test_the_dac_path_passes_end_input_and_its_epoch(self):
         from c64cast.audio.audio import AudioStreamer
 
-        audio = mock.MagicMock(spec=AudioStreamer, effective_rate=8000.0, use_reu_pump=False)
+        audio = mock.MagicMock(
+            spec=AudioStreamer,
+            effective_rate=8000.0,
+            use_reu_pump=False,
+            can_stream_to_reu=False,
+        )
         source = self._setup(audio)
         source.start.assert_called_once_with(
             audio_push=audio.push_samples,
@@ -5080,6 +5086,47 @@ class TempoRetuneTest(unittest.TestCase):
         src._flush_atempo()
         self.assertAlmostEqual(sum(a.size for a in sink) / 400_000, 0.6, delta=0.01)
 
+    def _tone_through_the_rate_scaler(self, scales: list[float]) -> np.ndarray:
+        import av
+
+        sink: list[np.ndarray] = []
+        src = _make_emit_audio_stub(sink, tempo_scale=scales[0])
+        src._tempo_by_rate = True
+        src.target_sr = self.SR
+        src._atempo_graph, src._atempo_filter = src._new_tempo_stage(scales[0])
+        src._audio_fed_s = src._video_read_s = None
+        src._pts_anchor_target = 0.0
+        t = np.arange(self.SR * 4) / self.SR
+        tone = (8000 * np.sin(2 * np.pi * 400 * t)).astype(np.int16)
+        for i, scale in enumerate(scales):
+            if i:
+                src.request_tempo_scale(scale)
+                with self.assertLogs("c64cast.video.video", level="INFO"):
+                    src._apply_pending_tempo()
+            for start in range(0, tone.size, 1024):
+                frame = av.AudioFrame.from_ndarray(
+                    tone[start : start + 1024].reshape(1, -1), format="s16", layout="mono"
+                )
+                frame.sample_rate = self.SR
+                src._atempo_graph.push(frame)
+                src._drain_atempo()
+        src._flush_atempo()
+        return np.concatenate(sink)
+
+    def _tone_hz(self, samples: np.ndarray) -> float:
+        spectrum = np.abs(np.fft.rfft(samples * np.hanning(samples.size)))
+        return float(spectrum.argmax() * self.SR / samples.size)
+
+    def test_compensating_by_rate_raises_the_pitch_a_slow_sink_lowers(self):
+        out = self._tone_through_the_rate_scaler([0.97])
+        self.assertAlmostEqual(out.size / (self.SR * 4), 0.97, delta=0.001)
+        self.assertAlmostEqual(self._tone_hz(out) * 0.97, 400.0, delta=0.5)
+
+    def test_a_retune_by_rate_loses_no_sound(self):
+        out = self._tone_through_the_rate_scaler([0.97, 0.9])
+        self.assertAlmostEqual(out.size / (self.SR * 4), 0.97 + 0.9, delta=0.002)
+        self.assertAlmostEqual(self._tone_hz(out[-self.SR :]) * 0.9, 400.0, delta=1.0)
+
     def test_a_retune_past_one_atempo_stage_is_refused(self):
         src = self._source([])
         with self.assertRaises(ValueError):
@@ -5190,6 +5237,7 @@ class TempoRetuneMapTest(unittest.TestCase):
         src = _make_demux_source_stub([_FakePacket(frames)])
         src._tempo_scale = 0.88
         src._atempo_graph = object()
+        src._tempo_by_rate = False
         atempo = mock.MagicMock()
         src._atempo_filter = atempo
         src.request_tempo_scale(0.8)
@@ -5242,7 +5290,7 @@ def _link_tempo_scene(link_tempo: float) -> VideoScene:
     tempo is `link_tempo`."""
     api = mock_backend()
     api.dac_pacing.return_value = DacPacing(DEFAULT_DAC_SAMPLE_RATE, link_tempo)
-    audio = mock.MagicMock()
+    audio = mock.MagicMock(can_stream_to_reu=False)
     audio.effective_rate = DEFAULT_DAC_SAMPLE_RATE
     return VideoScene(
         api=api,
@@ -5528,6 +5576,7 @@ class VideoSceneAudioHoldTest(unittest.TestCase):
     def test_the_dac_is_started_held(self):
         audio = mock.create_autospec(AudioStreamer, instance=True)
         audio.use_reu_pump = False
+        audio.can_stream_to_reu = False
         scene = self._setup(audio)
         audio.start_for_external_source.assert_called_once_with(
             hold=True, on_held_full=None, extra_queued_samples=VIDEO_EXTRA_QUEUED_SAMPLES
@@ -5556,6 +5605,7 @@ class VideoSceneAudioHoldTest(unittest.TestCase):
         # sound track sends nothing held it for good.
         audio = mock.create_autospec(AudioStreamer, instance=True)
         audio.use_reu_pump = True
+        audio.can_stream_to_reu = False
         audio.effective_rate = 8000.0
         with (
             mock.patch("c64cast.scenes.scenes.ensure_pyav", return_value=True),

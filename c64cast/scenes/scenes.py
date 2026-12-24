@@ -138,6 +138,13 @@ AV_LAG_LOG_INTERVAL_S = 2.0
 # TEMPO_FOLLOW_MAX_DROP of the starting figure (U64 mhires drains ≈0.79
 # against its 0.88 start).
 TEMPO_FOLLOW_WARMUP_S = 5.0
+# Where a soundtrack streamed to the REU pump starts, until the drain is
+# measured: a U64 at 12 kHz played 0.982 of real time under petscii and 0.973
+# under mhires.
+REU_STREAM_DRAIN = 0.975
+# The stream reads its drain to about 0.1 %, so it is followed closer than
+# the clock's: 0.3 % is 5 cents of pitch.
+REU_STREAM_DEADBAND = 0.003
 # The longest the sound waits for the first frame to be shown. A source that
 # decodes its first frame slower than this plays the sound over a held
 # picture rather than none.
@@ -1824,6 +1831,7 @@ class VideoScene(MediaFileMixin, Scene):
                     decode_target=decode_target,
                     tempo_scale=self._starting_tempo(),
                     tempo_follow=self.tempo_follow,
+                    tempo_by_rate=self.streams_to_reu,
                     audio_url=self.audio_url,
                     on_scan_progress=on_scan_progress,
                 )
@@ -1989,17 +1997,16 @@ class VideoScene(MediaFileMixin, Scene):
             self.source.start(audio_push=None)
         elif has_audio:
             assert isinstance(self.audio, AudioStreamer)
-            self.audio.start_for_external_source(
-                hold=True,
-                on_held_full=on_held_full,
-                extra_queued_samples=VIDEO_EXTRA_QUEUED_SAMPLES,
-            )
-            self._audio_held = True
-            self.source.start(
-                audio_push=self.audio.push_samples,
-                audio_end=self.audio.end_input,
-                audio_epoch=self.audio.current_flush_epoch,
-            )
+            if self._start_dac_stream(self.audio, on_held_full):
+                self._audio_held = True
+                self.source.start(
+                    audio_push=self.audio.push_samples,
+                    audio_end=self.audio.end_input,
+                    audio_epoch=self.audio.current_flush_epoch,
+                )
+            else:
+                self._audio_set_aside, self.audio = self.audio, None
+                self.source.start(audio_push=None)
         else:
             # A sink nothing starts reads 0 for good, and the transport would
             # clock off it.
@@ -2053,15 +2060,6 @@ class VideoScene(MediaFileMixin, Scene):
             )
             return False
         progress.complete("encode")
-        # Bitmap modes already halt the bus in long bursts that cost the NMI
-        # ticks, so their pump DMAs stay short (REU_PUMP_CHUNK_SIZE_HEAVY_BUS);
-        # the CIA #1 latch scales with the chunk, so the byte rate does not
-        # change. Char modes carry no bitmap traffic and keep the default.
-        chunk = (
-            REU_PUMP_CHUNK_SIZE_HEAVY_BUS
-            if isinstance(self.display_mode, BitmapDisplayMode)
-            else None
-        )
         # A mode that installs the bank-swap dispatcher at $0314 (the merged
         # variant JMPs to $C100 on non-raster IRQs) owns that vector, and its
         # installer has already pre-uploaded a JMP $EA31 stub at $C100 covering
@@ -2070,7 +2068,7 @@ class VideoScene(MediaFileMixin, Scene):
         try:
             audio.start_for_reu_staged(
                 audio_4bit,
-                chunk_size=chunk,
+                chunk_size=self._pump_chunk_size(),
                 skip_irq_vector_hook=skip_hook,
                 on_progress=progress.reporter("upload"),
                 hold=True,
@@ -2079,6 +2077,36 @@ class VideoScene(MediaFileMixin, Scene):
             # The streamer logged it and undid its bring-up.
             return False
         self._audio_held = True
+        return True
+
+    def _pump_chunk_size(self) -> int | None:
+        """Bitmap modes already halt the bus in long bursts that cost the NMI
+        ticks, so their pump DMAs stay short; char modes keep the default. The
+        CIA #1 latch scales with the chunk, so the byte rate does not change."""
+        if isinstance(self.display_mode, BitmapDisplayMode):
+            return REU_PUMP_CHUNK_SIZE_HEAVY_BUS
+        return None
+
+    def _start_dac_stream(
+        self, audio: AudioStreamer, on_held_full: Callable[[], None] | None
+    ) -> bool:
+        """Start the DAC on sound the demuxer pushes, held. False when the
+        scene has to play silent instead."""
+        if not self.streams_to_reu:
+            audio.start_for_external_source(
+                hold=True,
+                on_held_full=on_held_full,
+                extra_queued_samples=VIDEO_EXTRA_QUEUED_SAMPLES,
+            )
+            return True
+        try:
+            audio.start_for_reu_stream(
+                chunk_size=self._pump_chunk_size(),
+                skip_irq_vector_hook=reu_pump_skips_irq_hook(self.display_mode),
+                on_held_full=on_held_full,
+            )
+        except PumpInstallError:
+            return False
         return True
 
     def _start_clocks(self) -> None:
@@ -2117,6 +2145,9 @@ class VideoScene(MediaFileMixin, Scene):
         if self.preloads_to_reu:
             self.tempo_scale = 1.0
             self.tempo_follow = False
+        elif self.streams_to_reu:
+            self.tempo_scale = REU_STREAM_DRAIN
+            self.tempo_follow = True
         elif self.tempo_from_link and self.dac_pacing is not None:
             self.tempo_scale = self.dac_pacing.bitmap_tempo
             self.tempo_follow = True
@@ -2127,10 +2158,14 @@ class VideoScene(MediaFileMixin, Scene):
     @property
     def preloads_to_reu(self) -> bool:
         """Whether the soundtrack goes to the REU pump whole, before playback.
-        Not from a network input, which streams its sound as if
-        `[audio].use_reu_pump` were off: the preload reads to an end a live
-        stream never reaches."""
+        Not from a network input: the preload reads to an end a live stream
+        never reaches."""
         return bool(getattr(self.audio, "use_reu_pump", False)) and _is_local_file(self.filepath)
+
+    @property
+    def streams_to_reu(self) -> bool:
+        """Whether the soundtrack goes to the REU pump as it is decoded."""
+        return bool(getattr(self.audio, "can_stream_to_reu", False)) and not self.preloads_to_reu
 
     def _setup_segments(self) -> list[tuple[str, float]]:
         """The SegmentedProgress weights for this scene's blocking setup
@@ -2567,6 +2602,11 @@ class VideoScene(MediaFileMixin, Scene):
         source = self.source
         if not self.tempo_follow or source is None or self.transport.touched:
             return
+        if self.streams_to_reu:
+            drain = getattr(self.audio, "measured_drain", None)
+            if drain is not None and abs(drain - source.tempo_scale) >= REU_STREAM_DEADBAND:
+                self._retune_tempo(source, min(1.0, max(TEMPO_SCALE_MIN, drain)), now)
+            return
         marks = self._drain_marks
         stats = getattr(self.audio, "stats", None)
         if now - self._follow_start < TEMPO_FOLLOW_WARMUP_S or not callable(stats):
@@ -2614,6 +2654,9 @@ class VideoScene(MediaFileMixin, Scene):
         if abs(drain - tempo) < TEMPO_FOLLOW_DEADBAND:
             return
         retuned = min(tempo + TEMPO_FOLLOW_MAX_STEP, max(tempo - TEMPO_FOLLOW_MAX_STEP, drain))
+        self._retune_tempo(source, retuned, now)
+
+    def _retune_tempo(self, source: AVFileSource, retuned: float, now: float) -> None:
         source.request_tempo_scale(retuned)
         self._followed_tempo = retuned
         self._followed_file = self.filepath

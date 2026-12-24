@@ -1133,6 +1133,48 @@ assert REU_MIC_SIZE % REU_PUMP_CHUNK_SIZE == 0, (
     "the mic src wrap resets to REU_MIC_BASE only when a chunk lands exactly on REU_MIC_END"
 )
 
+# The streamed-soundtrack pump: the governed subroutine over the mic's 64 KB
+# REU ring. The governor and the mic's src wrap do not both fit under the
+# $C200 tracker, so the body leaves out the carry into src_hi: the ring is one
+# whole REU bank, and the low 16 bits wrap inside it on their own.
+_SRC_HI_ADVANCE = slice(62, 70)  # LDA src_hi / ADC #$00 / STA src_hi
+assert _TRACKED_PUMP_BODY[_SRC_HI_ADVANCE] == bytes(
+    [
+        0xAD,
+        (_TRK_LO + 2) & 0xFF,
+        _TRK_HI_BYTE,
+        0x69,
+        0x00,
+        0x8D,
+        (_TRK_LO + 2) & 0xFF,
+        _TRK_HI_BYTE,
+    ]
+), "_TRACKED_PUMP_BODY changed: _SRC_HI_ADVANCE no longer cuts the src_hi advance"
+_SRC_HI_ADVANCE_LEN = _SRC_HI_ADVANCE.stop - _SRC_HI_ADVANCE.start
+REU_STREAM_PUMP_BODY_SUBROUTINE = (
+    _TRACKED_GOVERNOR_PREFIX
+    + _TRACKED_PUMP_BODY[: _SRC_HI_ADVANCE.start]
+    + _TRACKED_PUMP_BODY[_SRC_HI_ADVANCE.stop :]
+    + _JMP_GOVERNOR_TEST
+)
+REU_STREAM_PUMP_BODY_SUBROUTINE_CHUNK_OFFSETS = tuple(
+    len(_TRACKED_GOVERNOR_PREFIX)
+    + off
+    - (_SRC_HI_ADVANCE_LEN if off >= _SRC_HI_ADVANCE.stop else 0)
+    for off in _TRACKED_PUMP_BODY_CHUNK_OFFSETS
+)
+_assert_chunk_offsets(
+    REU_STREAM_PUMP_BODY_SUBROUTINE,
+    REU_STREAM_PUMP_BODY_SUBROUTINE_CHUNK_OFFSETS,
+    "REU_STREAM_PUMP_BODY_SUBROUTINE",
+)
+assert REU_PUMP_BODY_SUBROUTINE_ADDR + len(REU_STREAM_PUMP_BODY_SUBROUTINE) <= (
+    REU_AUDIO_SRC_TRACKER_ADDR
+), "stream pump-body subroutine overruns the $C200 tracker"
+assert REU_MIC_SIZE == 0x10000 and REU_MIC_BASE % REU_MIC_SIZE == 0, (
+    "the stream pump's src wraps by itself only over one whole REU bank"
+)
+
 
 # Each voice: gate (bit 0) + pulse waveform (bit 6) + TEST bit locked (bit 3).
 # With test bit held, the oscillator is frozen at zero and the pulse output
