@@ -203,7 +203,10 @@ Commodore's bus at all, and one transfer moves the bytes into main memory.
 | `$E10000` | Bitmap, screen and color staging |
 
 c64cast provisions the REU at 16 MB for a run that needs one and puts the
-original settings back at teardown. Those changes are live and never written to
+original settings back at teardown. An REU you left off stays off when the run
+only wants it for staged video under `"auto"`, and with `[ultimate64].auto_reu =
+false` a smaller one stays small: the parts of the run it cannot hold use plain
+writes instead. Those changes are live and never written to
 flash, so a power cycle reverts them even if teardown is missed.
 
 ### The BASIC Program Underneath
@@ -307,7 +310,7 @@ chooses between them. REU staging wins on a machine that has one, text
 overlays included. Character modes stay on plain writes under `"auto"`, because their dirty cache
 makes a full per-frame transfer a regression.
 
-Any uncertainty — no REU, a failed query, `--skip-probe`, a backend without one
+Any uncertainty — no REU, one too small, a failed query, `--skip-probe`, a backend without one
 — degrades to plain writes, so video never silently freezes.
 
 ## The Write Budget

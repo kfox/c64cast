@@ -262,8 +262,12 @@ class HardwareProfile:
     reu_host_rec: bool = True  # host DMA reaches the REU's registers ($DF00-$DF0A).
     #   False on the TeensyROM, whose REU emulation answers only the 6510's own
     #   bus cycles, so only C64-driven REU transfers work there.
-    reu_size_bytes: int | None = None  # the REU's size as the link reports it;
-    #   None where the link does not (the Ultimate's is provisioned over REST).
+    reu_size_bytes: int | None = None  # the REU's size as the device reports it:
+    #   the TeensyROM's bring-up, or hw_provision.settle_reu on an Ultimate.
+    #   None until one of them has run, and under --skip-probe on an Ultimate.
+    reu_folds_host_writes: bool = False  # a host write wraps at the REU's size,
+    #   as every C64-side transfer does. False on an Ultimate, whose firmware
+    #   stores a REUWRITE at the full 24-bit address whatever "REU Size" says.
     reu_short_chunks: bool = False  # C64-driven REU copies lose NMI ticks at
     #   the usual chunk size on this link, so the bank-swap dispatchers copy in
     #   shorter ones (modes_irq.bank_swap_chunk_size).
@@ -361,6 +365,19 @@ class HardwareProfile:
             max_unanswered_segments=limits.max_unanswered_segments,
             supports_dac_in_bitmap_modes=limits.supports_dac_in_bitmap_modes,
         )
+
+    def reu_bytes_needed(self, start: int, end: int) -> int:
+        """The smallest REU from which the C64 reads back what the host writes
+        to REU offsets `start` up to `end`."""
+        return end - start if self.reu_folds_host_writes else end
+
+    def reu_holds(self, start: int, end: int) -> bool:
+        """Whether there is an REU, and one of at least `reu_bytes_needed`
+        where its size is known."""
+        if not self.supports_reu:
+            return False
+        size = self.reu_size_bytes
+        return size is None or size >= self.reu_bytes_needed(start, end)
 
     def staged_bitmap_drain(self, mode: str) -> float | None:
         """The fraction of real time the `$D418` DAC's clock advances at while
@@ -490,6 +507,7 @@ TEENSYROM_PROFILE = HardwareProfile(
     supports_sampler=False,  # no FPGA PCM sampler (Ultimate-only feature)
     reu_bus_clean=False,
     reu_host_rec=False,
+    reu_folds_host_writes=True,
     writes_are_acked=True,  # every write returns Ack/Fail -> flush ~free
     kernal_irq_intact=True,
     write_transport="tr_serial",

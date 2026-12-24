@@ -177,6 +177,11 @@ def slot_size_for_chips(n_chips: int) -> int:
     return ((raw + _SLOT_ALIGN - 1) // _SLOT_ALIGN) * _SLOT_ALIGN
 
 
+def ring_end_for_chips(n_chips: int) -> int:
+    """The REU offset past the last slot of a ring carrying ``n_chips`` chips."""
+    return RING_BASE + RING_SLOTS * slot_size_for_chips(n_chips)
+
+
 def _wait_units_for_cycles(wait_cycles: int) -> int:
     """Convert a 0x30 recipe wait (C64 cycles) to on-C64 delay-loop units."""
     if wait_cycles <= 0:

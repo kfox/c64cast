@@ -841,18 +841,20 @@ Routes video pushes through the REU. Tri-state `true | false | "auto"`, default 
 
 **Resolution.** `scene_factory.resolve_use_reu_staged(setting, display, reu_available)` resolves per scene's display mode at build time. `"auto"` yields True only when *both* hold:
 
-1. The mode is a bitmap mode (`_REU_BITMAP_MODES` = hires, hires_edges, mhires).
-2. The startup probe confirmed the REU is on.
+1. The mode is a bitmap mode (`_REU_BITMAP_MODES` = hires, hires_edges, mhires, dmcm).
+2. The startup probe confirmed an REU that holds the staging slots.
 
 Char modes (petscii, blank) stay on host-DMA under auto, because their delta cache makes a full per-frame REU→main DMA a net regression.
 
 **Text overlays take the REU path too.** A buffer-painting overlay (`overlays.paints_into_buffers`) folds fine high-contrast glyphs into the bitmap, and a bank-swap flip that lands past vblank makes the bottom rows shimmer. The dispatchers flip inside the raster window (see [the two REU pipelines](#the-two-reu-pipelines)), so the glyphs render as crisply as on the host-DMA page flip — hardware-confirmed on `hires` and `mhires` — and `"auto"` does not look at overlays.
 
-Explicit `true`/`false` ignore the probe.
+Explicit `false` ignores the probe. Explicit `true` is turned into `false`, with a warning, by `session._coerce_reu_staged_for_backend` when the probe found the REU off or too small; under `--skip-probe` on an Ultimate it is honored unprobed.
 
-**Where `reu_available` comes from.** Computed once in `session._resolve_reu_available` — gated on `"auto"` and `api.profile.supports_reu`; a REU whose size the link reported (the TeensyROM's bring-up, which `--skip-probe` does not skip) stages when it holds `REU_VIDEO_BITMAP_SPAN`, otherwise the answer needs a probe (not `--skip-probe`) via `hw_provision.reu_is_enabled` — then stashed on `SystemStack.reu_available` and threaded through `scenes_from_config`/`build_scene`, including SIGHUP/control-plane reloads and ensemble-follower rebuilds. A `display = "random"` slideshow stores the raw tri-state plus `reu_available` and re-resolves per concrete mode at each setup.
+**Where `reu_available` comes from.** Computed once in `session._resolve_reu_available` — gated on `"auto"` and on an REU whose size is known and holds the staging slots (`modes_irq.reu_stages_bitmap`). The size is `HardwareProfile.reu_size_bytes`, from the TeensyROM's bring-up (which `--skip-probe` does not skip) or, on an Ultimate, from `hw_provision.settle_reu`, which reads the REU settings back after `provision_reu` has changed them. The verdict is then stashed on `SystemStack.reu_available` and threaded through `scenes_from_config`/`build_scene`, including SIGHUP/control-plane reloads and ensemble-follower rebuilds. A `display = "random"` slideshow stores the raw tri-state plus `reu_available` and re-resolves per concrete mode at each setup.
 
-Any uncertainty — no REU, a failed query, `--skip-probe` on an Ultimate, a non-REU backend — degrades to host-DMA, so video never silently freezes.
+Any uncertainty — no REU, a failed query, an unrecognized size, `--skip-probe` on an Ultimate, a non-REU backend — degrades to host-DMA, so video never silently freezes.
+
+**How large the REU must be depends on the link.** On an Ultimate the firmware stores a REUWRITE at the full 24-bit address whatever "REU Size" says, while a transfer the C64 starts wraps at that size. With the size below the slots' addresses the two disagree, and the C64 copies memory the host never wrote: noise on screen, with nothing to tell the host. So the REU has to reach the last slot's address (`REU_VIDEO_TOP`), which of the firmware's sizes only 16 MB does. The TeensyROM wraps host writes too, so there it has to cover only the slots' span. `HardwareProfile.reu_holds(start, end)` answers for either through `reu_folds_host_writes`, and the audio pump and the ASID ring ask it as well.
 
 #### The two REU pipelines
 

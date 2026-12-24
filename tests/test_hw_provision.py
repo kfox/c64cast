@@ -12,12 +12,14 @@ import os
 import tempfile
 import textwrap
 import unittest
+from dataclasses import replace
 from unittest import mock
 
 import requests
 
 from c64cast.app import config as cfgmod
 from c64cast.hw import hw_provision
+from c64cast.hw.backend import ULTIMATE_PROFILE, HardwareProfile
 
 
 def _write(path: str, body: str) -> None:
@@ -32,54 +34,6 @@ def _load(toml: str, suffix: str = ".toml") -> cfgmod.LoadResult:
         path = os.path.join(tmp, "single" + suffix)
         _write(path, toml)
         return cfgmod.load_master(path)
-
-
-class ReuIsEnabledHelperTest(unittest.TestCase):
-    """hw_provision.reu_is_enabled() — the cli build_stack uses this to resolve
-    the [video].use_reu_staged "auto" setting. True/False on a clean read, None
-    on any failure or unrecognized shape (treated as "not available" upstream)."""
-
-    def _api(self, *, json_value=None, get_side_effect=None):
-        api = mock.MagicMock()
-        api.base_url = "http://fake"
-        if get_side_effect is not None:
-            api.session.get.side_effect = get_side_effect
-        else:
-            resp = mock.MagicMock()
-            resp.json.return_value = json_value
-            resp.raise_for_status = mock.MagicMock()
-            api.session.get.return_value = resp
-        return api
-
-    def _section(self, status):
-        return {
-            "C64 and Cartridge Settings": {"RAM Expansion Unit": status, "REU Size": "16 MB"},
-            "errors": [],
-        }
-
-    def test_enabled_true(self):
-        api = self._api(json_value=self._section("Enabled"))
-        self.assertIs(hw_provision.reu_is_enabled(api), True)
-
-    def test_disabled_false(self):
-        api = self._api(json_value=self._section("Disabled"))
-        self.assertIs(hw_provision.reu_is_enabled(api), False)
-
-    def test_query_failure_none(self):
-        import requests
-
-        api = self._api(get_side_effect=requests.Timeout("read timeout"))
-        self.assertIsNone(hw_provision.reu_is_enabled(api))
-
-    def test_unrecognized_shape_none(self):
-        api = self._api(json_value=["unexpected"])
-        self.assertIsNone(hw_provision.reu_is_enabled(api))
-
-
-class _FakeProfile:
-    def __init__(self, supports_reu: bool = True, supports_config: bool = True) -> None:
-        self.supports_reu = supports_reu
-        self.supports_config = supports_config
 
 
 class _FakeApi:
@@ -97,7 +51,7 @@ class _FakeApi:
         put_error: Exception | None = None,
     ) -> None:
         self.base_url = "http://fake"
-        self.profile = _FakeProfile(supports_reu)
+        self.profile: HardwareProfile = replace(ULTIMATE_PROFILE, supports_reu=supports_reu)
         self.put_calls: list[tuple[str, str, str]] = []
         self._put_error = put_error
         self.session = mock.MagicMock()
@@ -169,7 +123,7 @@ class ProvisionReuTest(unittest.TestCase):
     def test_provisioned_size_holds_every_video_staging_slot(self):
         from c64cast.video.modes_irq import REU_VIDEO_TOP
 
-        provisioned = hw_provision._REU_SIZE_BYTES[hw_provision.REU_PROVISION_SIZE]
+        provisioned = hw_provision.REU_SIZE_BYTES[hw_provision.REU_PROVISION_SIZE]
         self.assertLess(REU_VIDEO_TOP, provisioned)
 
     def test_skipped_when_auto_reu_off(self):
@@ -189,8 +143,8 @@ class ProvisionReuTest(unittest.TestCase):
         self.assertEqual(api.put_calls, [])
 
     def test_skipped_without_hard_opt_in(self):
-        """use_reu_staged = "auto" is NOT a hard requirement (it self-heals to
-        host-DMA double-buffer), so it must not trigger provisioning.
+        """use_reu_staged = "auto" is NOT a hard requirement (it falls back to
+        the host-DMA double-buffer), so it never turns a disabled REU on.
 
         backend = "dac" isolates this from the sampler path (which IS a hard
         REU reason — covered by ProvisionSamplerTest in test_sampler.py)."""
@@ -218,7 +172,7 @@ class ProvisionReuTest(unittest.TestCase):
     def test_skipped_on_reu_backend_without_rest_config(self):
         # A TeensyROM running REU emulation has an REU but no REST config API.
         api = _FakeApi(reu_status="Disabled", reu_size="2 MB")
-        api.profile.supports_config = False
+        api.profile = replace(api.profile, supports_config=False)
         self.assertIsNone(hw_provision.provision_reu(api, _cfg(_PUMP_TOML)))
         self.assertEqual(api.put_calls, [])
         api.session.get.assert_not_called()
@@ -258,6 +212,146 @@ class ProvisionReuTest(unittest.TestCase):
             restore = hw_provision.provision_reu(api, _cfg(_PUMP_TOML))
         self.assertIsNone(restore)
         self.assertEqual(api.put_calls, [])
+
+
+def _muted_toml(scenes: str, *, ultimate64: str = "", more: str = "") -> str:
+    return f"""
+        [ultimate64]
+        url = "http://fake"
+        {ultimate64}
+        [audio]
+        enabled = false
+        [playlist]
+        interleave_videos = false
+        {more}
+        {scenes}
+    """
+
+
+_MUTED_VIDEO = """[[scenes]]
+        type = "video"
+        display = "mhires"
+        file = "x.mp4"
+"""
+_GROWN = [("C64 and Cartridge Settings", "REU Size", "16 MB")]
+
+
+class GrowReuForAutoStagingTest(unittest.TestCase):
+    """`use_reu_staged = "auto"` with an REU that is on but smaller than the
+    staging slots' addresses: the C64 would copy memory the host never wrote."""
+
+    def _puts(
+        self, toml: str, *, reu_status: str = "Enabled", reu_size: str
+    ) -> list[tuple[str, str, str]]:
+        fake = _FakeApi(reu_status=reu_status, reu_size=reu_size)
+        self.restore = hw_provision.provision_reu(fake, _cfg(toml))
+        return fake.put_calls
+
+    def test_a_small_reu_is_grown_and_its_size_kept_for_the_restore(self):
+        with self.assertLogs("c64cast.hw.hw_provision", level="INFO") as logs:
+            self.assertEqual(self._puts(_muted_toml(_MUTED_VIDEO), reu_size="512 KB"), _GROWN)
+        self.assertEqual(self.restore, {"REU Size": "512 KB"})
+        self.assertIn("use_reu_staged", logs.output[0])
+
+    def test_a_disabled_reu_stays_disabled(self):
+        toml = _muted_toml(_MUTED_VIDEO)
+        self.assertEqual(self._puts(toml, reu_status="Disabled", reu_size="512 KB"), [])
+
+    def test_a_size_it_could_not_restore_is_left_alone(self):
+        self.assertEqual(self._puts(_muted_toml(_MUTED_VIDEO), reu_size="3 MB"), [])
+
+    def test_auto_reu_off_leaves_the_size_alone(self):
+        toml = _muted_toml(_MUTED_VIDEO, ultimate64="auto_reu = false")
+        self.assertEqual(self._puts(toml, reu_size="512 KB"), [])
+
+    def test_only_a_run_that_would_stage_a_bitmap_grows_it(self):
+        generative = """[[scenes]]
+        type = "generative"
+        source = "plasma"
+        display = "{}"
+        audio_source = "{}"
+        file = "x.sid"
+        """
+        slideshow = """[[scenes]]
+        type = "slideshow"
+        display = "random"
+        file = "x"
+        """
+        petscii = """[[scenes]]
+        type = "webcam"
+        display = "petscii"
+        """
+        cases = {
+            "bitmap generative": (_muted_toml(generative.format("mhires", "none")), _GROWN),
+            "random slideshow": (_muted_toml(slideshow), _GROWN),
+            "char mode": (_muted_toml(petscii), []),
+            "mcm": (_muted_toml(generative.format("mcm", "none")), []),
+            "SID audio": (_muted_toml(generative.format("mhires", "sid")), []),
+            "staging off": (
+                _muted_toml(_MUTED_VIDEO, more="[video]\nuse_reu_staged = false"),
+                [],
+            ),
+            "flicker blend": (
+                _muted_toml(_MUTED_VIDEO, more='[color]\nflicker_tolerance = "subtle"'),
+                [],
+            ),
+        }
+        for name, (toml, puts) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(self._puts(toml, reu_size="512 KB"), puts)
+
+    def test_interleaved_videos_count_as_bitmap_scenes(self):
+        toml = _muted_toml("""[[scenes]]
+        type = "webcam"
+        display = "petscii"
+        """).replace("interleave_videos = false", "interleave_videos = true")
+        self.assertEqual(self._puts(toml, reu_size="512 KB"), _GROWN)
+
+
+class SettleReuTest(unittest.TestCase):
+    """The profile says what the machine's REU is after provisioning."""
+
+    def _profile(
+        self,
+        *,
+        skip_probe: bool = False,
+        reu_status: str | None = "Enabled",
+        reu_size: str | None = "16 MB",
+    ) -> HardwareProfile:
+        fake = _FakeApi(reu_status=reu_status, reu_size=reu_size)
+        cfg = cfgmod.Config()
+        cfg.debug.skip_probe = skip_probe
+        hw_provision.settle_reu(fake, cfg)
+        return fake.profile
+
+    def test_an_enabled_reu_reports_its_size(self):
+        profile = self._profile(reu_size="512 KB")
+        self.assertTrue(profile.supports_reu)
+        self.assertEqual(profile.reu_size_bytes, 512 << 10)
+
+    def test_a_disabled_reu_is_no_reu(self):
+        with self.assertLogs("c64cast.hw.hw_provision", level="INFO") as logs:
+            profile = self._profile(reu_status="Disabled")
+        self.assertFalse(profile.supports_reu)
+        self.assertIn("RAM Expansion Unit", logs.output[0])
+
+    def test_an_unknown_state_or_size_is_no_reu(self):
+        for status, size in ((None, "16 MB"), ("Enabled", None), ("Enabled", "3 MB")):
+            with (
+                self.subTest(status=status, size=size),
+                self.assertLogs("c64cast.hw.hw_provision", level="WARNING"),
+            ):
+                self.assertFalse(self._profile(reu_status=status, reu_size=size).supports_reu)
+
+    def test_skip_probe_leaves_the_profile_alone(self):
+        self.assertEqual(self._profile(skip_probe=True, reu_size="512 KB"), ULTIMATE_PROFILE)
+
+    def test_a_link_without_rest_config_is_left_alone(self):
+        api = _FakeApi(reu_status="Disabled")
+        api.profile = replace(api.profile, supports_config=False)
+        hw_provision.settle_reu(api, cfgmod.Config())
+        self.assertTrue(api.profile.supports_reu)
+        api.session.get.assert_not_called()
 
 
 class RestoreReuTest(unittest.TestCase):

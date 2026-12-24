@@ -5,7 +5,7 @@
 firmware has switched off, they enable it LIVE + VOLATILE (never saved to
 flash, so even a missed restore reverts on power-cycle) and hand back the
 originals for the matching `restore_*` at teardown. The read-side helpers
-resolve the "auto" settings (`reu_is_enabled` for [video].use_reu_staged,
+resolve the "auto" settings (`settle_reu` for [video].use_reu_staged,
 `sampler_is_available` for [audio].backend), and `wants_reu`/`wants_sampler`/
 `wants_audio` are the single statement of which config shapes need each
 feature — doctor's probes import them, so the `--doctor` report and the provisioner can never disagree about
@@ -21,6 +21,7 @@ See docs/architecture/hardware-io.md#hw_provisionpy--live-reu--sampler-auto-prov
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import logging
 from collections.abc import Mapping, Sequence
@@ -105,7 +106,7 @@ def wants_reu(
     if cfg.audio.use_reu_pump:
         reasons.append("[audio].use_reu_pump = true")
     # Only an EXPLICIT `use_reu_staged = true` is a hard REU requirement: the
-    # default "auto" self-heals to host-DMA when the REU is off, so it must not
+    # default "auto" falls back to host DMA when the REU is off, so it must not
     # make the doctor demand one. `is True` excludes the truthy "auto" string.
     if cfg.video.use_reu_staged is True:
         reasons.append("[video].use_reu_staged = true")
@@ -138,7 +139,7 @@ REU_SIZE_FIELD = "REU Size"
 # reu_size[]) → capacity in bytes. c64cast's highest REU offset is the video
 # staging region near 14 MB (modes_irq.REU_VIDEO_TOP = $E4F3E7), and 16 MB
 # is FPGA-backed, so the provisioner always sizes to max.
-_REU_SIZE_BYTES: dict[str, int] = {
+REU_SIZE_BYTES: dict[str, int] = {
     "128 KB": 128 << 10,
     "256 KB": 256 << 10,
     "512 KB": 512 << 10,
@@ -158,7 +159,7 @@ def read_reu_config(api: object) -> tuple[bool | None, str | None]:
     absent (an unrecognized firmware shape) — i.e. "can't tell". ``size_label``
     is the raw "REU Size" string (e.g. ``"2 MB"``) or None. Reuses the shared
     `fetch_config_section` normalizer so it tracks firmware response-shape
-    variants identically to `reu_is_enabled`."""
+    variants identically to the other probes."""
     section, _data, err = fetch_config_section(
         api, REU_CONFIG_CATEGORY, field_hint=REU_ENABLED_FIELD
     )
@@ -182,7 +183,7 @@ def reu_bytes(api: object) -> int | None:
     enabled, size = read_reu_config(api)
     if not enabled:
         return None
-    return _REU_SIZE_BYTES.get(size or "")
+    return REU_SIZE_BYTES.get(size or "")
 
 
 def provision_reu(api: object, cfg: Config) -> dict[str, str] | None:
@@ -198,14 +199,14 @@ def provision_reu(api: object, cfg: Config) -> dict[str, str] | None:
         TeensyROM's REU is a menu setting),
       * a probe must be allowed (not ``--skip-probe`` — we never write config we
         can't first read back to restore),
-      * the config must HARD-require the REU (`wants_reu`: ``use_reu_pump`` or
-        an explicit ``use_reu_staged = true`` — the same condition that makes
-        doctor's ``_probe_reu_status`` demand the REU). The default
-        ``use_reu_staged = "auto"`` is left alone: it self-heals to the
-        host-DMA double-buffer path (also tear-free) without mutating the
-        user's machine config.
+      * the config must either HARD-require the REU (`wants_reu`, the same
+        condition that makes doctor's ``_probe_reu_status`` demand it), or have
+        a scene the default ``use_reu_staged = "auto"`` stages
+        (`scene_factory.stages_a_bitmap`).
 
-    Enables the REU if off and grows it to 16 MB if smaller. The change is NOT
+    A hard requirement enables the REU if off and grows it to 16 MB if smaller.
+    "auto" only grows one that is already on: with the REU off it falls back to
+    the host-DMA page flip, which is tear-free too. The change is NOT
     saved to flash, so it reverts on the next power-cycle even if teardown's
     restore never runs. Best-effort: a REST failure logs a warning and returns
     whatever was changed so far (so teardown still restores it)."""
@@ -222,11 +223,17 @@ def provision_reu(api: object, cfg: Config) -> dict[str, str] | None:
         cfg, dac_in_bitmap_modes=getattr(profile, "supports_dac_in_bitmap_modes", True)
     )
     if not wants:
-        return None
+        from c64cast.app.scene_factory import stages_a_bitmap
+
+        if not stages_a_bitmap(cfg):
+            return None
+        reasons = ['bitmap scenes under [video].use_reu_staged = "auto"']
 
     import requests
 
     enabled, cur_size = read_reu_config(api)
+    if not wants and not (enabled and cur_size in REU_SIZE_BYTES):
+        return None
     if enabled is None:
         log.warning(
             "auto_reu: config needs the REU (%s) but the U64's REU state could "
@@ -244,8 +251,8 @@ def provision_reu(api: object, cfg: Config) -> dict[str, str] | None:
             return restore or None
         restore[REU_ENABLED_FIELD] = "Disabled"
 
-    cur_bytes = _REU_SIZE_BYTES.get(cur_size or "", 0)
-    if cur_bytes < _REU_SIZE_BYTES[REU_PROVISION_SIZE]:
+    cur_bytes = REU_SIZE_BYTES.get(cur_size or "", 0)
+    if cur_bytes < REU_SIZE_BYTES[REU_PROVISION_SIZE]:
         try:
             api.put_config_item(  # type: ignore[attr-defined]
                 REU_CONFIG_CATEGORY, REU_SIZE_FIELD, REU_PROVISION_SIZE
@@ -285,20 +292,40 @@ def restore_reu(api: object, restore: dict[str, str] | None) -> None:
             log.info("auto_reu: restored U64 %s = %s", fieldname, value)
 
 
-def reu_is_enabled(api: object) -> bool | None:
-    """Query the Ultimate's REU enable state over REST.
+def settle_reu(api: object, cfg: Config) -> None:
+    """Fold the REU an Ultimate reports into its profile, as the TeensyROM's
+    bring-up does for its own: `supports_reu` only with an REU that is on and
+    whose size was read, and that size. Run after `provision_reu`, so it is the
+    machine's answer that decides what may use the REU, not the PUT's success.
 
-    Returns True/False when the firmware reports it, or None when the query
-    failed or the response shape was unrecognized. Used by session.build_stack to
-    resolve the [video].use_reu_staged "auto" setting — a None (can't tell) is
-    treated as "not available" there so auto degrades to host-DMA rather than
-    staging into a REU that might be off (which would silently freeze video)."""
-    section, _data, err = fetch_config_section(
-        api, REU_CONFIG_CATEGORY, field_hint=REU_ENABLED_FIELD
+    A `--skip-probe` run leaves the profile alone, its size unknown."""
+    profile = getattr(api, "profile", None)
+    if profile is None or not getattr(profile, "supports_config", False):
+        return
+    if cfg.debug.skip_probe:
+        return
+    enabled, label = read_reu_config(api)
+    size = REU_SIZE_BYTES.get(label or "") if enabled else None
+    api.profile = dataclasses.replace(  # type: ignore[attr-defined]
+        profile, supports_reu=size is not None, reu_size_bytes=size
     )
-    if err is not None or not section:
-        return None
-    return section.get(REU_ENABLED_FIELD) == "Enabled"
+    if enabled is None:
+        log.warning(
+            "could not read the Ultimate's REU state, so REU-staged video, the REU "
+            "audio pump and the buffered ASID player are not used"
+        )
+    elif not enabled:
+        log.info(
+            "the Ultimate's REU is off, so video stays on host DMA; turn it on at "
+            "F2 -> C64 and Cartridge Settings -> RAM Expansion Unit to stage bitmap "
+            "scenes through it"
+        )
+    elif size is None:
+        log.warning(
+            "the Ultimate reports an unrecognized REU size (%r), so REU-staged video, "
+            "the REU audio pump and the buffered ASID player are not used",
+            label,
+        )
 
 
 # Ultimate Audio FPGA PCM sampler ($DF20-$DFFF). The $DF20 I/O map lives in
@@ -969,8 +996,6 @@ def resolve_system(cfg: Config, api: object) -> None:
     timing and a disagreement is warned about, because every timing constant
     in the run derives from this one field.
     """
-    import dataclasses
-
     from .backend import resolve_host_sid_model
 
     profile = getattr(api, "profile", None)

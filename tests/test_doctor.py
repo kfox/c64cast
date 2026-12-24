@@ -766,7 +766,7 @@ class ReuStatusProbeTest(unittest.TestCase):
     Catches the silent-failure mode where REU is off at the U64 — staged
     audio plays silence, staged video stays unchanged."""
 
-    def _patch_connectivity_to_reu_status(self, loaded, status: str):
+    def _patch_connectivity_to_reu_status(self, loaded, status: str, size: str = "16 MB"):
         """Drive _probe_connectivity end-to-end with mocks. Returns the
         Diagnostics. `status` is the value the REST endpoint should return
         for "RAM Expansion Unit". Wire shape matches Ultimate firmware
@@ -776,7 +776,7 @@ class ReuStatusProbeTest(unittest.TestCase):
         fake_response.json.return_value = {
             "C64 and Cartridge Settings": {
                 "RAM Expansion Unit": status,
-                "REU Size": "16 MB",
+                "REU Size": size,
             },
             "errors": [],
         }
@@ -785,6 +785,23 @@ class ReuStatusProbeTest(unittest.TestCase):
         with _fake_ultimate_api() as api_instance:
             api_instance.session.get.return_value = fake_response
             return doctor.validate_load_result(loaded, probe_u64=True)
+
+    def test_a_reu_too_small_to_stage_in_is_not_reported_as_ready(self):
+        for auto_reu, level, says in (("true", "ok", "will grow"), ("false", "warn", "fall back")):
+            with self.subTest(auto_reu=auto_reu):
+                loaded = _load(f"""
+                    [ultimate64]
+                    url = "http://fake"
+                    auto_reu = {auto_reu}
+                    [video]
+                    use_reu_staged = true
+                    [[scenes]]
+                    type = "blank"
+                """)
+                diags = self._patch_connectivity_to_reu_status(loaded, "Enabled", "512 KB")
+                (reu,) = [d for d in diags if d.subject.endswith("(REU)")]
+                self.assertEqual(reu.level, level)
+                self.assertIn(says, reu.message)
 
     def test_no_reu_request_skips_reu_probe(self):
         """Default config (no REU opt-in) must not run the REU REST query.
@@ -874,7 +891,7 @@ class ReuStatusProbeTest(unittest.TestCase):
         self.assertEqual(len(reu), 1)
         self.assertEqual(reu[0].level, "error", "REU disabled + opt-in + auto_reu off = error")
         self.assertIn("Disabled", reu[0].message)
-        self.assertIn("silently", reu[0].message)
+        self.assertIn("fall back to host DMA", reu[0].message)
         self.assertIsNotNone(reu[0].hint)
         assert reu[0].hint is not None  # narrow for type checker
         self.assertIn("auto_reu", reu[0].hint)

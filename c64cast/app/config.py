@@ -543,20 +543,22 @@ class Ultimate64Cfg:
             "C64CAST_DMA_PASSWORD env var over committing it here."
         },
     )
-    # Auto-provision the U64's REU for runs that hard-require it ([audio].use_reu_pump
-    # or an explicit [video].use_reu_staged = true, the same condition --doctor
-    # checks): PUT "RAM Expansion Unit" = Enabled + "REU Size" = 16 MB over the REST
-    # config API at startup, LIVE and VOLATILE (never saved to flash), restored at
-    # teardown. use_reu_staged = "auto" is left alone — it self-heals to host-DMA
-    # double-buffer. No effect without an REU (TeensyROM) or under --skip-probe (we
-    # never write config we can't first read back).
+    # Auto-provision the U64's REU over the REST config API at startup, LIVE and
+    # VOLATILE (never saved to flash), restored at teardown. A run that hard-requires
+    # it (hw_provision.wants_reu, the condition --doctor checks) gets
+    # "RAM Expansion Unit" = Enabled + "REU Size" = 16 MB; one whose bitmap scenes only
+    # stage under use_reu_staged = "auto" gets an REU that is already on grown to
+    # 16 MB. No effect without an REU (TeensyROM) or under --skip-probe (we never write
+    # config we can't first read back).
     auto_reu: bool = field(
         default=True,
         metadata={
-            "help": "Auto-enable + size the U64 REU (live, volatile, restored at "
-            "teardown) for runs that hard-require it ([audio].use_reu_pump or "
-            "explicit [video].use_reu_staged = true). Removes the manual F2 "
-            "enable step. false = manage the REU yourself. No effect on no-REU "
+            "help": "Auto-enable + size (16 MB) the U64 REU (live, volatile, "
+            "restored at teardown) for runs that hard-require it, such as "
+            "[audio].use_reu_pump, sampler audio or an explicit "
+            "[video].use_reu_staged = true. For bitmap scenes under "
+            'use_reu_staged = "auto", grows an REU that is already on but never '
+            "turns one on. false = manage the REU yourself. No effect on no-REU "
             "backends or under --skip-probe."
         },
     )
@@ -632,10 +634,11 @@ class VideoCfg:
     #
     # Tri-state — true | false | "auto" (default):
     #   * "auto" stages bitmap modes only, and only when the startup probe confirms
-    #     the REU is Enabled; char modes stay on host DMA (the delta cache makes
-    #     staging a net regression). Falls back to false whenever the REU can't be
-    #     confirmed, so video never silently freezes.
-    #   * true forces staging on for every mode that supports it; false forces it off.
+    #     an REU that holds the staging slots (16 MB on an Ultimate); char modes stay
+    #     on host DMA (the delta cache makes staging a net regression). Falls back to
+    #     false whenever that can't be confirmed, so video never silently freezes.
+    #   * true turns staging on for every mode that supports it, unless the probe
+    #     finds the REU off or too small (logged); false forces it off.
     # Resolved per-scene at build time (scene_factory.resolve_use_reu_staged). Pairs
     # with [audio].use_reu_pump on bitmap modes (the bank-swap installer picks a
     # merged $0314 dispatcher); petscii/blank drive the REU controller from the host,
@@ -646,9 +649,10 @@ class VideoCfg:
         metadata={
             "help": 'REU bank-swap double-buffer for video push. "auto" (default) '
             "stages bitmap modes (hires/mhires) and dmcm when the startup probe finds "
-            "the U64's REU enabled, leaving char modes on the cheaper "
-            "host-DMA path; true forces it on for every mode, false off. "
-            "auto silently falls back to host-DMA when REU isn't confirmed. "
+            "an REU large enough (16 MB on an Ultimate, see [ultimate64].auto_reu), "
+            "leaving char modes on the cheaper host-DMA path; true turns it on for "
+            "every mode, false off. Both auto and true fall back to host-DMA, with a "
+            "log line, when the REU is off or too small. "
             "With [audio].use_reu_pump on, petscii and blank scenes stay on "
             "host-DMA even when true (logged): their REU push and the audio "
             "pump would both drive the REU controller."

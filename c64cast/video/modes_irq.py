@@ -162,17 +162,16 @@ REU_VIDEO_TOP = (
     - 1
 )
 
-# The REU bytes the bitmap staging slots span. A REU smaller than this wraps
-# one slot's address onto another's, since a REU transfer's address wraps at
-# the REU's size.
-REU_VIDEO_BITMAP_SPAN = REU_VIDEO_TOP - REU_VIDEO_BITMAP_BASE + 1
+
+def reu_bytes_to_stage_bitmap(profile: HardwareProfile) -> int:
+    """The smallest REU the bitmap staging slots work in on `profile`'s link.
+    One that holds them holds the char modes' REU_VIDEO_SCREEN_BASE too."""
+    return profile.reu_bytes_needed(REU_VIDEO_BITMAP_BASE, REU_VIDEO_TOP + 1)
 
 
 def reu_stages_bitmap(profile: HardwareProfile) -> bool:
-    """Whether `profile`'s REU can hold the bitmap staging slots: it has one,
-    and where the link reports its size, the slots fit in it."""
-    size = profile.reu_size_bytes
-    return profile.supports_reu and (size is None or size >= REU_VIDEO_BITMAP_SPAN)
+    """Whether `profile`'s REU can hold the bitmap staging slots."""
+    return profile.reu_holds(REU_VIDEO_BITMAP_BASE, REU_VIDEO_TOP + 1)
 
 
 # C64-side bank-swap raster IRQ handler. Lives at $C500 (audio_handlers.py owns

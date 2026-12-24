@@ -212,7 +212,7 @@
         },
         "auto_reu": {
           "type": "boolean",
-          "description": "Auto-enable + size the U64 REU (live, volatile, restored at teardown) for runs that hard-require it ([audio].use_reu_pump or explicit [video].use_reu_staged = true). Removes the manual F2 enable step. false = manage the REU yourself. No effect on no-REU backends or under --skip-probe.",
+          "description": "Auto-enable + size (16 MB) the U64 REU (live, volatile, restored at teardown) for runs that hard-require it, such as [audio].use_reu_pump, sampler audio or an explicit [video].use_reu_staged = true. For bitmap scenes under use_reu_staged = \"auto\", grows an REU that is already on but never turns one on. false = manage the REU yourself. No effect on no-REU backends or under --skip-probe.",
           "default": true
         },
         "sid_model": {
@@ -256,7 +256,7 @@
             "boolean",
             "string"
           ],
-          "description": "REU bank-swap double-buffer for video push. \"auto\" (default) stages bitmap modes (hires/mhires) and dmcm when the startup probe finds the U64's REU enabled, leaving char modes on the cheaper host-DMA path; true forces it on for every mode, false off. auto silently falls back to host-DMA when REU isn't confirmed. With [audio].use_reu_pump on, petscii and blank scenes stay on host-DMA even when true (logged): their REU push and the audio pump would both drive the REU controller.",
+          "description": "REU bank-swap double-buffer for video push. \"auto\" (default) stages bitmap modes (hires/mhires) and dmcm when the startup probe finds an REU large enough (16 MB on an Ultimate, see [ultimate64].auto_reu), leaving char modes on the cheaper host-DMA path; true turns it on for every mode, false off. Both auto and true fall back to host-DMA, with a log line, when the REU is off or too small. With [audio].use_reu_pump on, petscii and blank scenes stay on host-DMA even when true (logged): their REU push and the audio pump would both drive the REU controller.",
           "default": "auto"
         },
         "double_buffer": {
