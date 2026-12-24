@@ -1024,7 +1024,7 @@ def resolve_system(cfg: Config, api: object) -> None:
                 "frame-rate and clock constant depends on it).",
                 why,
             )
-        cfg.ultimate64.system = live or "NTSC"
+        cfg.override_for_run("ultimate64", "system", live or "NTSC")
     elif live is not None and live != configured:
         log.warning(
             "[ultimate64].system = %s but the machine's %s says %s timing. "

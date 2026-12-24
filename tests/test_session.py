@@ -31,6 +31,7 @@ from c64cast.app import profiler as profiler_mod
 from c64cast.app import scene_factory, session
 from c64cast.app.playlist import Playlist
 from c64cast.audio.audio import AudioStreamer
+from c64cast.hw import hw_provision
 from c64cast.hw.backend import TEENSYROM_PROFILE, ULTIMATE_PROFILE
 from c64cast.scenes.scenes import WebcamScene
 from c64cast.video.modes import MultiHiresDisplayMode
@@ -298,7 +299,6 @@ class BuildSessionTest(unittest.TestCase):
             self.assertIs(call.kwargs["stop_event"], sess.stop_event)
 
     def test_each_session_resolves_its_own_host_palette(self):
-        from c64cast.hw import hw_provision
         from c64cast.video import palette as pal
 
         before = pal.C64_PALETTE_BGR.copy(), pal.active_host_palette_name()
@@ -1024,7 +1024,7 @@ class UltimateReuDecisionTest(unittest.TestCase):
                 self.assertIs(cfg.audio.use_reu_pump, kept)
 
 
-class SaveKeepsTheConfiguredReuSettingsTest(unittest.TestCase):
+class SaveKeepsTheConfiguredSettingsTest(unittest.TestCase):
     """A save from the C64 menu or live-tune writes the running Config over the
     show file, which must not carry the fallbacks of the machine it ran on."""
 
@@ -1072,6 +1072,14 @@ class SaveKeepsTheConfiguredReuSettingsTest(unittest.TestCase):
         with self.assertLogs("c64cast", level="INFO"):
             session._coerce_reu_for_transport(cfg, midi)
         self.assertIs(self._saved(cfg).audio.use_reu_pump, True)
+
+    def test_the_timing_auto_resolves_to_is_not_saved(self):
+        cfg = cfgmod.Config()
+        cfg.debug.skip_probe = True
+        with self.assertLogs("c64cast", level="INFO"):
+            hw_provision.resolve_system(cfg, mock.MagicMock(profile=ULTIMATE_PROFILE))
+        self.assertEqual(cfg.ultimate64.system, "NTSC")
+        self.assertEqual(self._saved(cfg).ultimate64.system, "auto")
 
 
 class BuildStackDacCurveTest(unittest.TestCase):
