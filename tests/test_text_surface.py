@@ -65,14 +65,6 @@ class CharTextSurfaceTest(unittest.TestCase):
         self.assertEqual(list(screen[base : base + 3]), [1, 2, 3])
         self.assertEqual(list(color[base : base + 3]), [7, 7, 7])
 
-    def test_draw_chars_false_only_colors(self):
-        screen = np.full(1000, 0x20, dtype=np.uint8)
-        color = np.zeros(1000, dtype=np.uint8)
-        surf = CharTextSurface(screen, color)
-        surf.paint_run(0, 0, np.array([5, 6], dtype=np.uint8), fg=3, bg=0, draw_chars=False)
-        self.assertEqual(list(screen[0:2]), [0x20, 0x20])  # untouched
-        self.assertEqual(list(color[0:2]), [3, 3])
-
     def test_per_cell_fg_array(self):
         screen = np.zeros(1000, dtype=np.uint8)
         color = np.zeros(1000, dtype=np.uint8)

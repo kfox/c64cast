@@ -1884,7 +1884,7 @@
                       },
                       "bg_color": {
                         "type": "string",
-                        "description": "Cell background color, or 'none' to leave the scene showing through.",
+                        "description": "Cell background color, or 'none' to leave the scene showing through the spaces.",
                         "default": "black"
                       }
                     },
@@ -1937,7 +1937,7 @@
                       },
                       "bg_color": {
                         "type": "string",
-                        "description": "Cell background color, or 'none' to leave the scene showing through.",
+                        "description": "Cell background color, or 'none' to leave the scene showing through the spaces.",
                         "default": "black"
                       },
                       "refresh_s": {
@@ -1994,7 +1994,7 @@
                       },
                       "bg_color": {
                         "type": "string",
-                        "description": "Cell background color, or 'none' to leave the scene showing through.",
+                        "description": "Cell background color, or 'none' to leave the scene showing through the spaces.",
                         "default": "black"
                       },
                       "refresh_s": {
@@ -2152,7 +2152,7 @@
                       },
                       "bg_color": {
                         "type": "string",
-                        "description": "Cell background color, or 'none' to leave the scene showing through.",
+                        "description": "Cell background color, or 'none' to leave the scene showing through the spaces.",
                         "default": "black"
                       },
                       "refresh_s": {
@@ -2215,7 +2215,7 @@
                       },
                       "bg_color": {
                         "type": "string",
-                        "description": "Cell background color, or 'none' to leave the scene showing through.",
+                        "description": "Cell background color, or 'none' to leave the scene showing through the spaces.",
                         "default": "black"
                       },
                       "refresh_s": {
@@ -2471,7 +2471,7 @@
                       },
                       "bg_color": {
                         "type": "string",
-                        "description": "Cell background color, or 'none' to leave the scene showing through.",
+                        "description": "Cell background color, or 'none' to leave the scene showing through the spaces.",
                         "default": "black"
                       },
                       "refresh_minutes": {

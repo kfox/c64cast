@@ -20,8 +20,8 @@ from c64cast.hw.c64 import SCREEN
 from c64cast.scenes.text_surface import corner_origin as _surface_corner_origin
 from c64cast.video.palette import C64_COLORS, resolve_color
 
-from . import SC_SPACE, Overlay, art_to_screen, register
-from .corner_text import VALID_CORNERS, corner_origin
+from . import Overlay, art_to_screen, register
+from .corner_text import VALID_CORNERS, corner_origin, paint_block, resolve_background
 
 log = logging.getLogger(__name__)
 
@@ -111,12 +111,7 @@ class LogoOverlay(Overlay):
         self.row = row
         self.col = col
         self.fg = resolve_color(fg_color, default=C64_COLORS["white"])
-        self._show_through = str(bg_color).lower() == "none"
-        self.bg = (
-            C64_COLORS["black"]
-            if self._show_through
-            else resolve_color(bg_color, default=C64_COLORS["black"])
-        )
+        self.bg = resolve_background(bg_color)
         if self._placeholder:
             self.lines = _placeholder_art(file)
         else:
@@ -140,7 +135,7 @@ class LogoOverlay(Overlay):
             raise ValueError(
                 f"logo: cols {self._col}..{self._col + self._w - 1} don't fit in 0..{SCREEN_W - 1}"
             )
-        self._encoded = [art_to_screen(ln) for ln in self.lines]
+        self._encoded = [np.frombuffer(art_to_screen(ln), dtype=np.uint8) for ln in self.lines]
 
     def compose(self, buffers: dict, scene, t: float) -> None:
         surface = buffers["text"]
@@ -153,10 +148,4 @@ class LogoOverlay(Overlay):
             )
         else:
             col, row = self._col, self._row
-        for i, encoded in enumerate(self._encoded):
-            row_chars = np.frombuffer(encoded, dtype=np.uint8)
-            if not self._show_through:
-                surface.paint_run(row + i, col, row_chars, self.fg, self.bg)
-                continue
-            for x in np.flatnonzero(row_chars != SC_SPACE):
-                surface.paint_run(row + i, col + int(x), row_chars[x : x + 1], self.fg, self.bg)
+        paint_block(surface, col, row, self._encoded, self.fg, self.bg)

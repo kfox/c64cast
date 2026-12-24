@@ -303,7 +303,7 @@ class ScrollingTextTest(unittest.TestCase):
         class _TwentyColumns:
             cols, rows = 20, 25
 
-            def paint_run(self, row, col, codes, fg, bg, *, draw_chars=True):
+            def paint_run(self, row, col, codes, fg, bg):
                 self.codes = bytes(codes)
 
         ov = ScrollingTextOverlay(
@@ -1137,6 +1137,19 @@ class WeatherFetchTest(_RemotePeerTest):
                     self.assertLogs("c64cast.scenes.overlays.weather", level="WARNING"),
                 ):
                     self.assertTrue(self.finishes_within(ov._poll_once, 5.0))
+
+
+class CornerTextBackgroundTest(unittest.TestCase):
+    def test_no_background_draws_the_text_and_keeps_the_scene_in_the_spaces(self):
+        from c64cast.scenes.overlays.callsign import CallsignOverlay
+
+        for bg_color in ("none", "None"):
+            with self.subTest(bg_color=bg_color):
+                ov = CallsignOverlay(text="A B", corner="top-left", bg_color=bg_color)
+                buffers = _make_buffers()
+                buffers["screen"][:] = 0x51
+                ov.compose(buffers, scene=MagicMock(), t=0.0)
+                self.assertEqual(bytes(buffers["screen"][0:4]), bytes([0x01, 0x51, 0x02, 0x51]))
 
 
 class LogoTest(unittest.TestCase):

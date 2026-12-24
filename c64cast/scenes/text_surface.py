@@ -69,17 +69,13 @@ class TextSurface(Protocol):
         codes: np.ndarray,
         fg: int | np.ndarray,
         bg: int,
-        *,
-        draw_chars: bool = True,
     ) -> None:
         """Paint a horizontal run of cells at (row, col).
 
         ``codes`` is a 1-D array of C64 screen codes (one per cell). ``fg`` is
         the FG color index for glyph "on" pixels — a scalar or a per-cell
-        array. ``bg`` is the cell background ("off" pixels). ``draw_chars``
-        False means "recolor only, leave the underlying glyph" (honored by the
-        char surface; bitmap surfaces have no underlying glyph and always
-        rasterize). Out-of-grid cells are clipped."""
+        array. ``bg`` is the cell background ("off" pixels). Out-of-grid cells
+        are clipped."""
         ...
 
 
@@ -125,8 +121,6 @@ class CharTextSurface:
         codes: np.ndarray,
         fg: int | np.ndarray,
         bg: int,
-        *,
-        draw_chars: bool = True,
     ) -> None:
         codes = np.asarray(codes, dtype=np.uint8)
         clipped = _clip_run(row, col, codes, _as_fg_array(fg, codes.shape[0]), self.cols, self.rows)
@@ -135,8 +129,7 @@ class CharTextSurface:
         c0, codes, fg_arr = clipped
         base = row * self.cols + c0
         n = codes.shape[0]
-        if draw_chars:
-            self._screen[base : base + n] = codes
+        self._screen[base : base + n] = codes
         self._color[base : base + n] = fg_arr & _NIBBLE
 
 
@@ -159,8 +152,6 @@ class HiresTextSurface:
         codes: np.ndarray,
         fg: int | np.ndarray,
         bg: int,
-        *,
-        draw_chars: bool = True,
     ) -> None:
         codes = np.asarray(codes, dtype=np.uint8)
         clipped = _clip_run(row, col, codes, _as_fg_array(fg, codes.shape[0]), self.cols, self.rows)
@@ -207,8 +198,6 @@ class MHiresTextSurface:
         codes: np.ndarray,
         fg: int | np.ndarray,
         bg: int,
-        *,
-        draw_chars: bool = True,
     ) -> None:
         codes = np.asarray(codes, dtype=np.uint8)
         clipped = _clip_run(row, col, codes, _as_fg_array(fg, codes.shape[0]), self.cols, self.rows)
