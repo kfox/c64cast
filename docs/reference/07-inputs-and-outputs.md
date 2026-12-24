@@ -64,7 +64,8 @@ closed with SPACE again. Changes apply live, so the screen behind the panel is
 the preview.
 
 While the menu is open the C= / CTRL / SHIFT controls are suspended and the
-cursor keys drive the menu instead. On exit with unsaved changes,
+cursor keys drive the menu instead, except that C= still ends a pause started
+from somewhere else. On exit with unsaved changes,
 `prompt_to_save` decides whether you are offered the chance to write them back
 into the configuration you launched from; `false` applies them to the running
 scene and never persists, which is what a convention stand wants.

@@ -813,7 +813,7 @@ class Playlist:
         between: a cut (`request_jump(skip_interstitial=True)`), a clip
         launch, a broadcast follower, a single-scene lap, reload or resume,
         and a pause, whose idle on the TeensyROM keeps the machine running
-        and needs the keyboard scan for its resume hold. Without it a
+        and needs the keyboard scan for the press that resumes. Without it a
         teardown that left CIA #1 masked keeps the keyboard dead through
         every scene that never hooks an IRQ of its own.
         No drain, because a clip launch is quantized to the beat: a

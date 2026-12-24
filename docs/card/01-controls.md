@@ -14,7 +14,8 @@ request, a pad and a gesture are indistinguishable downstream.
 | <kbd>SPACE</kbd>, with `[menu].enabled` | Open the on-C64 menu | — |
 
 Chords resolve rather than combine: C= plus CTRL is a pause, and SHIFT
-alongside either is ignored. Under a `launcher` scene the program owns the
+alongside either is ignored. On an Ultimate, a paused SID, MIDI, ASID or
+`launcher` scene resumes on C= only, not <kbd>SPACE</kbd>. Under a `launcher` scene the program owns the
 keyboard, so none of these keys does anything until it ends. The menu needs `[menu].enabled`, a backend that can
 read memory, and takes the cursor keys while it is open.
 

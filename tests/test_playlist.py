@@ -1126,7 +1126,7 @@ class PlaylistTest(unittest.TestCase):
         self.assertEqual(api.writes, [])
 
     def test_a_pause_releases_a_leaked_raster_irq_before_it_idles(self):
-        # The TeensyROM's idle does not reset, and the resume hold needs SCNKEY.
+        # The TeensyROM's idle does not reset, and the press that resumes needs SCNKEY.
         scenes = [FakeScene("A", frames_until_done=10_000_000), FakeScene("B")]
         api = FakeApi()
         stop = threading.Event()
