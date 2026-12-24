@@ -288,6 +288,15 @@ def media_error_text(e: Any) -> str:
     return str(e)
 
 
+def log_media_failure(logger: logging.Logger, msg: str, path: str, e: Exception) -> None:
+    """`msg`, which names the media `path` once, from an ``except`` block: with
+    the traceback, unless its last line would carry the URL."""
+    if av is not None and isinstance(e, av.error.FFmpegError):
+        logger.error(f"{msg} (%s)", media_log_name(path), media_error_text(e))
+    else:
+        logger.exception(msg, media_log_name(path))
+
+
 _EXPIRED_SIGNATURE_ADVICE = (
     "For a URL resolved from a "
     "page (YouTube and friends), an expired signature is the likeliest cause: the "
@@ -1205,8 +1214,8 @@ def scan_video_samples(
                     # Non-seekable source: fall through to sequential decode.
                     log.debug(
                         "seek-sampled pre-scan of %s failed (%s); using sequential decode",
-                        path,
-                        e,
+                        media_log_name(path),
+                        media_error_text(e),
                     )
             if not seeked:
                 # Re-open to reset any partial seek state.
@@ -1430,6 +1439,8 @@ class AVFileSource:
     # them all.
     _sound_end_s: float | None = None
     _read_watch: _SplitReadWatch | None = None
+    # The wait before the next try at lost segments and where it starts reading.
+    _lost_read_retry: tuple[float, float] | None = None
     # Content time up to which a new try at lost segments decodes pictures
     # already queued.
     _requeued_to_s: float | None = None
@@ -2544,11 +2555,7 @@ class AVFileSource:
                     type(e).__name__,
                 )
                 return
-            if isinstance(e, av.error.FFmpegError):
-                # The traceback's last line would carry the URL.
-                log.error("demux %s crashed (%s)", media_log_name(self.path), media_error_text(e))
-            else:
-                log.exception("demux %s crashed", media_log_name(self.path))
+            log_media_failure(log, "demux %s crashed", self.path, e)
             if isinstance(self.shot_tracker, PaletteShotTracker):
                 self.shot_tracker.input_ended()
             # The crash is this input's end too: a clip that pushed less than
@@ -2560,14 +2567,13 @@ class AVFileSource:
                 self._demux_exited = True
             self._closer.leave()
 
-    def _retry_lost_read(self) -> None:
-        """Wait, then put the container back where segments went missing, on
-        the same timeline: what was already fed is read again and dropped. A
-        seek or a close ends the wait. After the last try, playback goes on
-        with whatever the server still sends."""
+    def _plan_lost_read_retry(self) -> bool:
+        """Set up the next try at lost segments. False after the last one:
+        playback goes on with whatever the server still sends, starting with
+        the packet in hand, which can be the keyframe the rest needs."""
         assert self._read_watch is not None
-        retry = self._read_watch.next_try()
-        if retry is None:
+        self._lost_read_retry = self._read_watch.next_try()
+        if self._lost_read_retry is None:
             self._read_watch = None
             log.error(
                 "av %s: the media server stopped serving part of this stream; playing what "
@@ -2575,8 +2581,15 @@ class AVFileSource:
                 media_short_name(self.path),
                 _EXPIRED_SIGNATURE_ADVICE,
             )
-            return
-        wait_s, at_s = retry
+            return False
+        return True
+
+    def _retry_lost_read(self) -> None:
+        """Wait, then put the container back where segments went missing, on
+        the same timeline: what was already fed is read again and dropped. A
+        seek or a close ends the wait."""
+        assert self._lost_read_retry is not None
+        wait_s, at_s = self._lost_read_retry
         log.warning(
             "av %s: segments missing at %.1fs; asking for them again in %g s",
             media_short_name(self.path),
@@ -2651,7 +2664,11 @@ class AVFileSource:
                     return "closed"
                 if self.seek_pending:
                     return "seek"
-                if self._read_watch is not None and self._read_watch.lost_before(packet):
+                if (
+                    self._read_watch is not None
+                    and self._read_watch.lost_before(packet)
+                    and self._plan_lost_read_retry()
+                ):
                     return "lost"
                 if self._pending_tempo is not None:
                     self._apply_pending_tempo()
@@ -2678,7 +2695,11 @@ class AVFileSource:
         # A seek requested after the last packet would otherwise park with it.
         if self.seek_pending:
             return "seek"
-        if self._read_watch is not None and self._read_watch.lost_at_eof():
+        if (
+            self._read_watch is not None
+            and self._read_watch.lost_at_eof()
+            and self._plan_lost_read_retry()
+        ):
             return "lost"
         # A target past the last picture still shows that picture.
         held, self._pre_target = self._pre_target, None

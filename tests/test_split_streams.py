@@ -11,6 +11,7 @@ import tempfile
 import threading
 import time
 import unittest
+import wave
 from collections import Counter
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -21,6 +22,7 @@ from _fakes import mock_backend, quiet_logging
 
 from c64cast.app.config import ColorCfg
 from c64cast.app.quickcast import ResolvedMedia
+from c64cast.audio.audio_source import AudioFileSource
 from c64cast.audio.sampler import UltimateAudioSampler
 from c64cast.scenes import scenes
 from c64cast.scenes.scenes import VideoScene
@@ -382,6 +384,7 @@ class OutageTest(SplitStreamTest):
             played = self._play(src)
         text = "\n".join(logs.output)
         self.assertNotIn(SIGNATURE, text)
+        self.assertNotIn("crashed", text)
         return *played, text
 
     def test_playback_goes_on_from_where_an_outage_cut_it(self):
@@ -449,11 +452,15 @@ class OutageTest(SplitStreamTest):
         self.assertIn("expired signature", log_text)
 
     def test_what_follows_a_segment_that_never_comes_still_plays(self):
-        src = self._source()
-        self._fail({"v2.ts", "v3.ts", "v4.ts"}, "refuse")
-        _, pictures, _ = self._play_logged(src)
-        self.assertEqual(len(pictures), (SECONDS - 3) * FPS)
-        self.assertAlmostEqual(pictures[-1][1], 220.0, delta=8.0)
+        for lost in ("v", "a", "va"):
+            with self.subTest(lost=lost):
+                src = self._source(scan_audio_peak=True)
+                self._fail({f"{stream}{n}.ts" for stream in lost for n in (2, 3, 4)}, "refuse")
+                sound, pictures, _ = self._play_logged(src)
+                missing_s = 3 if "v" in lost else 0
+                self.assertEqual(len(pictures), (SECONDS - missing_s) * FPS)
+                self.assertAlmostEqual(pictures[-1][1], 220.0, delta=8.0)
+                self.assertGreater(np.abs(sound[-SINK_RATE // 2 :]).max(), 6000)
 
     def test_a_seek_ends_the_wait_for_lost_segments(self):
         src = self._source()
@@ -474,6 +481,45 @@ class OutageTest(SplitStreamTest):
         landed = src.next_frame_pts
         assert landed is not None
         self.assertAlmostEqual(landed, 5.0, delta=0.05)
+
+    def _stamps_after_seek(self, src: AVFileSource, target_s: float) -> list[float]:
+        src.request_seek(target_s)
+        deadline = time.monotonic() + 10.0
+        while (src.seek_pending or not src.demux_ended) and time.monotonic() < deadline:
+            time.sleep(0.005)
+        self.assertTrue(src.demux_ended, "the demuxer never reached the end")
+        with src._lock:
+            return [pts for pts, _ in src._video_buf]
+
+    def test_a_seek_back_after_an_outage_plays_every_picture_again(self):
+        src = self._source()
+        for replay in range(2):
+            with self.subTest(replay=replay):
+                self._fail(_segments_from(3, "v"), TRIES_PER_PASS)
+                with self.assertLogs("c64cast.video.video", logging.WARNING) as logs:
+                    if replay:
+                        stamps = self._stamps_after_seek(src, 1.0)
+                    else:
+                        stamps = [pts for pts, _ in self._play(src)[1]]
+                self.assertIn("asking for them again", "\n".join(logs.output))
+                self.assertEqual(len(stamps), (SECONDS - replay) * FPS)
+        stamps = self._stamps_after_seek(src, 1.0)
+        self.assertEqual(len(stamps), (SECONDS - 1) * FPS)
+        self.assertAlmostEqual(stamps[0], 1.0, delta=0.05)
+
+    def test_a_seek_ahead_is_not_a_loss(self):
+        src = self._source(max_video_buffer=5)
+        with self.assertNoLogs("c64cast.video.video", logging.WARNING):
+            src.start(lambda samples: None)
+            deadline = time.monotonic() + 10.0
+            while src.next_frame_pts is None and time.monotonic() < deadline:
+                time.sleep(0.005)
+            src.request_seek(4.0)
+            while src.next_frame_pts is None and time.monotonic() < deadline:
+                time.sleep(0.005)
+        landed = src.next_frame_pts
+        assert landed is not None
+        self.assertAlmostEqual(landed, 4.0, delta=0.05)
 
     def test_a_sound_shorter_than_its_picture_is_not_a_loss(self):
         lines = (self.root / "a.m3u8").read_text().splitlines()
@@ -633,6 +679,79 @@ class RefusalTest(SplitStreamTest):
                 with self.assertLogs("c64cast.video.video", logging.WARNING) as logs:
                     prescan_source_color(self.video, fit_strength=1.0)
                 self.assertNotIn(SIGNATURE, "\n".join(logs.output))
+
+    def test_a_color_pre_scan_that_cannot_seek_logs_no_signature(self):
+        import av.error
+
+        error = av.error.PermissionError(1, "Operation not permitted", self.video)
+        with (
+            mock.patch("c64cast.video.video._seek_sample_frames", side_effect=error),
+            self.assertLogs("c64cast.video.video", logging.DEBUG) as logs,
+        ):
+            prescan_source_color(self.video, fit_strength=1.0)
+        text = "\n".join(logs.output)
+        self.assertIn("using sequential decode", text)
+        self.assertNotIn(SIGNATURE, text)
+
+
+class SignedAudioFileTest(SplitStreamTest):
+    def setUp(self):
+        super().setUp()
+        with wave.open(str(self.root / "tune.wav"), "wb") as tune:
+            tune.setnchannels(1)
+            tune.setsampwidth(2)
+            tune.setframerate(SINK_RATE)
+            tune.writeframes(bytes(SINK_RATE))
+        sink = mock.MagicMock(
+            spec=UltimateAudioSampler,
+            is_sampler=True,
+            sample_rate=SINK_RATE,
+            effective_rate=SINK_RATE,
+            content_lag_seconds=0.0,
+        )
+        sink.position_seconds.return_value = 0.0
+        sink.push_samples.side_effect = lambda samples: samples.size
+        url = f"{self.server.url('tune.wav')}?sig={SIGNATURE}"
+        self.source = AudioFileSource(sink, url, reactive=False)
+
+    def _logged(self, act: Callable[[], None], level: int) -> str:
+        with self.assertLogs("c64cast.audio.audio_source", level) as logs:
+            act()
+        text = "\n".join(logs.output)
+        self.assertIn("tune.wav", text)
+        self.assertNotIn(SIGNATURE, text)
+        return text
+
+    def test_playing_it_logs_no_signature(self):
+        def play() -> None:
+            self.source.setup()
+            thread = self.source._thread
+            assert thread is not None
+            thread.join(10.0)
+            self.source.teardown()
+
+        self.assertIn("reached end of track", self._logged(play, logging.INFO))
+
+    def test_a_refused_probe_shows_no_signature(self):
+        self.server.faults = {"tune.wav": "refuse"}
+
+        def probe() -> None:
+            with self.assertRaises(ValueError) as cm:
+                self.source._pick_and_probe()
+            self.assertNotIn(SIGNATURE, str(cm.exception))
+
+        self._logged(probe, logging.WARNING)
+
+    def test_a_refused_or_failed_decode_logs_no_signature(self):
+        import av.error
+
+        self.source._pick_and_probe()
+        self.server.faults = {"tune.wav": "refuse"}
+        self.assertIn("could not open", self._logged(self.source._decode_loop, logging.ERROR))
+        self.server.faults = {}
+        error = av.error.HTTPForbiddenError(403, "Forbidden", self.source._path)
+        with mock.patch.object(self.source, "_push_frame", side_effect=error):
+            self.assertIn("decode of", self._logged(self.source._decode_loop, logging.ERROR))
 
 
 if __name__ == "__main__":
