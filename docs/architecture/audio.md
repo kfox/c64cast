@@ -728,6 +728,8 @@ With `[audio].use_reu_pump` on, a local file's soundtrack is staged in the REU w
 
 **A seek** calls `cut()`, which rewinds the head to the nearest position a write still reaches (`MIN_LEAD_BYTES`, about half a second) and silences what was queued past it. Running dry until the lead is back is the seek's doing and is not counted as an underrun.
 
+**A link that goes down** holds the producer at the write that failed (`_write_through_outage`) until it lands or the scene stops. Skipping the write would leave the ring's previous lap where silence was meant to be.
+
 **If the pump never arms** the scene plays silent with its clock on the wall's, since a picture slaved to a clock that stands still would freeze.
 
 **Pitch.** The NMI's lost ticks slow the sound and lower it together, so `atempo`, which keeps pitch, would fix half of it. The decoder resamples instead (`tempo_by_rate`, [video-color.md](video-color.md#bitmap--d418-dac-tempo-compensation-tempo_scale)), and the scene follows `ReuStream.measured_drain`. On a U64 a 440 Hz tone in an `mhires` clip measured 428 Hz through the staged pump, which compensates for nothing, and 439–440 Hz through the stream.

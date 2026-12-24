@@ -19,6 +19,8 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from c64cast.hw.backend import LinkError
+
 from .audio_handlers import (
     REU_MIC_BASE,
     REU_MIC_SIZE,
@@ -56,6 +58,7 @@ RATE_WINDOW_S = 8.0
 SNAP_BYTES = 1024
 CORRECTION_GAIN = 0.5
 IDLE_WAIT_S = 0.05
+LINK_RETRY_S = 0.5
 ARM_LOCK_TIMEOUT_S = 3.0
 
 assert LEAD_BYTES + KEEP_BEHIND_BYTES + 2 * WRITE_BYTES < RING_BYTES
@@ -176,7 +179,10 @@ class ReuStream:
 
     @property
     def measured_drain(self) -> float | None:
-        """The fraction of its armed rate the NMI plays at, once measured."""
+        """The fraction of its armed rate the NMI plays at, once measured; 1
+        when the clock is the wall's."""
+        if self._silent_since is not None:
+            return 1.0
         with self._lock:
             if not self._played.measured:
                 return None
@@ -185,6 +191,8 @@ class ReuStream:
     def rewind(self) -> int:
         """Drop the sound a rewrite can still reach ahead of, and return the
         landed count: where the next sound pushed is heard."""
+        if self._silent_since is not None:
+            return self.clock_bytes()[0]
         with self._lock:
             head = int(self._played.at(time.monotonic())) + MIN_LEAD_BYTES
             if head < self._head:
@@ -281,9 +289,25 @@ class ReuStream:
         while data:
             offset = position % RING_BYTES
             n = min(len(data), RING_BYTES - offset, REU_UPLOAD_SLICE)
-            self._st.api.reu_write(REU_MIC_BASE + offset, data[:n])
+            if not self._write_through_outage(REU_MIC_BASE + offset, data[:n]):
+                return
             position += n
             data = data[n:]
+
+    def _write_through_outage(self, reu_offset: int, data: bytes) -> bool:
+        """False once the stream is over. Skipping the write instead would
+        leave an old lap of the ring to be heard."""
+        warned = False
+        while self._current():
+            try:
+                self._st.api.reu_write(reu_offset, data)
+                return True
+            except LinkError as e:
+                if not warned:
+                    log.warning("audio: the REU stream is waiting for the link: %s", e)
+                    warned = True
+                time.sleep(LINK_RETRY_S)
+        return False
 
     def _silence(self, start: int, end: int) -> None:
         if end > start:
@@ -313,7 +337,8 @@ class ReuStream:
                 self._refilling = False
             if not self._refilling:
                 self.lead_min = lead if self.lead_min is None else min(self.lead_min, lead)
-            if lead >= MIN_LEAD_BYTES:
+            # A rewind since _silence_stale ran left old sound past the head.
+            if lead >= MIN_LEAD_BYTES or self._stale_to:
                 return
             start, self._head = self._head, played + START_BYTES
             if ended:

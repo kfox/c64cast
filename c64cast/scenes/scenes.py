@@ -2006,6 +2006,7 @@ class VideoScene(MediaFileMixin, Scene):
                 )
             else:
                 self._audio_set_aside, self.audio = self.audio, None
+                self.source.request_tempo_scale(1.0)
                 self.source.start(audio_push=None)
         else:
             # A sink nothing starts reads 0 for good, and the transport would

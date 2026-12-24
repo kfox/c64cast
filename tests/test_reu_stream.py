@@ -3,6 +3,7 @@ a simulated C64 on a simulated clock."""
 
 from __future__ import annotations
 
+import dataclasses
 import queue
 import unittest
 from typing import Any, cast
@@ -42,6 +43,7 @@ from c64cast.audio.reu_stream import (
     PlayedEstimate,
     ReuStream,
 )
+from c64cast.hw.backend import LinkError
 from c64cast.scenes.scenes import VideoScene
 from c64cast.video.modes import PETSCIIDisplayMode
 
@@ -325,6 +327,122 @@ class ReuStreamTest(unittest.TestCase):
         self.assertEqual(set(self.heard), {SOUND})
         self.assertAlmostEqual(self.st.position_seconds() - held, 5.0 * self.DRAIN, delta=0.05)
 
+    def test_the_clock_never_runs_backward(self):
+        self._start(30)
+        self._run(5.0)
+        self.position -= 3000
+        last = self.st.position_seconds()
+        for _ in range(60):
+            self._run(0.02)
+            now = self.st.position_seconds()
+            self.assertGreaterEqual(now, last)
+            last = now
+
+    def test_a_reader_that_stands_still_is_looked_into(self):
+        self._start(30)
+        self.frozen = True
+        with (
+            mock.patch("c64cast.audio.audio_rate.machine_crash_sign", return_value="jammed"),
+            self.assertLogs("c64cast.audio", level="WARNING"),
+        ):
+            self._run(12.0)
+        self.assertTrue(self.st.machine_crashed.is_set())
+
+    def test_a_stopped_stream_is_not_armed(self):
+        self._push(10)
+        self._run(1.0)
+        arm = self.st._arm_reu_stream = mock.Mock()
+        stream = self.stream
+        with self.assertLogs("c64cast.audio.audio", level="INFO"):
+            self.st.stop()
+        self.assertTrue(stream._closed)
+        stream._arm()
+        arm.assert_not_called()
+
+    def test_a_push_held_up_by_the_start_says_so(self):
+        self._push(10)
+        self._run(1.0)
+        self.st._queued_samples = self.st._max_queued_samples
+
+        def release() -> None:
+            self.st._queued_samples = 0
+
+        self.st._on_held_full = told = mock.Mock(side_effect=release)
+        self.st.push_samples(np.zeros(1024, dtype=np.int16))
+        told.assert_called_once_with()
+
+    def test_a_cut_after_the_end_reopens_the_input(self):
+        self._start(3)
+        self.st.end_input()
+        self._run(1.0)
+        self.st.cut()
+        self.assertFalse(self.st._input_ended)
+
+    def test_a_push_waits_out_a_long_pause(self):
+        self._start(30)
+        self.st._queued_samples = self.st._max_queued_samples
+        self.st.pause_output()
+        resume_at = self.now + 60.0
+
+        def sleep(seconds: float) -> None:
+            self.now += seconds
+            if self.now >= resume_at and self.st._output_paused:
+                self.st.resume_output()
+                self.st._queued_samples = 0
+
+        with mock.patch.object(
+            audio_mod, "time", FakeTime(monotonic=lambda: self.now, sleep=sleep)
+        ):
+            accepted = self.st.push_samples(np.zeros(1024, dtype=np.int16))
+        self.assertEqual(accepted, 1024)
+
+    def test_a_cut_during_a_pointer_read_leaves_no_old_sound(self):
+        self._start(30)
+        self._run(5.0)
+        read = self.api.read_memory
+        at: list[int] = []
+
+        def read_across_a_cut(address: int, length: int, timeout: float = 1.0) -> bytes:
+            if not at:
+                self.st.cut()
+                self._advance(0.05)
+                at.append(len(self.heard))
+            return read(address, length, timeout)
+
+        self.api.read_memory = read_across_a_cut
+        self._run(6.0)
+        self.assertNotIn(SOUND, self.heard[at[0] + MIN_LEAD_BYTES :])
+
+    def test_a_link_outage_is_ridden_out(self):
+        self._start(12)
+        self._run(5.0)
+        write = self.api.reu_write
+        back_at = self.now + 3.0
+
+        def write_when_back(offset: int, data: bytes) -> None:
+            if self.now < back_at:
+                raise LinkError("down")
+            write(offset, data)
+
+        self.api.reu_write = write_when_back
+        with self.assertLogs("c64cast.audio.reu_stream", level="WARNING"):
+            self._run(4.0)
+        self._push(10, value=0x22)
+        self._run(15.0)
+        self.assertTrue(self.st.running)
+        self.assertNotIn(SOUND, self.heard[self.heard.index(0x22) :])
+
+    def test_an_outage_does_not_hold_up_a_stop(self):
+        self._start(30)
+
+        def down(offset: int, data: bytes) -> None:
+            self.stream._closed = True
+            raise LinkError("down")
+
+        self.api.reu_write = down
+        with self.assertLogs("c64cast.audio.reu_stream", level="WARNING"):
+            self.stream._write(0, b"\x00")
+
     def test_a_stream_paused_before_it_starts_does_not_start(self):
         self._push(10)
         self._run(1.0)
@@ -353,6 +471,16 @@ class ReuStreamTest(unittest.TestCase):
         self.st.resume_output()
         self.now += 1.0
         self.assertAlmostEqual(self.st.position_seconds(), held + 1.0, places=6)
+        self.assertEqual(self.st.measured_drain, 1.0)
+
+    def test_a_seek_on_a_silent_scene_anchors_on_the_clock_it_runs_on(self):
+        self._push(10)
+        self._run(1.0)
+        self.st._arm_reu_stream = lambda opening: False
+        self.st.release_hold()
+        self.stream._step()
+        self.now += 60.0
+        self.assertAlmostEqual(self.st.cut().anchor_s, self.st.position_seconds(), places=3)
 
     def test_the_analysis_window_is_what_is_playing(self):
         self._push(30)
@@ -415,6 +543,19 @@ class NetworkVideoSceneTest(unittest.TestCase):
     def test_a_stream_that_cannot_start_leaves_the_scene_silent(self):
         _, source = self._setup_scene(mock.Mock(side_effect=PumpInstallError("lost")))
         self.assertIsNone(source.return_value.start.call_args.kwargs["audio_push"])
+        source.return_value.request_tempo_scale.assert_called_once_with(1.0)
+
+    def test_a_mode_that_owns_the_irq_vector_keeps_it(self):
+        start = mock.Mock()
+        with mock.patch("c64cast.scenes.scenes.reu_pump_skips_irq_hook", return_value=True):
+            self._setup_scene(start)
+        self.assertTrue(start.call_args.kwargs["skip_irq_vector_hook"])
+
+    def test_a_link_without_reads_does_not_stream_to_the_reu(self):
+        st = new_streamer(use_reu_pump=True)
+        self.assertTrue(st.can_stream_to_reu)
+        st.api.profile = dataclasses.replace(st.api.profile, supports_read=False)
+        self.assertFalse(st.can_stream_to_reu)
 
 
 class StartFailureTest(unittest.TestCase):

@@ -1764,7 +1764,7 @@ class AudioStreamer:
         return QUEUE_PUT_TIMEOUT_S + (n + 2 * self.chunk_size) / self.effective_rate
 
     def _consumer_due(self) -> bool:
-        return self._start_hold.is_set() and self._output_running.is_set()
+        return self._start_hold.is_set() and not self._output_paused
 
     def _tell_if_held_full(self) -> None:
         held = self._worker_parked and not self._start_hold.is_set()
