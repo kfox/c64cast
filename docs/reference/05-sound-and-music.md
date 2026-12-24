@@ -760,8 +760,8 @@ frame's register writes are serialized into a slot, written into a ring in
 expansion memory ahead of a computed read head, and popped one per tick by a
 handler the machine's own timer fires — reproducing the stream's own
 inter-write timing. Nothing is read back from the machine during playback. It
-needs an REU, so it is Ultimate-only; `"auto"` selects it whenever there is
-one of 4 MB or more. A two-times multispeed tune measured at exactly twice the coalesced
+needs an REU: one of 4 MB or more on an Ultimate, or the one a TeensyROM+
+emulates. `"auto"` selects it whenever there is one. A two-times multispeed tune measured at exactly twice the coalesced
 path's modulation rate, which is the whole point.
 
 Multi-SID streams are honored: extra chips are routed to their own addresses,

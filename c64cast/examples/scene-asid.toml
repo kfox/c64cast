@@ -34,7 +34,8 @@
 # config is restored on teardown. On backends without the config API (TeensyROM)
 # or with `asid_multi_sid = false`, extra chips downmix to the primary SID.
 #
-# Cycle-accurate multispeed (U64 only): `asid_buffered_player` moves frame
+# Cycle-accurate multispeed (needs an REU, on an Ultimate or a TeensyROM+
+# running REU emulation): `asid_buffered_player` moves frame
 # consumption onto the C64 — a CIA #1 Timer A 6502 player pops one serialized
 # frame per tick from a REU ring, honoring the ASID 0x30 write-order/wait recipe.
 # This fixes the coalesced path's dropped frames on multispeed tunes (0x31 up to
@@ -68,7 +69,7 @@ asid_port = ""                # "" = first port; or e.g. "IAC", "loopMIDI"
 asid_multi_sid = true         # honor multi-SID streams on the U64 (see above)
 asid_max_sids = 8             # cap on mapped SID chips (1-8); surplus downmixes
 asid_buffered_player = "auto" # auto | on | off — cycle-accurate C64-side ring
-                              # player for multispeed tunes (U64 only; see above)
+                              # player for multispeed tunes (needs an REU; see above)
 # Oscilloscope knobs (shared with the waveform / midi scenes):
 voice_colors = ["light green", "cyan", "yellow"]
 color_mode = "per_voice"      # per_voice | per_waveform

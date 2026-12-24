@@ -1593,11 +1593,11 @@ class SceneCfg:
             "C64-side REU ring player (CIA #1 Timer A IRQ) instead of coalescing "
             "block writes on the host. Fixes dropped frames on multispeed tunes "
             "(0x31 up to 16x) — arps/vibrato/hard restarts survive — and honors "
-            "the 0x30 write-order/wait recipe. U64 only (needs a bus-clean REU): "
+            "the 0x30 write-order/wait recipe. Needs a bus-clean REU, on an Ultimate "
+            "or a TeensyROM+ running REU emulation: "
             "'auto' = on when the REU holds the ring (4 MB or more on an Ultimate), "
             "else the coalesced path; 'on' = the same, with a warning when it falls "
-            "back; 'off' = "
-            "always coalesce.",
+            "back; 'off' = always coalesce.",
             "choices": ("auto", "on", "off"),
             "applies_to": ("asid",),
         },

@@ -247,6 +247,13 @@ class ValidateScenesTest(unittest.TestCase):
         self.assertEqual(scene_diags[0].level, "error")
         self.assertIn("unknown display mode", scene_diags[0].message)
 
+    def test_a_forced_asid_ring_player_is_reported_as_conditional_as_auto_is(self):
+        for mode in ("auto", "on"):
+            with self.subTest(mode=mode):
+                loaded = _load(f'[[scenes]]\ntype = "asid"\nasid_buffered_player = "{mode}"\n')
+                [diag] = doctor._validate_scenes(loaded)
+                self.assertIn("ring player when the REU holds its ring", diag.message)
+
     def test_multiple_bad_scenes_all_reported(self):
         """The whole point of doctor mode: scene 1's failure must not hide
         scene 2's failure. Use explicit-but-missing globs so the test is

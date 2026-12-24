@@ -822,14 +822,11 @@ def _validate_scenes(loaded: LoadResult) -> list[Diagnostic]:
                 role = " (follower-only)" if s.follower_only else ""
                 extra = ""
                 if s.type == "asid":
-                    mode = s.asid_buffered_player
                     extra = (
-                        ", buffered ring player (REU)"
-                        if mode in ("auto", "on")
+                        ", buffered ring player when the REU holds its ring"
+                        if s.asid_buffered_player in ("auto", "on")
                         else ", coalesced flush"
                     )
-                    if mode == "auto":
-                        extra += " when REU present"
                 display = resolve_scene_display(s.display, s.type)
                 out.append(
                     Diagnostic(

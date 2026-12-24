@@ -64,7 +64,7 @@ Parse, layout, build, divider-tune, and subtune-reinit all live in `_SidPlayerMi
 
 The TR path is gated on `supports_read`, meaning cycle-clean firmware v0.7.2.5+; the spin-stub idle on older firmware masks IRQs so the swap cannot fire, and older firmware raises `BackendCapabilityError`.
 
-The TR also has no REUWRITE, so `cli._coerce_reu_for_backend` forces `use_reu_pump` and any explicit `use_reu_staged=true` off on a no-REU backend, leaving host-DMA NMI DAC audio and host-DMA video. `--doctor` reports this.
+The TR's REU registers cannot be programmed by the host, and it has an REU at all only while its REU emulation runs, so `session._coerce_reu_for_backend` forces `use_reu_pump` off there, and an explicit `use_reu_staged=true` off without that REU, leaving host-DMA NMI DAC audio and host-DMA video. `--doctor` reports this.
 
 See [caveats.md](../caveats.md) → "SID playback uses a C64-side player PRG", including the TeensyROM vector-swap subsection, for the full rationale.
 
@@ -514,7 +514,7 @@ Gives cycle-accurate multispeed.
 
 **The problem.** The coalesced path is host-driven, so multispeed tunes (`0x31` up to 16×) drop the intermediate frames between flushes — arps, vibrato, and hard restarts all mangled — and every flush jitters.
 
-**The approach.** Move frame *consumption* onto the C64. U64 only, since it needs a bus-clean `reu_write`. `asid_buffered_player` `"auto"` engages it when the REU holds the ring (`profile.reu_holds`, up to `ring_end_for_chips`: 4 MB or more on an Ultimate); `"on"` does the same but warns when it falls back; `"off"` always coalesces.
+**The approach.** Move frame *consumption* onto the C64. It needs a bus-clean `reu_write`: an Ultimate, or a TeensyROM+ running REU emulation. `asid_buffered_player` `"auto"` engages it when the REU holds the ring (`profile.reu_holds`, up to `ring_end_for_chips`: 4 MB or more on an Ultimate); `"on"` does the same but warns when it falls back; `"off"` always coalesces.
 
 **Producer side (host).** The reader groups the stream by frame — every `0x50-0x5F` between two chip-0 `0x4E` messages, emitted on the next `0x4E`, start, or stop, costing one frame of latency. It serializes each active chip's *frame deltas* into a fixed-size **slot** (`serialize_frame` + `pack_slot`), with the absolute SID address baked in host-side from `_chip_addresses` so the 6502 stays chip-agnostic, then `push_frame`s it to `AsidRingPlayer`.
 

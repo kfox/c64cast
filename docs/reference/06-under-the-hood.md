@@ -82,13 +82,14 @@ rather than refused:
 | Memory writes | ✓ | ✓ |
 | Memory reads | ✓ | firmware v0.7.2.5+ |
 | Reset, program launch | ✓ | ✓ |
-| Expansion memory (REU) | ✓ | — |
+| Expansion memory (REU) | ✓ | WriteREU firmware, REU emulation on |
 | Device configuration API | ✓ | — |
 | Ultimate Audio sampler | ✓ | — |
 
 No REU means no staged video, no expansion-memory audio pump, and no buffered
 ASID ring player; those settings are forced off on such a backend, and
-`--doctor` reports it. No configuration API means SID address routing, model
+`--doctor` reports it. The audio pump stays off on a TeensyROM+ even with an
+REU. No configuration API means SID address routing, model
 matching, panning and mixer levels are all no-ops — a multi-SID tune still draws
 every chip's scope, but only the first is audible.
 
