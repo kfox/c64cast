@@ -1252,6 +1252,25 @@ class AsidFreezeTest(unittest.TestCase):
                 for chip, base in enumerate(scene._chip_addresses):
                     self.assertEqual(self._apply(pushed, base)[-1], bytes(scene._sid_shadows[chip]))
 
+    def test_a_chip_added_at_the_resume_does_not_leave_the_first_one_silent(self):
+        scene, _ = self._make("auto")
+        scene._multi_sid = True
+        self.addCleanup(scene.teardown)
+        player = scene._player
+        assert player is not None
+        # The remap warns that a stock C64 has one SID.
+        with mock.patch.object(player, "start"), quiet_logging():
+            self._play(scene, [self.PLAYING])
+            scene.freeze()
+            self._send(scene, self.PLAYING, chip=1)
+            scene.unfreeze(1.0)
+            scene._reconfigure_chips(2)
+        queued = list(player._q.queue)
+        for chip, base in enumerate(scene._chip_addresses):
+            images = self._apply(queued, base)
+            self.assertTrue(images, f"chip {chip} was sent nothing")
+            self.assertEqual(images[-1], bytes(scene._sid_shadows[chip]))
+
     def test_a_resume_does_not_count_the_pause_against_the_duration(self):
         scene, _ = self._make("off")
         scene._apply_vic_hires_bank()
@@ -1414,6 +1433,7 @@ class _RingRig:
             self.slot = 0
 
 
+@unittest.skipUnless(HAVE_MIDI, "mido not installed (midi extra)")
 class AsidLinkStallTest(unittest.TestCase):
     """A stall longer than the ring's lead, with the host streaming through it."""
 
@@ -1482,6 +1502,59 @@ class AsidLinkStallTest(unittest.TestCase):
         rig.at(3.0, rig.stall_link, 2.0)
         rig.run(6.0)
         self.assertEqual(locks_held, [(True, False)])
+
+    def test_a_pause_made_during_a_stall_does_not_delay_the_stream(self):
+        rig = _RingRig()
+        rig.at(3.0, rig.stall_link, 2.0)
+        rig.at(3.1, rig.scene.freeze)
+        rig.at(7.0, rig.scene.unfreeze, 3.9)
+        rig.run(10.0)
+        self.assertLess(max(self._latencies(rig, 8.0)), 0.4)
+        self.assertGreater(rig.audible_at[-1], 109.0)
+
+    def test_a_resume_while_the_link_refuses_the_cut_is_heard(self):
+        rig = _RingRig()
+        rewind = rig.player._rewind_tracker
+
+        def refuse_until_the_resume_is_sent() -> None:
+            if rig.now < 104.0:
+                raise OSError("link refused")
+            rewind()
+
+        rig.player._rewind_tracker = refuse_until_the_resume_is_sent  # type: ignore[method-assign]
+        rig.host_ends = 102.9
+        rig.at(3.0, rig.scene.freeze)
+        rig.at(3.5, rig.scene.unfreeze, 0.5)
+        rig.run(6.0)
+        self.assertTrue(sid_is_audible(bytes(rig.chip)))
+
+    def test_a_frame_sent_after_a_quiet_spell_survives_a_short_stall(self):
+        rig = _RingRig()
+        rig.host_ends = 102.0
+
+        def send_one_frame() -> None:
+            rig.stall_link(0.2)
+            with rig.scene._stream_lock:
+                rig.scene._handle_sysex(_reg_msg(rig.LATE_PATCH))
+                rig.scene._emit_buffered_frame()
+
+        rig.at(4.0, send_one_frame)
+        rig.run(6.0)
+        self.assertEqual(rig.scene._sid_shadows[0][13], 0xA7)
+        self.assertEqual(rig.chip[13], 0xA7)
+
+    def test_a_host_that_starts_again_during_a_stall_is_not_played_late(self):
+        rig = _RingRig()
+        rig.host_ends = 102.0
+
+        def restart_the_host() -> None:
+            rig.host_ends = float("inf")
+            rig.next_send = rig.now
+
+        rig.at(4.0, rig.stall_link, 2.0)
+        rig.at(4.5, restart_the_host)
+        rig.run(9.0)
+        self.assertLess(max(self._latencies(rig, 7.0)), 0.4)
 
     def test_a_stall_during_a_pause_stays_silent(self):
         rig = _RingRig()

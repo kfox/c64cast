@@ -698,13 +698,14 @@ class AsidRingPlayer:
         ring_base: int = RING_BASE,
         lead_seconds: float = DEFAULT_LEAD_SLOTS_SECONDS,
         prebuffer_seconds: float = DEFAULT_PREBUFFER_SECONDS,
-        on_backlog: Callable[[], None] | None = None,
+        on_rejoin: Callable[[], None] | None = None,
     ) -> None:
-        """`on_backlog` is called on the writer thread, with no player lock held,
-        when a link stall has queued more than the ring's lead can absorb. It is
-        there to call `replace_queue`; without it the backlog is played late."""
+        """`on_rejoin` is called on the writer thread, with no player lock held,
+        when frames have been lost to the ring or have queued up past its lead:
+        after a link stall, and after a `cut_to`. It is there to call
+        `replace_queue`; without it a backlog is played late."""
         self.api = api
-        self._on_backlog = on_backlog
+        self._on_rejoin = on_rejoin
         self.system = system
         self.ring_base = ring_base
         self._lead_seconds = lead_seconds
@@ -1185,25 +1186,32 @@ class AsidRingPlayer:
             if not self._try_arm():
                 time.sleep(0.005)
         # Steady state: keep the write head a `lead` ahead of the read.
+        frames_in_last_write = False
         while not stop.is_set():
             read_head = self._read_head()
             lead = self._write_pos - read_head
             self._lead_min = lead if self._lead_min is None else min(self._lead_min, lead)
             self._lead_max = lead if self._lead_max is None else max(self._lead_max, lead)
             if self._write_cut():
+                # Frames went on arriving while the link held the cut up, and a
+                # refused attempt let some into the ring it then cleared.
+                if self._on_rejoin is not None:
+                    self._on_rejoin()
                 continue
             if lead <= self._lead_panic // 4:
                 # A link stall let the C64 reach the write head, or come so close
                 # that a slot written there arrives after its turn. A late slot is
                 # not played until the ring comes round, so holds go first.
                 holds = self._lead_panic
-                if self._on_backlog is not None and holds + self._q.qsize() > self._lead_target:
-                    self._on_backlog()
+                backlog = holds + self._q.qsize() > self._lead_target
+                if self._on_rejoin is not None and (backlog or frames_in_last_write):
+                    self._on_rejoin()
                     holds = self._lead_target - 1
                 self._write_pos = max(self._write_pos, read_head)
                 self._write_slots(self._write_pos, [hold_slot(self.slot_size)] * holds)
                 self._write_pos += holds
                 self._underrun_pads += holds
+                frames_in_last_write = False
                 continue
             deficit = self._lead_target - lead
             if deficit <= 0:
@@ -1243,6 +1251,7 @@ class AsidRingPlayer:
                     pad_seconds = self._lead_panic / self._rate
             self._write_slots(self._write_pos, slots)
             self._write_pos += len(slots)
+            frames_in_last_write = not pad_seconds
             if pad_seconds:
                 time.sleep(pad_seconds)
 

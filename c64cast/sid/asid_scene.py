@@ -245,7 +245,7 @@ class AsidScene(VoiceScopeRenderer, Scene):
         # reader can enqueue from its first pass; setup() arms it.
         if self._use_buffered_player:
             self._player = AsidRingPlayer(
-                api, system=system, n_chips=1, on_backlog=self._skip_backlog
+                api, system=system, n_chips=1, on_rejoin=self._rejoin_stream
             )
 
     def _open_port(self):
@@ -630,9 +630,9 @@ class AsidScene(VoiceScopeRenderer, Scene):
                 for base, shadow in self._active_images():
                     self._write_image(base, shadow)
 
-    def _skip_backlog(self) -> None:
-        """Rejoin the stream after a link stall. The queued frames are deltas, so
-        one image of where they lead stands in for them. Player's writer thread."""
+    def _rejoin_stream(self) -> None:
+        """Queue one image of where the stream has got to, in place of the frames
+        still queued: they are deltas, and useless once any before them is lost."""
         with self._stream_lock:
             if self._player is not None:
                 self._player.replace_queue(self._image_slot(self._player))
@@ -689,6 +689,8 @@ class AsidScene(VoiceScopeRenderer, Scene):
         # playlist retires a scene that keeps raising.
         self._set_window_count(sid_map.n)
         self._active_chips = sid_map.n
+        # The re-init dropped the frames not yet played, a resume's image included.
+        self._rejoin_stream()
         self._apply_sid_mixer(sid_map)
         self.api.invalidate_cache()
         self._apply_vic_hires_bank()
