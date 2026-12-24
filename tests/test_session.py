@@ -29,6 +29,7 @@ from _fakes import fake_system_stack, tmp_cwd
 from c64cast.app import config as cfgmod
 from c64cast.app import profiler as profiler_mod
 from c64cast.app import scene_factory, session
+from c64cast.app.playlist import Playlist
 from c64cast.audio.audio import AudioStreamer
 from c64cast.hw.backend import TEENSYROM_PROFILE, ULTIMATE_PROFILE
 from c64cast.scenes.scenes import WebcamScene
@@ -1021,6 +1022,56 @@ class UltimateReuDecisionTest(unittest.TestCase):
                 cfg.audio.use_reu_pump = True
                 self._built(cfg, size=size)
                 self.assertIs(cfg.audio.use_reu_pump, kept)
+
+
+class SaveKeepsTheConfiguredReuSettingsTest(unittest.TestCase):
+    """A save from the C64 menu or live-tune writes the running Config over the
+    show file, which must not carry the fallbacks of the machine it ran on."""
+
+    def _saved(self, cfg: cfgmod.Config) -> cfgmod.Config:
+        path = os.path.join(self.enterContext(tempfile.TemporaryDirectory()), "show.toml")
+        playlist = Playlist(
+            [mock.MagicMock()],
+            mock.MagicMock(profile=ULTIMATE_PROFILE),
+            30.0,
+            config=cfg,
+            config_path=path,
+        )
+        with (
+            mock.patch.object(cfgmod, "machine_baseline", cfgmod.Config),
+            self.assertLogs("c64cast", level="INFO"),
+        ):
+            self.assertTrue(playlist.menu.save_config())
+        return cfgmod.load(path)
+
+    def test_a_backend_fallback_is_not_saved(self):
+        small = replace(ULTIMATE_PROFILE, reu_size_bytes=512 << 10)
+        teensyrom = replace(TEENSYROM_PROFILE, supports_reu=True, reu_size_bytes=512 << 10)
+        for case, profile, runs_staged in (
+            ("small REU", small, False),
+            ("REU only the C64 programs", teensyrom, "auto"),
+        ):
+            with self.subTest(case):
+                cfg = cfgmod.Config()
+                cfg.video.use_reu_staged = True
+                cfg.audio.use_reu_pump = True
+                with self.assertLogs("c64cast", level="INFO"):
+                    session._coerce_reu_for_backend(cfg, mock.MagicMock(profile=profile))
+                cfg.video.setup_progress_bar = False
+                saved = self._saved(cfg)
+                self.assertIs(saved.video.use_reu_staged, True)
+                self.assertIs(saved.audio.use_reu_pump, True)
+                self.assertIs(saved.video.setup_progress_bar, False)
+                self.assertEqual(cfg.video.use_reu_staged, runs_staged)
+                self.assertIs(cfg.audio.use_reu_pump, False)
+
+    def test_a_transport_fallback_is_not_saved(self):
+        cfg = cfgmod.Config()
+        cfg.audio.use_reu_pump = True
+        midi = cfgmod.MidiControlCfg(enabled=True, cc_map=[{"action": "transport.pause"}])
+        with self.assertLogs("c64cast", level="INFO"):
+            session._coerce_reu_for_transport(cfg, midi)
+        self.assertIs(self._saved(cfg).audio.use_reu_pump, True)
 
 
 class BuildStackDacCurveTest(unittest.TestCase):

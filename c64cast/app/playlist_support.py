@@ -307,7 +307,9 @@ class PlaylistMenu:
             # The running Config was built on the machine-settings layer, so that
             # is what "unset" means for it; dumping against the dataclass defaults
             # would write this machine's settings into the show file.
-            config_serialize.dump(pl.config, pl.config_path, baseline=cfgmod.machine_baseline())
+            config_serialize.dump(
+                pl.config.as_configured(), pl.config_path, baseline=cfgmod.machine_baseline()
+            )
             pl.log.info("menu: saved config → %s (%s)", pl.config_path, note)
             return True
         except Exception:

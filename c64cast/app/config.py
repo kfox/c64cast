@@ -22,7 +22,7 @@ import os
 import pathlib
 import re
 import tomllib
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 from typing import Any
 
 from c64cast._redact import redact_source_line
@@ -3288,6 +3288,23 @@ class Config:
     # Set only on the master Config produced by load_master(). Per-system
     # Configs in the returned list always have ensemble = None.
     ensemble: EnsembleCfg | None = None
+
+    def override_for_run(self, section: str, name: str, value: Any) -> None:
+        """Set `[section].name` to what this run can use, leaving the user's
+        value for `as_configured`."""
+        holder = getattr(self, section)
+        # Not a dataclass field: every one of those is a config section.
+        configured = self.__dict__.setdefault("_configured", {})
+        configured.setdefault((section, name), getattr(holder, name))
+        setattr(holder, name, value)
+
+    def as_configured(self) -> Config:
+        """This Config without its `override_for_run` values, for writing back
+        to the user's file. Sections with no override are shared, not copied."""
+        cfg = copy.copy(self)
+        for (section, name), value in self.__dict__.get("_configured", {}).items():
+            setattr(cfg, section, replace(getattr(cfg, section), **{name: value}))
+        return cfg
 
 
 DEFAULT_CONFIG_PATH = "c64cast.toml"

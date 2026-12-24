@@ -292,7 +292,7 @@ def _coerce_reu_pump_for_backend(cfg: cfgmod.Config, api: C64Backend) -> None:
         )
     else:
         return
-    cfg.audio.use_reu_pump = False
+    cfg.override_for_run("audio", "use_reu_pump", False)
 
 
 def _coerce_reu_staged_for_backend(cfg: cfgmod.Config, api: C64Backend) -> None:
@@ -315,14 +315,14 @@ def _coerce_reu_staged_for_backend(cfg: cfgmod.Config, api: C64Backend) -> None:
             cfg.hardware.backend,
             _describe_reu(api.profile),
         )
-        cfg.video.use_reu_staged = False
+        cfg.override_for_run("video", "use_reu_staged", False)
     elif not api.profile.reu_host_rec:
         log.info(
             "[video].use_reu_staged = true: the %s backend's REU answers only the "
             "C64, so bitmap modes stage through it and char modes stay on host DMA",
             cfg.hardware.backend,
         )
-        cfg.video.use_reu_staged = "auto"
+        cfg.override_for_run("video", "use_reu_staged", "auto")
 
 
 def _coerce_reu_for_transport(cfg: cfgmod.Config, midi_cfg: cfgmod.MidiControlCfg) -> None:
@@ -370,7 +370,7 @@ def _coerce_reu_for_transport(cfg: cfgmod.Config, midi_cfg: cfgmod.MidiControlCf
             "actions (no seek/splice support) — using the host-DMA NMI DAC "
             "path instead"
         )
-        cfg.audio.use_reu_pump = False
+        cfg.override_for_run("audio", "use_reu_pump", False)
 
 
 def _open_backend(cfg: cfgmod.Config, name: str) -> C64Backend:
