@@ -1186,7 +1186,7 @@ class AsidRingPlayer:
             if not self._try_arm():
                 time.sleep(0.005)
         # Steady state: keep the write head a `lead` ahead of the read.
-        frames_in_last_write = False
+        frames_at: int | None = None  # where the last write put frames, if it did
         while not stop.is_set():
             read_head = self._read_head()
             lead = self._write_pos - read_head
@@ -1198,21 +1198,25 @@ class AsidRingPlayer:
                 if self._on_rejoin is not None:
                     self._on_rejoin()
                 continue
-            if lead <= self._lead_panic // 4:
+            frames_late = frames_at is not None and read_head > frames_at
+            if lead <= self._lead_panic // 4 or (frames_late and self._on_rejoin is not None):
                 # A link stall let the C64 reach the write head, or come so close
                 # that a slot written there arrives after its turn. A late slot is
-                # not played until the ring comes round, so holds go first.
+                # not played until the ring comes round, so holds go first. The first
+                # frames of a long write can be late with its end still ahead.
+                self._write_pos = max(self._write_pos, read_head)
                 holds = self._lead_panic
                 backlog = holds + self._q.qsize() > self._lead_target
-                if self._on_rejoin is not None and (backlog or frames_in_last_write):
+                if self._on_rejoin is not None and (backlog or frames_at is not None):
                     self._on_rejoin()
-                    holds = self._lead_target - 1
-                self._write_pos = max(self._write_pos, read_head)
-                self._write_slots(self._write_pos, [hold_slot(self.slot_size)] * holds)
-                self._write_pos += holds
-                self._underrun_pads += holds
-                frames_in_last_write = False
+                    holds = self._lead_target - 1 - (self._write_pos - read_head)
+                pads = [hold_slot(self.slot_size)] * holds
+                self._write_slots(self._write_pos, pads)
+                self._write_pos += len(pads)
+                self._underrun_pads += len(pads)
+                frames_at = None
                 continue
+            frames_at = None
             deficit = self._lead_target - lead
             if deficit <= 0:
                 time.sleep(0.002)
@@ -1249,9 +1253,10 @@ class AsidRingPlayer:
                     slots.extend([hold_slot(self.slot_size)] * pads)
                     self._underrun_pads += pads
                     pad_seconds = self._lead_panic / self._rate
+            if not pad_seconds:
+                frames_at = self._write_pos
             self._write_slots(self._write_pos, slots)
             self._write_pos += len(slots)
-            frames_in_last_write = not pad_seconds
             if pad_seconds:
                 time.sleep(pad_seconds)
 

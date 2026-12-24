@@ -1543,6 +1543,18 @@ class AsidLinkStallTest(unittest.TestCase):
         self.assertEqual(rig.scene._sid_shadows[0][13], 0xA7)
         self.assertEqual(rig.chip[13], 0xA7)
 
+    def test_a_second_stall_on_the_catch_up_write_loses_no_register(self):
+        rig = _RingRig()
+        rig.at(4.9, rig.stall_link, 0.25)
+        rig.at(4.95, rig.stall_link, 0.2)
+        rig.run(9.0)
+        self.assertEqual(rig.scene._sid_shadows[0][13], 0xA7)
+        self.assertEqual(rig.chip[13], 0xA7)
+        before = max(t - rig.sent_at[n] for n, t in rig.heard if 102.0 < t < 104.0)
+        after = self._latencies(rig, 6.0)
+        self.assertLess(max(after), before + 0.05)
+        self.assertGreater(min(after), before / 2, "resumed on a sliver of a lead")
+
     def test_a_host_that_starts_again_during_a_stall_is_not_played_late(self):
         rig = _RingRig()
         rig.host_ends = 102.0
