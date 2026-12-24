@@ -272,9 +272,8 @@ class VdcPorthole:
         # to skip the sleep.
         self._block_wait = block_wait
         # R24 carries the vertical smooth scroll (bits 0-4) and reverse-screen
-        # (bit 6) alongside the block-op mode bit, and porthole reads are
-        # occasionally lossy — so a read-modify-write to flip the mode bit can
-        # scribble a garbage scroll offset over the display. Track it instead.
+        # (bit 6) alongside the block-op mode bit, and a porthole read can fail,
+        # so the mode bit is flipped from a tracked value, not a read-back one.
         self._v_scroll_ctrl = 0x20
 
     # ---- register access ------------------------------------------------
