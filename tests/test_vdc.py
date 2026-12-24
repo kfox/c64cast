@@ -47,6 +47,50 @@ class ProbeTest(unittest.TestCase):
         vdc.probe_ram_size_kib(porthole(fake))
         self.assertEqual(fake.ram[0x3FFF], 0x5A)
 
+    def test_ram_size_64k_when_0xbfff_already_holds_the_inverse_of_0x3fff(self):
+        fake = FakeVdc(ram_kib=64)
+        fake.ram[0x3FFF], fake.ram[0xBFFF] = 0x00, 0xFF
+        self.assertEqual(vdc.probe_ram_size_kib(porthole(fake)), 64)
+
+    def test_ram_size_unknown_when_only_the_read_of_0xbfff_fails(self):
+        fake = FakeVdc()
+
+        def read(addr: int, n: int) -> bytes | None:
+            if addr == vdc.D601_DATA and fake.regs[vdc.R.UPDATE_HI] == 0xBF:
+                return None
+            return fake.read(addr, n)
+
+        self.assertIsNone(vdc.probe_ram_size_kib(vdc.VdcPorthole(fake.write, read)))
+
+
+class ReadyPollTest(unittest.TestCase):
+    def test_read_reg_waits_for_a_pending_data_write(self):
+        port = porthole(FakeVdc(busy_accesses=3))
+        port.write_ram(0x1000, b"\x01")
+        self.assertEqual(port.read_reg(vdc.R.UPDATE_LO), 0x01)
+
+    def test_a_chip_that_never_reports_ready_does_not_hang_the_host(self):
+        polls: list[int] = []
+        writes: list[tuple[int, bytes]] = []
+
+        def never_ready(addr: int, n: int) -> bytes:
+            if len(polls) > vdc.READY_POLL_LIMIT:
+                raise AssertionError("polled past READY_POLL_LIMIT")
+            polls.append(addr)
+            return bytes(n)
+
+        vdc.VdcPorthole(lambda a, d: writes.append((a, d)), never_ready).write_reg(vdc.R.DATA, 7)
+        self.assertEqual(writes[-1], (vdc.D601_DATA, b"\x07"))
+
+    def test_a_failed_status_read_is_not_retried(self):
+        reads: list[int] = []
+
+        def failing(addr: int, n: int) -> None:
+            reads.append(addr)
+
+        self.assertIsNone(vdc.VdcPorthole(lambda *_: None, failing).read_reg(vdc.R.DATA))
+        self.assertEqual(reads, [vdc.D600_ADDR_STATUS, vdc.D601_DATA])
+
 
 class PortholeRamTest(unittest.TestCase):
     def test_write_then_read_ram_round_trips(self):
@@ -54,6 +98,13 @@ class PortholeRamTest(unittest.TestCase):
         port = porthole(fake)
         port.write_ram(0x1000, bytes(range(32)))
         self.assertEqual(port.read_ram(0x1000, 32), bytes(range(32)))
+
+    def test_write_ram_waits_for_the_chip_to_store_each_byte(self):
+        for busy in (1, 3):
+            with self.subTest(busy_accesses=busy):
+                port = porthole(FakeVdc(busy_accesses=busy))
+                port.write_ram(0x1000, bytes(range(1, 33)))
+                self.assertEqual(port.read_ram(0x1000, 32), bytes(range(1, 33)))
 
     def test_block_fill_uses_hardware_and_is_cheap(self):
         fake = FakeVdc()

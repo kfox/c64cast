@@ -20,7 +20,8 @@ this — that comes later, for the actual blit path.
 
 Stages
   1. presence / version / VRAM size (all non-destructive)
-  2. host -> VRAM poke rate (one WriteC64Mem per byte — the slow path)
+  2. host -> VRAM poke rate (a status read and a WriteC64Mem per byte — the
+     slow path)
   3. VDC hardware block-fill rate (the near-free primitive)
   4. VDC hardware block-copy rate (64 KiB parts only)
   5. optional visible pattern: bars (fast, via block-fill) | bitmap (full
@@ -108,7 +109,7 @@ def _time(fn) -> float:
 
 
 def stage_poke_rate(port: vdc.VdcPorthole, nbytes: int) -> None:
-    print(f"\n[2] host -> VRAM poke rate ({nbytes} bytes, one WriteC64Mem each)")
+    print(f"\n[2] host -> VRAM poke rate ({nbytes} bytes, a status read and a WriteC64Mem each)")
     payload = bytes((i * 37) & 0xFF for i in range(nbytes))
     dt = _time(lambda: port.write_ram(0x0400, payload))
     rate = nbytes / dt

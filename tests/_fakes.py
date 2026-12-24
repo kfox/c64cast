@@ -686,14 +686,22 @@ def written_addresses(run) -> set[int]:
 class FakeVdc:
     """A minimal VDC behind the ``$D600``/``$D601`` porthole. Construct with
     ``ram_kib`` (16 or 64) and ``version`` (0/1/2); pass ``.write`` / ``.read``
-    to ``VdcPorthole``, or hand the whole object to :class:`VdcMachine`."""
+    to ``VdcPorthole``, or hand the whole object to :class:`VdcMachine`.
 
-    def __init__(self, ram_kib: int = 64, version: int = 2) -> None:
+    ``busy_accesses`` keeps an R31 write pending for that many further porthole
+    accesses, with the ready bit clear. An access that lands meanwhile does what
+    a real 8563 R9 was measured to do: a second R31 write replaces the first, an
+    R18 write moves it to the new page, and an R19 write or R31 read cancels it."""
+
+    def __init__(self, ram_kib: int = 64, version: int = 2, busy_accesses: int = 0) -> None:
         self.regs = [0] * 38
         self.ram = bytearray(65536)
         self._mask = 0x3FFF if ram_kib == 16 else 0xFFFF
         self._version = version
         self._selected = 0
+        self._busy_accesses = busy_accesses
+        self._pending: int | None = None
+        self._accesses_left = 0
 
     # -- address aliasing on 16 KiB parts --
     def _addr(self) -> int:
@@ -724,25 +732,48 @@ class FakeVdc:
                 self.ram[dst] = self.regs[vdc.R.DATA]
             self._bump_addr()
 
+    # -- a write the chip has not carried out yet --
+    def _start_write(self, value: int) -> None:
+        self._pending = value
+        self._accesses_left = self._busy_accesses
+        if not self._busy_accesses:
+            self._finish_write()
+
+    def _finish_write(self) -> None:
+        if self._pending is not None:
+            self.ram[self._addr()] = self._pending
+            self._bump_addr()
+            self._pending = None
+
+    def _pass_time(self) -> None:
+        self._accesses_left -= 1
+        if self._accesses_left < 0:
+            self._finish_write()
+
     # -- the porthole --
     def write(self, addr: int, data: bytes) -> None:
         for b in data:
+            self._pass_time()
             if addr == vdc.D600_ADDR_STATUS:
                 self._selected = b & 0x3F
             elif addr == vdc.D601_DATA:
                 self.regs[self._selected] = b
                 if self._selected == vdc.R.DATA:
-                    self.ram[self._addr()] = b
-                    self._bump_addr()
+                    self._start_write(b)
+                elif self._selected == vdc.R.UPDATE_LO:
+                    self._pending = None
                 elif self._selected == vdc.R.WORD_COUNT:
                     self._run_block(b)
 
     def read(self, addr: int, n: int) -> bytes:
         out = bytearray()
         for _ in range(n):
+            self._pass_time()
             if addr == vdc.D600_ADDR_STATUS:
-                out.append(vdc.STATUS_READY | (self._version & 0x07))
+                ready = vdc.STATUS_READY if self._pending is None else 0
+                out.append(ready | (self._version & 0x07))
             elif addr == vdc.D601_DATA and self._selected == vdc.R.DATA:
+                self._pending = None
                 out.append(self.ram[self._addr()])
                 self._bump_addr()
             else:

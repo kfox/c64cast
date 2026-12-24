@@ -3,9 +3,9 @@ video RAM.
 
 ## Why this exists
 
-``hw/vdc.py`` drives the VDC entirely from the host, one porthole access per
-byte, and every one of those is a TeensyROM+ round trip — measured at 5.5 KB/s,
-so a 24 KB frame takes about 4.4 seconds. The VDC's own block fill and copy are
+``hw/vdc.py`` drives the VDC entirely from the host, a status poll and a data
+access per byte, and every one of those is a TeensyROM+ command. That measured
+2.4 KB/s, so a 24 KB frame takes about 10 seconds. The VDC's own block fill and copy are
 faster (45 and 41 KB/s) but they can only move bytes *within* video RAM; they
 cannot get host pixels in.
 
