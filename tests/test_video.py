@@ -5538,7 +5538,7 @@ class VideoSceneAudioHoldTest(unittest.TestCase):
     def test_the_sampler_is_started_held(self):
         audio = mock.create_autospec(UltimateAudioSampler, instance=True)
         scene = self._setup(audio)
-        audio.start.assert_called_once_with(hold=True, on_held_full=None)
+        audio.start.assert_called_once_with(hold=True, on_held_full=None, on_prefill=None)
         audio.release_hold.assert_not_called()
         self.assertTrue(scene._audio_held)
 

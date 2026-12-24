@@ -105,6 +105,11 @@ OPEN_ESTIMATE_S = 0.8
 # The same for the color pre-scan between its samples, each of which costs a
 # request on a URL: the scan's budget there.
 PRESCAN_ESTIMATE_S = 3.0
+# The same for the steps after the scans, which wait on the machine: fitting
+# and pushing its palette, filling the sampler's ring, and the first shot's fit.
+PALETTE_ESTIMATE_S = 0.8
+AUDIO_START_ESTIMATE_S = 1.2
+FIRST_SHOT_ESTIMATE_S = 1.0
 # Opening frames folded into the online ColorFitAccumulator before the derived
 # fit freezes — ~2 s at 24 fps.
 ONLINE_FIT_WARMUP_FRAMES = 48
@@ -1859,7 +1864,9 @@ class VideoScene(MediaFileMixin, Scene):
                 self.display_mode.set_color_fit(fit)
                 self.display_mode.set_color_map(cmap)
                 if self._hw_palette is not None:
-                    _push_source_palette(self, self._hw_palette, sampled)
+                    with progress.creeping("palette", PALETTE_ESTIMATE_S):
+                        _push_source_palette(self, self._hw_palette, sampled)
+                    progress.complete("palette")
                     if c.hardware_palette_shots and self._hw_palette.follows_shots:
                         self._start_shot_pushes(self._hw_palette)
                 if fit is not None:
@@ -1914,7 +1921,12 @@ class VideoScene(MediaFileMixin, Scene):
                     audio_end=self.audio.end_input,
                     audio_epoch=self.audio.current_flush_epoch,
                 )
-                self.audio.start(hold=True, on_held_full=on_held_full)
+                with progress.creeping("audio-start", AUDIO_START_ESTIMATE_S):
+                    self.audio.start(
+                        hold=True,
+                        on_held_full=on_held_full,
+                        on_prefill=progress.reporter("audio-start"),
+                    )
                 self._audio_held = True
             progress.complete("audio-start")
         elif has_audio and self.preloads_to_reu:
@@ -1946,9 +1958,10 @@ class VideoScene(MediaFileMixin, Scene):
             # clock off it.
             self._audio_set_aside, self.audio = self.audio, None
             self.source.start(audio_push=None)
-        progress.finish()
         if self._shot_pusher is not None:
-            self._shot_pusher.wait_loaded(FIRST_SHOT_PALETTE_WAIT_S)
+            with progress.creeping("first-shot", FIRST_SHOT_ESTIMATE_S):
+                self._shot_pusher.wait_loaded(FIRST_SHOT_PALETTE_WAIT_S)
+        progress.finish()
         self._start_clocks()
         self._hold_since = time.monotonic()
 
@@ -2075,19 +2088,23 @@ class VideoScene(MediaFileMixin, Scene):
     def _setup_segments(self) -> list[tuple[str, float]]:
         """The SegmentedProgress weights for this scene's blocking setup
         steps: coarse relative costs, decided from config before the
-        container opens. "open" creeps on an estimate; the peak scan, the
-        prescan and the upload report real denominators; the rest jump to
-        done via complete(), and a segment that never runs (e.g. the file
+        container opens. The peak scan, the prescan, the sampler's prefill and
+        the upload report real denominators; the rest creep on an estimate or jump to done via
+        complete(), and a segment that never runs (e.g. the file
         turns out to have no audio stream) is absorbed by finish()."""
         segments = [("open", 0.5)]
         if self.audio is not None and not self.preloads_to_reu:
-            segments.append(("peak-scan", 3.0))
+            segments.append(("peak-scan", 6.0 if self.audio_url else 3.0))
         if self.display_mode is not None and (
             self._color.force_palette or self.pushes_hardware_palette
         ):
             segments.append(("prescan", 3.0))
+        if self.display_mode is not None and self.pushes_hardware_palette:
+            segments.append(("palette", 1.6))
+            if self._color.hardware_palette_shots:
+                segments.append(("first-shot", 2.0))
         if isinstance(self.audio, UltimateAudioSampler):
-            segments.append(("audio-start", 0.25))
+            segments.append(("audio-start", 2.5))
         elif self.audio is not None and self.preloads_to_reu:
             segments.extend((("encode", 1.0), ("upload", 4.0)))
         return segments

@@ -19,6 +19,7 @@ from _fakes import mock_backend
 from c64cast.app import config as cfgmod
 from c64cast.app import scene_factory
 from c64cast.app.config import Config, SceneCfg
+from c64cast.audio.sampler import UltimateAudioSampler
 from c64cast.hw import hardware_palette as hp
 from c64cast.hw.api import Ultimate64API
 from c64cast.hw.socket_dma import SocketDMAError
@@ -1153,6 +1154,42 @@ class VideoPushTest(unittest.TestCase):
         self.assertIn("prescan", dict(self.scene._setup_segments()))
         self.scene._color.hardware_palette = "off"
         self.assertNotIn("prescan", dict(self.scene._setup_segments()))
+
+    def test_the_setup_bar_moves_through_the_steps_after_the_scans(self):
+        shown = [0.0]
+        moved: dict[str, float] = {}
+
+        def slow(step):
+            def run(*_args, **_kw):
+                before = shown[-1]
+                time.sleep(0.35)
+                moved[step] = shown[-1] - before
+                self.assertLess(shown[-1], 1.0, step)
+
+            return run
+
+        def start_shot_pushes(_control):
+            self.scene._shot_pusher = mock.MagicMock()
+            self.scene._shot_pusher.wait_loaded.side_effect = slow("first shot")
+
+        sampler = mock.MagicMock(spec=UltimateAudioSampler, effective_rate=44100.0)
+        sampler.start.side_effect = slow("sampler start")
+        self.scene.audio = sampler
+        self.scene._color.hardware_palette_shots = True
+        self.scene._setup_progress = True
+        self.control.show.side_effect = slow("palette")
+        bar = mock.MagicMock()
+        bar.show.side_effect = shown.append
+        with (
+            mock.patch("c64cast.scenes.scenes.make_setup_bar", return_value=bar),
+            mock.patch.object(self.scene, "_start_shot_pushes", start_shot_pushes),
+        ):
+            self.scene.setup()
+        self.assertEqual(set(moved), {"palette", "sampler start", "first shot"})
+        for step, distance in moved.items():
+            self.assertGreater(distance, 0.01, step)
+        self.assertEqual(shown, sorted(shown))
+        self.assertEqual(shown[-1], 1.0)
 
     def test_auto_pre_scans_and_pushes_as_source_does(self):
         self.scene._color.hardware_palette = "auto"

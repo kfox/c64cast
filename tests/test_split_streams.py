@@ -295,7 +295,13 @@ class PlaysAsOneTest(SplitStreamTest):
 
     def test_the_setup_bar_moves_through_the_peak_scan(self):
         shown: list[float] = []
+
+        def start_sampler(*, on_prefill, **_kw):
+            for slices in range(1, 9):
+                on_prefill(slices / 8)
+
         audio = mock.MagicMock(spec=UltimateAudioSampler, effective_rate=SINK_RATE)
+        audio.start.side_effect = start_sampler
         scene = VideoScene(
             mock_backend(), audio, mock.MagicMock(), self.video, audio_url=self.audio
         )

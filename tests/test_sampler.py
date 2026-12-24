@@ -310,6 +310,18 @@ class StreamerTest(unittest.TestCase):
         rate_reg = f"{s.SAMPLER_IO_BASE + s.REG_RATE:04X}"
         self.assertIn((rate_reg, (0, 140)), api.reg_writes)
 
+    def test_start_reports_the_prefill_slice_by_slice(self):
+        api = _FakeBackend()
+        smp = _make(api, ring_base=0x200000, ring_size=4 * s.REU_WRITE_SLICE, lead_seconds=0.01)
+        smp.push_samples(np.zeros(2048, dtype=np.int16))
+        reported: list[tuple[float, int]] = []
+        smp.start(
+            prebuffer_timeout=0.1,
+            on_prefill=lambda fraction: reported.append((fraction, len(api.reu_writes))),
+        )
+        smp.stop()
+        self.assertEqual(reported, [(0.25, 1), (0.5, 2), (0.75, 3), (1.0, 4)])
+
     def test_start_prefills_and_gates_then_stop_gates_off(self):
         api = _FakeBackend()
         smp = _make(

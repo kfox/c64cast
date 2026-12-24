@@ -919,7 +919,9 @@ class VideoShotWiringTest(unittest.TestCase):
         assert source is not None
         tracker = source.shot_tracker
         assert isinstance(tracker, ps.PaletteShotTracker)
-        audio.start.assert_called_once_with(hold=True, on_held_full=tracker.decode_stalled)
+        audio.start.assert_called_once_with(
+            hold=True, on_held_full=tracker.decode_stalled, on_prefill=None
+        )
 
     def test_off_keeps_one_palette_per_video(self):
         self.scene._color.hardware_palette_shots = False
