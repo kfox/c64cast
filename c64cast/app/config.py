@@ -882,8 +882,10 @@ class AudioCfg:
     use_reu_pump: bool = field(
         default=False,
         metadata={
-            "help": "EXPERIMENTAL: stream video/mic audio from a REU ring "
-            "(bus-clean) instead of per-write host DMA. Requires REU enabled."
+            "help": "EXPERIMENTAL: play video/mic audio from the REU "
+            "(bus-clean) instead of per-write host DMA. A local video's sound is "
+            "loaded whole before it starts; a network video's is streamed. "
+            "Requires REU enabled."
         },
     )
     # See the audio.py REU-pump note in docs/architecture.md. The C64-side pump (CIA #1

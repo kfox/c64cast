@@ -16,6 +16,7 @@ See docs/architecture/video-color.md#videopy--webcamsource-shared-broker--avfile
 from __future__ import annotations
 
 import contextlib
+import errno
 import io
 import itertools
 import logging
@@ -25,6 +26,7 @@ import re
 import sys
 import threading
 import time
+from collections import deque
 from collections.abc import Callable, Iterator
 from typing import Any, Literal, NamedTuple
 from urllib.parse import urlsplit
@@ -787,6 +789,41 @@ def ensure_pyav() -> bool:
     return PYAV_AVAILABLE
 
 
+class _RateScaler:
+    """Changes how many samples a second of sound takes: played at the rate
+    it came in at, the sound is ``scale`` as long and that much higher. For a
+    sink that plays slow, which undoes both. Stands in for the `atempo` graph,
+    which keeps the pitch and so leaves such a sink flat."""
+
+    @staticmethod
+    def nearest_scale(rate: int, scale: float) -> float:
+        """The scale a whole-number resampler rate gives. The picture's
+        stamps are scaled by the same figure, or the two drift apart."""
+        return round(rate * scale) / rate
+
+    def __init__(self, rate: int, scale: float) -> None:
+        self._rate = rate
+        self._ready: deque[Any] = deque()
+        self._resampler = self._new_resampler(scale)
+
+    def _new_resampler(self, scale: float) -> Any:
+        return av.AudioResampler(format="s16", layout="mono", rate=round(self._rate * scale))
+
+    def set_scale(self, scale: float) -> None:
+        self.push(None)
+        self._resampler = self._new_resampler(scale)
+
+    def push(self, frame: Any) -> None:
+        if frame is not None:
+            frame.pts = None
+        self._ready.extend(self._resampler.resample(frame))
+
+    def pull(self) -> Any:
+        if not self._ready:
+            raise av.error.BlockingIOError(errno.EAGAIN, "no frame ready")
+        return self._ready.popleft()
+
+
 def _build_atempo(target_sample_rate: int, tempo_scale: float) -> tuple[Any, Any]:
     """Build a one-stage `atempo` filter graph that time-compresses mono/s16
     audio (pitch-preserving) by ``1 / tempo_scale``. Fed the s16/mono/
@@ -1456,6 +1493,7 @@ class AVFileSource:
         decode_target: DecodeTarget | None = None,
         tempo_scale: float = 1.0,
         tempo_follow: bool = False,
+        tempo_by_rate: bool = False,
         audio_url: str | None = None,
         on_scan_progress: Callable[[float], None] | None = None,
     ):
@@ -1467,7 +1505,9 @@ class AVFileSource:
 
         ``tempo_follow`` builds the atempo graph even at ``tempo_scale``
         1.0, so `request_tempo_scale` can retune it: a scene following the
-        drain may start a run from a followed 1.0."""
+        drain may start a run from a followed 1.0. ``tempo_by_rate``
+        compensates by resampling rather than through `atempo`, for a sink
+        whose slowness lowers the pitch along with the tempo."""
         if not ensure_pyav():
             raise RuntimeError(
                 "PyAV not installed; install with `uv tool install --force 'c64cast[all]'`"
@@ -1552,18 +1592,21 @@ class AVFileSource:
         # See docs/architecture/video-color.md#bitmap--d418-dac-tempo-compensation-tempo_scale.
         # A file with no sound plays on the wall clock, which has no drain to
         # compensate for.
+        if tempo_by_rate:
+            tempo_scale = _RateScaler.nearest_scale(target_sample_rate, tempo_scale)
         self._tempo_scale = tempo_scale if self.a_stream is not None else 1.0
         # av.filter.Graph when tempo compensation is active, else None. Typed Any
         # because `av` is a lazily-imported module-global (`av: Any`), so
         # `av.filter.Graph` is not usable as a static type here.
         self._atempo_graph: Any = None
+        self._tempo_by_rate = tempo_by_rate
         if self.a_stream is not None and (tempo_scale < 1.0 or tempo_follow):
-            self._atempo_graph, self._atempo_filter = _build_atempo(target_sample_rate, tempo_scale)
+            self._atempo_graph, self._atempo_filter = self._new_tempo_stage(tempo_scale)
             log.info(
-                "av %s: bitmap+DAC tempo compensation ON (s=%.4f → atempo=%.4f)",
+                "av %s: DAC tempo compensation ON (s=%.4f, by %s)",
                 media_short_name(self.path),
                 tempo_scale,
-                1.0 / tempo_scale,
+                "resampling" if tempo_by_rate else "atempo",
             )
 
         # PTS-sorted decoded video frames: (pts_seconds, BGR np.ndarray)
@@ -1913,6 +1956,12 @@ class AVFileSource:
         else:
             push(arr.astype(np.int16, copy=False), epoch=epoch)
 
+    def _new_tempo_stage(self, scale: float) -> tuple[Any, Any]:
+        if self._tempo_by_rate:
+            scaler = _RateScaler(self.target_sr, scale)
+            return scaler, scaler
+        return _build_atempo(self.target_sr, scale)
+
     def _drain_atempo(self) -> None:
         """Pull every time-compressed frame the atempo graph can currently
         produce and emit it. BlockingIOError = "no frame ready yet" (need more
@@ -1963,9 +2012,7 @@ class AVFileSource:
         if self.a_stream is not None:
             self._resampler = av.AudioResampler(format="s16", layout="mono", rate=self.target_sr)
         if self._atempo_graph is not None:
-            self._atempo_graph, self._atempo_filter = _build_atempo(
-                self.target_sr, self._tempo_scale
-            )
+            self._atempo_graph, self._atempo_filter = self._new_tempo_stage(self._tempo_scale)
         self._pts_offset = self._origin_s if exact else None
         self._pts_anchor_target = target
         self._pre_target = None
@@ -2103,6 +2150,8 @@ class AVFileSource:
         `freeze_tempo` has run."""
         if not TEMPO_SCALE_MIN <= tempo_scale <= 1.0:
             raise ValueError(f"tempo_scale must be in {TEMPO_SCALE_MIN}..1.0, got {tempo_scale!r}")
+        if self._tempo_by_rate:
+            tempo_scale = _RateScaler.nearest_scale(self.target_sr, tempo_scale)
         with self._lock:
             if self._atempo_graph is not None and not self._tempo_frozen:
                 self._pending_tempo = tempo_scale
@@ -2143,7 +2192,11 @@ class AVFileSource:
             old = self._tempo_scale
             self._tempo_offset += (old - new) * pivot
             self._tempo_scale = new
-        self._atempo_filter.process_command("tempo", f"{1.0 / new:.6f}")
+        if self._tempo_by_rate:
+            self._atempo_filter.set_scale(new)
+            self._drain_atempo()
+        else:
+            self._atempo_filter.process_command("tempo", f"{1.0 / new:.6f}")
         log.info(
             "av %s: tempo compensation retuned s=%.4f → %.4f at %.2fs",
             media_short_name(self.path),

@@ -89,6 +89,8 @@ from .audio_handlers import (
     REU_PUMP_INITIAL_MARGIN,
     REU_PUMP_SETTLE_S,
     REU_PUMP_TICK_COUNTER_ADDR,
+    REU_STREAM_PUMP_BODY_SUBROUTINE,
+    REU_STREAM_PUMP_BODY_SUBROUTINE_CHUNK_OFFSETS,
     REU_UPLOAD_SLICE,
     RING_BUFFER_ADDR,
     RING_BUFFER_END,
@@ -134,6 +136,7 @@ from .mic_lead import (
     read_mic_pump,
     reanchor_fill,
 )
+from .reu_stream import ReuStream
 from .splice import FlushCut
 
 log = logging.getLogger(__name__)
@@ -423,6 +426,10 @@ class AudioStreamer:
         self._cia1_unmask_owed = False
         self._reu_pump_start_time = 0.0
         self._reu_pump_total_samples = 0
+        # The producer of a streamed soundtrack, whose clock and lead are its
+        # own; None on every other path.
+        self._reu_stream: ReuStream | None = None
+        self._arm_reu_stream: Callable[[bytes], bool] = lambda opening: False
         # The whole REU-staged track: its bytes never pass through _heard.
         self._reu_staged_audio = b""
         # The matched CIA #1 pump latch this run derived; 0 before any pump
@@ -1652,6 +1659,9 @@ class AudioStreamer:
         n = min(int(n), SAMPLE_TAP_SIZE)
         if not self.running:
             return np.zeros(n, dtype=np.float32)
+        if self._reu_stream is not None:
+            heard: np.ndarray = self._dac_levels[self._reu_stream.window(n)]
+            return heard
         if self._reu_pump_armed:
             if self._reu_staged_audio:
                 return self._staged_window(n)
@@ -1754,7 +1764,10 @@ class AudioStreamer:
         return QUEUE_PUT_TIMEOUT_S + (n + 2 * self.chunk_size) / self.effective_rate
 
     def _consumer_due(self) -> bool:
-        return self._start_hold.is_set() and self._output_running.is_set()
+        # A blob refused while a write waits for the link would leave the sound
+        # ahead of the picture by its length.
+        writing = self._reu_stream is not None and self._reu_stream.writing
+        return self._start_hold.is_set() and not self._output_paused and not writing
 
     def _tell_if_held_full(self) -> None:
         held = self._worker_parked and not self._start_hold.is_set()
@@ -2811,6 +2824,95 @@ class AudioStreamer:
             100.0 * (self.effective_rate / self.sample_rate - 1.0) if self.sample_rate else 0.0,
         )
 
+    @property
+    def can_stream_to_reu(self) -> bool:
+        """Whether :meth:`start_for_reu_stream` runs here: its clock is read
+        back from the C64."""
+        return self.use_reu_pump and self.api.profile.supports_read
+
+    @property
+    def measured_drain(self) -> float | None:
+        """The fraction of real time a streamed soundtrack's NMI plays at,
+        None until it is measured and on every other path."""
+        return None if self._reu_stream is None else self._reu_stream.measured_drain
+
+    def start_for_reu_stream(
+        self,
+        *,
+        chunk_size: int | None = None,
+        skip_irq_vector_hook: bool = False,
+        on_held_full: Callable[[], None] | None = None,
+    ) -> None:
+        """Bring up the REU pump on a ring that push_samples() keeps filled,
+        for a soundtrack that cannot be staged whole. Held until
+        :meth:`release_hold`. ``chunk_size`` and ``skip_irq_vector_hook`` are
+        as for :meth:`start_for_reu_staged`, ``on_held_full`` as for
+        :meth:`start_for_external_source`.
+
+        Raises PumpInstallError, with nothing left running, when the ring or
+        the pump never confirms. An arm that fails after the release plays the
+        scene on silent, its clock on the wall's."""
+        chunk = REU_PUMP_CHUNK_SIZE if chunk_size is None else chunk_size
+        self._listen_mode = False
+        silence = bytes([self._neutral_byte] * REU_UPLOAD_SLICE)
+        try:
+            for off in range(0, REU_MIC_SIZE, REU_UPLOAD_SLICE):
+                self._reu_write_confirmed("stream ring prefill", REU_MIC_BASE + off, silence)
+        except PumpInstallError as e:
+            log.error("audio: %s — this scene plays without audio", e)
+            raise
+        self._upload_nmi_and_buffers()
+        self.reset_position()
+        try:
+            self._install_tracked_pump(
+                patch_chunk_size(
+                    REU_STREAM_PUMP_BODY_SUBROUTINE,
+                    REU_STREAM_PUMP_BODY_SUBROUTINE_CHUNK_OFFSETS,
+                    chunk,
+                ),
+                src=REU_MIC_BASE + REU_PUMP_INITIAL_MARGIN,
+                dst=RING_BUFFER_ADDR + REU_PUMP_INITIAL_MARGIN,
+                dispatcher_owns_irq=skip_irq_vector_hook,
+            )
+        except PumpInstallError as e:
+            self._abandon_pump_bring_up(e)
+            raise
+
+        def program_rec_and_rate() -> None:
+            self.api.write_memory(f"{REU.ADDR_CONTROL:04X}", "00")
+            self._program_reu_pump_rate(chunk, overdrive=REU_GOVERNOR_PUMP_OVERDRIVE)
+
+        def arm(opening: bytes) -> bool:
+            self.api.write_memory_file(f"{RING_BUFFER_ADDR:04X}", opening)
+            try:
+                self._arm_installed_pump(
+                    program_rec_and_rate, tracked=True, dispatcher_owns_irq=skip_irq_vector_hook
+                )
+            except PumpInstallError:
+                return False
+            log.info(
+                "audio: streaming through the REU pump @ %d Hz, chunk=%d, CIA #1 latch=$%04X",
+                self.sample_rate,
+                chunk,
+                self._reu_cia1_latch_nominal,
+            )
+            return True
+
+        self._arm_reu_stream = arm
+        self._extra_queued_samples = 0
+        self._worker_parked = False
+        self._on_held_full = on_held_full
+        self._start_hold.clear()
+        self.running = True
+        self._reu_pump_armed = True
+        self._worker_generation += 1
+        self._input_ended = False
+        stream = self._reu_stream = ReuStream(self, self._worker_generation)
+        self._worker_thread = threading.Thread(
+            target=stream.run, daemon=True, name="audio-reu-stream"
+        )
+        self._worker_thread.start()
+
     def _fit_reu_audio_region(self, audio_4bit: bytes, eof_pad_bytes: int) -> bytes:
         """Truncate ``audio_4bit`` so the payload plus its EOF pad stays inside
         the REU audio region, warning when it has to.
@@ -3118,7 +3220,10 @@ class AudioStreamer:
 
     @property
     def _output_paused(self) -> bool:
-        return self._pump_paused_at is not None or not self._output_running.is_set()
+        stream_paused = self._reu_stream is not None and self._reu_stream.paused
+        return (
+            stream_paused or self._pump_paused_at is not None or not self._output_running.is_set()
+        )
 
     def pause_output(self) -> None:
         """Stop the sound and the playback clock where they are, until
@@ -3126,7 +3231,12 @@ class AudioStreamer:
         once paused. A live input's sound is dropped until the resume, so it
         comes back no later than it was. Call :meth:`release_hold` first on a
         held start."""
-        if not self.running or self._listen_mode or self._output_paused:
+        if self._output_paused:
+            return
+        if self._reu_stream is not None:
+            self._reu_stream.pause()
+            return
+        if not self.running or self._listen_mode:
             return
         if self._reu_pump_armed:
             self._pause_pump()
@@ -3139,7 +3249,9 @@ class AudioStreamer:
     def resume_output(self) -> None:
         """Play on from the sample :meth:`pause_output` stopped at. Raises
         PumpInstallError when the REU pump cannot be started again."""
-        if self._pump_paused_at is not None:
+        if self._reu_stream is not None and self._reu_stream.paused:
+            self._reu_stream.resume()
+        elif self._pump_paused_at is not None:
             self._resume_pump()
         self._output_running.set()
 
@@ -3329,13 +3441,19 @@ class AudioStreamer:
         rate = self.effective_rate
         if not rate:
             return 0.0
-        if self._reu_pump_armed:
+        if self._wall_clocked:
             elapsed = self._reu_pump_elapsed()
             if not self._reu_pump_total_samples:
                 return elapsed
             return min(elapsed, self._reu_pump_total_samples / rate)
         _, heard = self._host_clock_bytes()
         return heard / rate
+
+    @property
+    def _wall_clocked(self) -> bool:
+        """A pump whose place the host never hears of: the staged track's and
+        the mic's."""
+        return self._reu_pump_armed and self._reu_stream is None
 
     def _reu_pump_elapsed(self) -> float:
         """Seconds since the REU pump armed; 0 while its start is held."""
@@ -3366,7 +3484,7 @@ class AudioStreamer:
         landed has played, and after it the clock has already taken out the
         pad the smoothed gap counts."""
         rate = self.effective_rate
-        if not rate or self._reu_pump_armed:
+        if not rate or self._wall_clocked:
             return 0.0
         consumed, heard = self._host_clock_bytes()
         return max(0.0, consumed - heard) / rate
@@ -3379,7 +3497,7 @@ class AudioStreamer:
         rate = self.effective_rate
         if not rate:
             return 0.0
-        if self._reu_pump_armed:
+        if self._wall_clocked:
             return self.position_seconds()
         consumed, heard = self._host_clock_bytes()
         return max(consumed, heard) / rate
@@ -3401,7 +3519,11 @@ class AudioStreamer:
         old pushed with the new queued leads by that chunk. Read inside
         ``_ring_pad_lock`` too: a count read before a reset and a floor
         written after it would hold the new activation's clock at the old
-        one's position."""
+        one's position.
+
+        A streamed soundtrack's figures are its :class:`ReuStream`'s."""
+        if self._reu_stream is not None:
+            return self._reu_stream.clock_bytes()
         with self._ring_pad_lock:
             with self._count_lock:
                 consumed = max(0, self._pushed_count - self._queued_samples)
@@ -3651,9 +3773,15 @@ class AudioStreamer:
         The anchor is the ``position_seconds()`` at which the first sample
         pushed after the cut is heard: the landed count plus the chunk the
         worker is writing, from one read of both. No-op in REU-pump mode."""
-        if self._reu_pump_armed:
+        if self._wall_clocked:
             return FlushCut(None, self.position_seconds())
         rate = self.effective_rate
+        if self._reu_stream is not None:
+            with self._count_lock:
+                self._flush_epoch += 1
+                self._input_ended = False
+                landed = self._reu_stream.rewind()
+                return FlushCut(self._flush_epoch, landed / rate if rate else 0.0)
         # The landed count, plus the chunk the worker is writing, which plays
         # ahead of every post-splice sample but lands after this read. One
         # read, under the lock the worker claims a ring write and counts a
@@ -3807,6 +3935,8 @@ class AudioStreamer:
         with self._count_lock:
             self._flush_epoch += 1
         self.running = False
+        if self._reu_stream is not None:
+            self._reu_stream.close()
         # The callback stops claiming re-anchors at running=False; the servo
         # must stop posting them before the teardown below can stall.
         if self._mic_lead is not None:
@@ -3857,6 +3987,14 @@ class AudioStreamer:
         # would clamp the next scene's position_seconds clock.
         self._reu_pump_total_samples = 0
         self._reu_staged_audio = b""
+        if self._reu_stream is not None:
+            log.log(
+                logging.WARNING if self._full_underruns else logging.INFO,
+                "audio: REU stream: %s, ran dry %d time(s)",
+                self._reu_stream.summary(),
+                self._full_underruns,
+            )
+            self._reu_stream = None
         if self._mic_reu_write_errors:
             log.warning(
                 "audio[reu mic]: %d REU write failures this run (mic audio dropped "

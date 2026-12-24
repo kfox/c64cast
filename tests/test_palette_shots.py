@@ -886,6 +886,7 @@ class VideoShotWiringTest(unittest.TestCase):
     def test_sound_held_full_loads_the_first_shot_before_setup_returns(self):
         audio = mock.create_autospec(AudioStreamer, instance=True)
         audio.use_reu_pump = False
+        audio.can_stream_to_reu = False
         audio.effective_rate = 12000.0
         self.scene.audio = audio
 

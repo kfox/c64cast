@@ -530,9 +530,11 @@ sid_filter_cutoff = 0               # SID LP filter for PWM carrier rejection.
                                     # Attenuates PWM carrier; may saturate on
                                     # some 6581 variants (reduce if distorted).
 use_reu_pump = false                # **EXPERIMENTAL** — REU-staged audio path
-                                    # for VideoScene. Preloads the entire
-                                    # audio track into the U64's REU FPGA SRAM
-                                    # at scene start, then a C64-side IRQ
+                                    # for VideoScene. Preloads a local file's
+                                    # entire audio track into the U64's REU
+                                    # FPGA SRAM at scene start (a network
+                                    # video's is streamed there as it plays),
+                                    # then a C64-side IRQ
                                     # handler streams it from REU into the ring
                                     # buffer at the kernal IRQ rate. Eliminates
                                     # the audible "gurgling" from the default
