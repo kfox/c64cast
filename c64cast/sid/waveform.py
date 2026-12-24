@@ -1215,7 +1215,7 @@ class WaveformScene(VoiceScopeRenderer, Scene):
         # The chips' envelopes ran on, muted, through the pause.
         with self._reg_lock:
             for emu in self._emulators:
-                emu.advance_envelopes(stood_still)
+                emu.advance_envelopes_through_pause(stood_still)
         self._poll.start()
 
     def teardown(self):

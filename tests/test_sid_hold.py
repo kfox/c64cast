@@ -27,6 +27,7 @@ from c64cast.scenes import music_features
 from c64cast.sid import sid_hold, waveform
 from c64cast.sid.sid_hold import SidHold
 from c64cast.sid.sid_host_emu import SidHostEmu
+from c64cast.sid.sidemu import SIDEmulator
 
 RTS = 0x60
 SPIN_AT_1000 = (0x4C, 0x00, 0x10)
@@ -190,13 +191,40 @@ class WaveformFreezeTest(unittest.TestCase):
         # The host emulator follows PLAY, so it moves by what PLAY stood still.
         self.assertEqual(started_with, [109.25])
         for emulator in scene._emulators:
-            emulator.advance_envelopes.assert_called_once_with(10.25)
+            emulator.advance_envelopes_through_pause.assert_called_once_with(10.25)
 
     def test_unfreeze_leaves_a_sounding_tune_unsilenced(self):
         scene = self._scene()
         scene._hold.unfreeze.return_value = 1.0
         scene.unfreeze(1.0)
         self.assertIsNone(scene._silence_since)
+
+
+class EnvelopesThroughAPauseTest(unittest.TestCase):
+    ATTACK_S = 0.5
+    DECAY_S = 0.75
+
+    def _voice_after(self, pause_s: float):
+        regs = bytearray(25)
+        regs[4], regs[5] = 0x11, 0xA9  # triangle + gate, sustain 0
+        emu = SIDEmulator()
+        emu.update_registers(bytes(regs))
+        emu.advance_envelopes(self.ATTACK_S / 2)
+        emu.advance_envelopes_through_pause(pause_s)
+        return emu.voices[0]
+
+    def test_a_note_caught_in_its_attack_has_died_away_by_the_resume(self):
+        self.assertEqual(self._voice_after(10.0).envelope_level, 0.0)
+
+    def test_the_decay_starts_when_the_attack_peaks(self):
+        voice = self._voice_after(self.ATTACK_S / 2 + self.DECAY_S / 2)
+        self.assertEqual(voice.envelope_state, "decay")
+        self.assertAlmostEqual(voice.envelope_level, 0.5)
+
+    def test_a_pause_shorter_than_the_attack_leaves_it_climbing(self):
+        voice = self._voice_after(self.ATTACK_S / 4)
+        self.assertEqual(voice.envelope_state, "attack")
+        self.assertAlmostEqual(voice.envelope_level, 0.75)
 
 
 class RealSceneTestCase(unittest.TestCase):
@@ -297,7 +325,8 @@ class SidFileAudioSourceFreezeTest(RealSceneTestCase):
             patch.object(stream, "_poll"),
         ):
             source.unfreeze(5.0)
-        self.assertAlmostEqual(emulator.advance_envelopes.call_args.args[0], 5.0, delta=1.0)
+        advanced_by = emulator.advance_envelopes_through_pause.call_args.args[0]
+        self.assertAlmostEqual(advanced_by, 5.0, delta=1.0)
 
     def test_without_the_stream_the_source_cannot_be_held(self):
         source = self._source()

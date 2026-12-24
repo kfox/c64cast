@@ -469,8 +469,8 @@ the running scene, which is a pleasing thing to demonstrate.
 
 A pause freezes the picture and the sound where they are, and resuming picks
 up from the same moment. A `midi` or `asid` scene goes quiet while the player or
-the host carries on, and the resume joins in where they have got to. SID and
-`launcher` scenes cannot be held yet: pausing one stops it and clears the screen, and resuming starts
+the host carries on, and the resume joins in where they have got to. A
+`launcher` scene cannot be held that way, nor can a rare few SID tunes: pausing one stops it and clears the screen, and resuming starts
 it again. On an Ultimate, resume one of those with the Commodore key;
 <kbd>SPACE</kbd> does nothing there.
 

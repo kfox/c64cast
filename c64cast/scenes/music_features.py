@@ -195,7 +195,7 @@ class SidFeatureStream:
         self._sid_start_time += stood_still
         # The chip's envelopes ran on, muted, through the pause.
         with self._lock:
-            self._emulator.advance_envelopes(stood_still)
+            self._emulator.advance_envelopes_through_pause(stood_still)
         self._poll.start()
 
     def _detect_play_rate_hz(self, budget: HostEmuBudget) -> tuple[float, float | None]:
