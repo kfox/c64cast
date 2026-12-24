@@ -9,6 +9,7 @@ against the firmware protocol.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import struct
 import tempfile
@@ -17,6 +18,7 @@ import time
 import unittest
 from collections.abc import Callable
 from dataclasses import replace
+from types import SimpleNamespace
 from unittest import mock
 
 from _fakes import FakeTime, SleepDrivenClock, make_psid
@@ -38,8 +40,14 @@ from c64cast.hw.backend import (
     make_backend,
 )
 from c64cast.hw.c64 import (
+    CIA1,
     DEFAULT_DAC_SAMPLE_RATE,
     LOCKED_BITMAP_DAC_SAMPLE_RATE,
+    VECTORS,
+    actual_rate_for_latch,
+    cia1_latch_for_rate,
+    frame_rate,
+    kernal_cia1_latch,
     nmi_latch_for_rate,
 )
 from c64cast.hw.teensyrom_api import TeensyROMBackend
@@ -1717,6 +1725,60 @@ class BackendTest(unittest.TestCase):
         b, _ = self._backend(read=False)
         with self.assertRaises(BackendCapabilityError):
             b.run_sid_player(self._make_sid())
+
+    @contextlib.contextmanager
+    def _machine_that_never_resets(self, init_latch: int | None = None):
+        """A backend over C64 memory, with a `calls` count of the PLAYs that
+        CIA #1 Timer A has clocked. INIT leaves `init_latch` in the timer."""
+        b, _ = self._backend(read=True)
+        ram = bytearray(0x10000)
+        timer = slice(CIA1.TIMER_A_LO, CIA1.TIMER_A_LO + 2)
+        ram[timer] = kernal_cia1_latch("NTSC").to_bytes(2, "little")
+        machine = SimpleNamespace(backend=b, now=100.0, calls=0.0, init_latch=init_latch)
+        machine.latch = lambda: int.from_bytes(ram[timer], "little")
+
+        def emit(addr, payload):
+            ram[addr : addr + len(payload)] = payload
+            if addr == VECTORS.IRQ:
+                if machine.init_latch is not None:
+                    ram[timer] = machine.init_latch.to_bytes(2, "little")
+                assert b._sid_player_layout is not None
+                handler = b._sid_player_layout.irq_handler_addr
+                ram[addr : addr + 2] = handler.to_bytes(2, "little")
+
+        def sleep(seconds):
+            machine.now += seconds
+            machine.calls += seconds * actual_rate_for_latch(machine.latch(), "NTSC")
+
+        with (
+            mock.patch.object(b, "_emit", side_effect=emit),
+            mock.patch.object(b, "read_memory", side_effect=lambda a, n: bytes(ram[a : a + n])),
+            mock.patch("c64cast.hw.api.time", FakeTime(time=lambda: machine.now, sleep=sleep)),
+        ):
+            yield machine
+
+    def test_a_second_launch_counts_the_calls_its_own_tune_made(self):
+        # WaveformScene's hard relaunch runs the player again with no teardown,
+        # and no reset here puts the timer back.
+        with self._machine_that_never_resets() as machine:
+            for launch in ("first", "second"):
+                with self.subTest(launch=launch):
+                    machine.calls = 0.0
+                    machine.backend.run_sid_player(make_psid(clock="PAL"), play_rate="auto")
+                    machine.now += 1.0
+                    rate = machine.backend.sid_vsync_play_rate_hz()
+                    counted = (machine.now - machine.backend.sid_audio_start_time()) * rate
+                    self.assertAlmostEqual(counted, machine.calls + rate, places=1)
+
+    def test_a_multispeed_tune_does_not_hand_its_timer_to_the_next_tune(self):
+        with self._machine_that_never_resets(kernal_cia1_latch("NTSC") // 3) as machine:
+            b = machine.backend
+            b.run_sid_player(make_psid(speed=1), play_rate="auto")
+            b.restore_kernal_play_rate()
+            self.assertEqual(machine.latch(), kernal_cia1_latch("NTSC"))
+            machine.init_latch = None
+            b.run_sid_player(make_psid(clock="PAL"), play_rate="auto")
+            self.assertEqual(machine.latch(), cia1_latch_for_rate(frame_rate("PAL"), "NTSC"))
 
     def test_tune_play_divider_reads_cia1_on_tr(self):
         # A CIA #1 Timer A latch of $4000 (~61 Hz PLAY) → divider 2, patched at the

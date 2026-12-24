@@ -2507,12 +2507,12 @@ class SidPlayRateTest(unittest.TestCase):
             self.assertIsNone(self.api._apply_play_rate(self._kernal_sample()))
         self.assertIn("could not set the PLAY rate", cm.records[0].getMessage())
 
-    def test_teardown_only_writes_back_over_a_latch_we_set(self):
-        self._load(clock="PAL")
+    def test_teardown_writes_the_latch_back_once_per_launch(self):
         self.api.restore_kernal_play_rate()
         self.assertEqual(self.writes, [])
-        self.api._apply_play_rate(self._kernal_sample())
-        self.writes.clear()
+        with patch.object(self.api, "_launch_sid_player", return_value=False):
+            self.api.run_sid_player(make_psid())
+        self.assertEqual(self.writes, [])
         self.api.restore_kernal_play_rate()
         self.assertEqual(self.writes, [("DC04", _latch_hex(kernal_cia1_latch("NTSC")))])
         # Idempotent: a second teardown writes nothing more.

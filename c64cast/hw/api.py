@@ -907,9 +907,9 @@ class _SidPlayerMixin(BufferedWriteBackend):
         # re-decides whether the new song is vsync-timed.
         self._sid_parsed: ParsedPsid | None = None
         self._sid_play_rate: str | float | None = None
-        # True once _apply_play_rate has written a latch, so teardown restores
-        # the kernal default only over a latch this code put there.
-        self._sid_play_rate_applied = False
+        # True from a player launch until restore_kernal_play_rate: the tune or
+        # _apply_play_rate may have reprogrammed CIA #1 Timer A.
+        self._sid_timer_a_taken = False
         # What a vsync tune's PLAY is being called at: the retuned rate, or the
         # KERNAL's jiffy rate when it was left alone. The scope's host emulator
         # ticks at this to stay locked to the audio.
@@ -1043,6 +1043,10 @@ class _SidPlayerMixin(BufferedWriteBackend):
         v1 limitations: PSID only. See [docs/caveats.md] for the full rationale.
         """
         parsed = parse_psid_for_player(sid_bytes, song=song)
+        # A relaunch without a teardown would otherwise start this tune at the
+        # last one's rate: the TeensyROM's launch resets nothing.
+        self.restore_kernal_play_rate()
+        self._sid_timer_a_taken = True
         self._sid_parsed = parsed
         self._sid_play_rate = play_rate
         self._warn_if_payload_snooped(parsed)
@@ -1249,7 +1253,6 @@ class _SidPlayerMixin(BufferedWriteBackend):
         except Exception:
             log.warning("SID player: could not set the PLAY rate to %.3f Hz", rate, exc_info=True)
             return None
-        self._sid_play_rate_applied = True
         return actual_rate_for_latch(latch, system)
 
     def sid_vsync_play_rate_hz(self) -> float:
@@ -1268,13 +1271,14 @@ class _SidPlayerMixin(BufferedWriteBackend):
 
     def restore_kernal_play_rate(self) -> None:
         """Put CIA #1 Timer A back to this machine's kernal default, undoing
-        `_apply_play_rate`. Called at SID-scene teardown so the jiffy clock,
-        SCNKEY and the cursor blink resume at ~60 Hz. No-op when the rate was
-        never overridden. Best-effort — teardown must not raise."""
+        `_apply_play_rate` or a multispeed tune's own latch. Called at SID-scene
+        teardown so the jiffy clock, SCNKEY and the cursor blink resume at
+        ~60 Hz. No-op when no player has been launched since the last call.
+        Best-effort — teardown must not raise."""
         self._sid_vsync_play_rate_hz = None
-        if not self._sid_play_rate_applied:
+        if not self._sid_timer_a_taken:
             return
-        self._sid_play_rate_applied = False
+        self._sid_timer_a_taken = False
         latch = kernal_cia1_latch(self.profile.system)
         try:
             self.write_memory(

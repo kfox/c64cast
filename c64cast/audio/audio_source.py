@@ -1338,6 +1338,7 @@ class SidFileAudioSource:
         zeros = bytes(SID_REG_COUNT)
         steps += [
             ("kernal IRQ vector restore", self._api.restore_kernal_irq_vector),
+            ("kernal PLAY rate restore", self._api.restore_kernal_play_rate),
             ("flush vector restore", self._api.flush),
         ]
         steps += [

@@ -743,8 +743,9 @@ class C64Backend(ABC):
         raise BackendCapabilityError("set_sid_play_enabled")
 
     def restore_kernal_play_rate(self) -> None:
-        """Undo a `run_sid_player(play_rate=...)` retune of CIA #1 Timer A at
-        teardown. No-op on backends without a SID player."""
+        """Give CIA #1 Timer A back to the KERNAL at teardown, after
+        `run_sid_player(play_rate=...)` or the tune itself reprogrammed it.
+        No-op on backends without a SID player."""
         return
 
     def sid_vsync_play_rate_hz(self) -> float:
@@ -763,8 +764,10 @@ class C64Backend(ABC):
         return
 
     def sid_audio_start_time(self) -> float | None:
-        """Wall-clock (`time.time()`) instant the real SID actually began
-        playing the current tune, or None if no SID is playing. WaveformScene
+        """Wall-clock (`time.time()`) instant the current tune began, counted at
+        the rate its PLAY settled at, or None if no SID is playing. For a tune
+        retuned after its launch that is slightly before the first note, by the
+        extra PLAY calls made at the KERNAL's rate. WaveformScene
         anchors its host-emu scope clock to this so the trace stays locked to the
         audio across the bitmap-setup gap (which differs per backend)."""
         return None

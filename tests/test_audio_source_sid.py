@@ -202,6 +202,16 @@ class SidFileAudioSourceTest(unittest.TestCase):
         src.teardown()
         self.assertEqual(order, ["restore_kernal_irq_vector", "silence_sid"])
 
+    def test_teardown_gives_the_kernal_its_timer_back(self):
+        api = FakeAPI()
+        src = SidFileAudioSource(
+            cast(C64Backend, api),
+            self._write(make_psid()),
+            display_mode=cast("object", _FakeMode(False)),  # type: ignore[arg-type]
+        )
+        src.teardown()
+        self.assertIn("RESTORE_PLAY_RATE", api.regs)
+
     def test_teardown_zero_fills_extra_chips_before_config_restore(self):
         # A 2SID tune on the U2+ emulated-stereo-SID surface: $D420 must be zeroed
         # BEFORE the config restore re-points that side at its home base — a side moved

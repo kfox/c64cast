@@ -208,6 +208,12 @@ kick. `_start_sid_clock` moves `sid_audio_start_time()` back by the extra calls
 that makes, so a scope counting at the settled rate from that start is not left
 three calls behind the sound for the whole of a PAL tune.
 
+That sum needs the launch to start at the kernal's rate, and the TeensyROM's
+resets nothing. So `run_sid_player` and both SID scenes' teardowns call
+`restore_kernal_play_rate()`, after any tune and not just a retuned one: a
+multispeed tune's own latch would otherwise be read as the next tune's, whose
+tempo correction then stands down.
+
 The REU audio pump reprograms the same timer, so `scene_factory` drops the
 tempo correction (with a log) when `[audio].use_reu_pump` is on rather than
 letting the two overwrite each other.
@@ -250,7 +256,7 @@ c64cast makes here is live + volatile, so a power-cycle clears it regardless.
 
 The bottom two text rows carry the tune metadata: the **title row** (`_build_title_line`) is the song title left-justified + composer right-justified, fixed across subtunes; the **metadata row** (`_build_metadata_line`) is `SONG xx/yy` (zero-padded to `num_songs`' width) + copyright left-justified, and the SID's composed-for clock + chip right-justified (e.g. `PAL 8580`). When the SID targets one definite standard that differs from the current playback system (`[ultimate64].system`), the clock reads `native→system` (e.g. `PAL→NTSC 8580`) so the mismatch is visible; the `→` is a right-arrow synthesized by horizontally mirroring the ROM left-arrow glyph (`voice_scope._mirror_glyph_h`, blitted via `_paint_text_row`'s `glyph_overrides` — the C64 charset has no native `→` cell). Ambiguous (`PAL+NTSC`), unknown, or matching standards show the native value alone. Only the metadata row's song number changes on a SHIFT subtune switch, so `cycle_style` repaints just that row (the title row is untouched).
 
-The firmware's `runners:sidplay` endpoint is deliberately avoided: on firmware 3.14d it draws its own "ULTIMATE C-64 SID PLAYER" UI on the HDMI scaler that covers everything we paint into VIC RAM. PSID-only — RSIDs (which install their own raster IRQ in INIT), tunes whose `load_addr` is below `$0820` (would collide with the BASIC SYS stub), tunes whose `play_addr` is zero (INIT installs own IRQ), and tunes with code/data under KERNAL ROM (`$E000-$FFFF`, where the player can't bank KERNAL out without losing its `$EA31` IRQ chain) are refused at scene setup with a clear error. Tunes under **BASIC** ROM (`$A000-$BFFF`) are supported — the player banks BASIC out per-call around the affected `JSR init`/`JSR play` (`$01 = $36`; see below). The PAL/NTSC speed flag is read per subtune and retunes CIA #1 Timer A when it says vsync (`[ultimate64].sid_play_rate`, default `auto`; `teardown` calls `api.restore_kernal_play_rate()` to undo it) — see [System timing — PAL/NTSC, PLAY rate, and the Ultimate's System Mode](#system-timing--palntsc-play-rate-and-the-ultimates-system-mode). See [docs/caveats.md](../caveats.md) for the full design discussion.
+The firmware's `runners:sidplay` endpoint is deliberately avoided: on firmware 3.14d it draws its own "ULTIMATE C-64 SID PLAYER" UI on the HDMI scaler that covers everything we paint into VIC RAM. PSID-only — RSIDs (which install their own raster IRQ in INIT), tunes whose `load_addr` is below `$0820` (would collide with the BASIC SYS stub), tunes whose `play_addr` is zero (INIT installs own IRQ), and tunes with code/data under KERNAL ROM (`$E000-$FFFF`, where the player can't bank KERNAL out without losing its `$EA31` IRQ chain) are refused at scene setup with a clear error. Tunes under **BASIC** ROM (`$A000-$BFFF`) are supported — the player banks BASIC out per-call around the affected `JSR init`/`JSR play` (`$01 = $36`; see below). The PAL/NTSC speed flag is read per subtune and retunes CIA #1 Timer A when it says vsync (`[ultimate64].sid_play_rate`, default `auto`; `teardown` calls `api.restore_kernal_play_rate()` to give the timer back) — see [System timing — PAL/NTSC, PLAY rate, and the Ultimate's System Mode](#system-timing--palntsc-play-rate-and-the-ultimates-system-mode). See [docs/caveats.md](../caveats.md) for the full design discussion.
 
 The visualization is driven by a hybrid setup:
 

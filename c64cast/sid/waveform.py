@@ -1230,7 +1230,7 @@ class WaveformScene(VoiceScopeRenderer, Scene):
         #
         # The PLAY-rate restore puts CIA #1 Timer A back to the kernal default so
         # the jiffy clock / SCNKEY / cursor blink resume at ~60 Hz for the next
-        # scene. No-op when never retuned.
+        # scene.
         steps: list[tuple[str, Callable[[], object]]] = [
             ("base teardown", super().teardown),
             ("poll stop", self._poll.stop),
