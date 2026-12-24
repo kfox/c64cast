@@ -287,6 +287,15 @@ class GrowReuForAutoStagingTest(unittest.TestCase):
             "char mode": (_muted_toml(petscii), []),
             "mcm": (_muted_toml(generative.format("mcm", "none")), []),
             "SID audio": (_muted_toml(generative.format("mhires", "sid")), []),
+            "waveform": (_muted_toml('[[scenes]]\ntype = "waveform"\nfile = "x.sid"'), []),
+            "bitmap clip": (
+                _muted_toml(
+                    petscii
+                    + '[[performance.clips]]\nslot = 1\ntype = "generative"\n'
+                    + 'source = "plasma"\ndisplay = "mhires"\n'
+                ),
+                _GROWN,
+            ),
             "staging off": (
                 _muted_toml(_MUTED_VIDEO, more="[video]\nuse_reu_staged = false"),
                 [],
@@ -334,6 +343,14 @@ class SettleReuTest(unittest.TestCase):
             profile = self._profile(reu_status="Disabled")
         self.assertFalse(profile.supports_reu)
         self.assertIn("RAM Expansion Unit", logs.output[0])
+
+    def test_staging_switched_off_is_not_told_to_turn_the_reu_on(self):
+        fake = _FakeApi(reu_status="Disabled")
+        cfg = cfgmod.Config()
+        cfg.video.use_reu_staged = False
+        with self.assertNoLogs("c64cast.hw.hw_provision", level="INFO"):
+            hw_provision.settle_reu(fake, cfg)
+        self.assertFalse(fake.profile.supports_reu)
 
     def test_an_unknown_state_or_size_is_no_reu(self):
         for status, size in ((None, "16 MB"), ("Enabled", None), ("Enabled", "3 MB")):

@@ -514,7 +514,7 @@ Gives cycle-accurate multispeed.
 
 **The problem.** The coalesced path is host-driven, so multispeed tunes (`0x31` up to 16×) drop the intermediate frames between flushes — arps, vibrato, and hard restarts all mangled — and every flush jitters.
 
-**The approach.** Move frame *consumption* onto the C64. U64 only, since it needs a bus-clean `reu_write`. `asid_buffered_player` `"auto"` engages it when `profile.supports_reu`; `"on"` forces it, warning and falling back without an REU; `"off"` always coalesces.
+**The approach.** Move frame *consumption* onto the C64. U64 only, since it needs a bus-clean `reu_write`. `asid_buffered_player` `"auto"` engages it when the REU holds the ring (`profile.reu_holds`, up to `ring_end_for_chips`: 4 MB or more on an Ultimate); `"on"` does the same but warns when it falls back; `"off"` always coalesces.
 
 **Producer side (host).** The reader groups the stream by frame — every `0x50-0x5F` between two chip-0 `0x4E` messages, emitted on the next `0x4E`, start, or stop, costing one frame of latency. It serializes each active chip's *frame deltas* into a fixed-size **slot** (`serialize_frame` + `pack_slot`), with the absolute SID address baked in host-side from `_chip_addresses` so the 6502 stays chip-agnostic, then `push_frame`s it to `AsidRingPlayer`.
 

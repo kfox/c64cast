@@ -315,11 +315,12 @@ def settle_reu(api: object, cfg: Config) -> None:
             "audio pump and the buffered ASID player are not used"
         )
     elif not enabled:
-        log.info(
-            "the Ultimate's REU is off, so video stays on host DMA; turn it on at "
-            "F2 -> C64 and Cartridge Settings -> RAM Expansion Unit to stage bitmap "
-            "scenes through it"
-        )
+        if cfg.video.use_reu_staged is not False:
+            log.info(
+                "the Ultimate's REU is off, so video stays on host DMA; turn it on at "
+                "F2 -> C64 and Cartridge Settings -> RAM Expansion Unit to stage bitmap "
+                "scenes through it"
+            )
     elif size is None:
         log.warning(
             "the Ultimate reports an unrecognized REU size (%r), so REU-staged video, "

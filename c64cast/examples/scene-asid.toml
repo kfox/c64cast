@@ -39,9 +39,9 @@
 # frame per tick from a REU ring, honoring the ASID 0x30 write-order/wait recipe.
 # This fixes the coalesced path's dropped frames on multispeed tunes (0x31 up to
 # 16x): arpeggios, fast vibrato, and hard restarts survive. Default `auto` turns
-# it on wherever the backend has an REU; `off` forces the host-coalesced flush;
-# `on` forces the ring player (warns + falls back on a no-REU backend). On
-# TeensyROM / no-REU backends the coalesced path is used regardless.
+# it on wherever the REU holds the ring (4 MB or more on an Ultimate); `off`
+# forces the host-coalesced flush; `on` is `auto` with a warning when it falls
+# back. Without such an REU the coalesced path is used regardless.
 #
 # Known v1 limits: OPL-FM streams are recognized but not applied; the buffered
 # player's cycle delay is coarse, and a pathological 8-SID x 16x frame can
