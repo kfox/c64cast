@@ -71,6 +71,7 @@ from c64cast.hw.api import (
     Ultimate64API,
     _bank_for_addr_hi,
     _build_basic_sys_stub,
+    _build_reinit_stub,
     _choose_player_layout,
     _find_free_layout,
     _init_bank_for,
@@ -88,7 +89,6 @@ from c64cast.hw.backend import (
     LinkCost,
 )
 from c64cast.hw.c64 import (
-    CIA1,
     CPU,
     DEFAULT_DAC_SAMPLE_RATE,
     U64_API,
@@ -526,10 +526,22 @@ class RunSidPlayerTest(unittest.TestCase):
         self.assertEqual(addr, REINIT_STUB_ADDR)
         self.assertEqual(len(stub), len(REINIT_STUB_TEMPLATE))
 
+    def test_reinit_stub_gives_the_timer_back_before_init(self):
+        for system in ("NTSC", "PAL"):
+            with self.subTest(system=system):
+                latch = kernal_cia1_latch(system)
+                stub = _build_reinit_stub(
+                    parse_psid_for_player(self._make_sid()), _DEFAULT_PLAYER_LAYOUT, latch
+                )
+                lo, hi = latch.to_bytes(2, "little")
+                self.assertEqual(
+                    stub[:10], bytes([0xA9, lo, 0x8D, 0x04, 0xDC, 0xA9, hi, 0x8D, 0x05, 0xDC])
+                )
+                self.assertEqual(stub[10:14], b"\xa9\x37\x85\x01")
+
     def test_reinit_stub_template_offsets(self):
         # The address-bearing bytes are 0x00 placeholders in the template.
         t = REINIT_STUB_TEMPLATE
-        # Leads with LDA #<bank> / STA $01 (no SEI — already in IRQ ctx).
         self.assertEqual(t[_REINIT_PATCH_BANK - 1], 0xA9)  # LDA #<bank>
         self.assertEqual(t[_REINIT_PATCH_BANK], 0x37)  # default seed
         self.assertEqual(
@@ -563,10 +575,10 @@ class RunSidPlayerTest(unittest.TestCase):
         # $D418=$0F after JSR init: some PSID INITs zero the master volume, which
         # would otherwise leave the SID silent until the user cycles.
         t = REINIT_STUB_TEMPLATE
-        # After JSR init the stub restores the resting bank ($37) at 13-16,
-        # then the master volume. Bytes 17-21: LDA #$0F ; STA $D418.
+        # After JSR init the stub restores the resting bank ($37) at 23-26,
+        # then the master volume. Bytes 27-31: LDA #$0F ; STA $D418.
         self.assertEqual(
-            t[17:22], b"\xa9\x0f\x8d\x18\xd4", "stub must restore $D418=$0F after JSR init"
+            t[27:32], b"\xa9\x0f\x8d\x18\xd4", "stub must restore $D418=$0F after JSR init"
         )
 
     def test_reinit_stub_carries_song_and_init_at_upload(self):
@@ -592,9 +604,8 @@ class RunSidPlayerTest(unittest.TestCase):
         cue_writes = self.dma_writes[n_setup_writes:]
         self.assertEqual(
             len(cue_writes),
-            5,
-            "cue must do 5 DMA writes: song patch + playBank restore + timer restore + "
-            "divider reset + vector swap",
+            4,
+            "cue must do 4 DMA writes: song patch + playBank restore + divider reset + vector swap",
         )
         addr1, payload1 = cue_writes[0]
         self.assertEqual(addr1, REINIT_STUB_ADDR + _REINIT_PATCH_SONG)
@@ -603,14 +614,10 @@ class RunSidPlayerTest(unittest.TestCase):
         addr2, payload2 = cue_writes[1]
         self.assertEqual(addr2, SID_PLAYER_MC_ADDR + _SID_PATCH_PLAYBANK)
         self.assertEqual(payload2, bytes([CPU.PORT_DEFAULT]))
-        # Before the swap, or it would land on the latch the new INIT sets.
-        addr3, payload3 = cue_writes[2]
-        self.assertEqual(addr3, CIA1.TIMER_A_LO)
-        self.assertEqual(payload3, kernal_cia1_latch("NTSC").to_bytes(2, "little"))
         divider_write = (SID_PLAYER_MC_ADDR + SID_PLAYER_DIVIDER_OFFSET, b"\x01")
-        self.assertEqual(cue_writes[3], divider_write)
+        self.assertEqual(cue_writes[2], divider_write)
         # Last: 2-byte atomic vector swap to point at the stub.
-        addr4, payload4 = cue_writes[4]
+        addr4, payload4 = cue_writes[3]
         self.assertEqual(addr4, VECTORS.IRQ)
         self.assertEqual(payload4, bytes([REINIT_STUB_ADDR & 0xFF, (REINIT_STUB_ADDR >> 8) & 0xFF]))
 
@@ -745,10 +752,10 @@ class RunSidPlayerTest(unittest.TestCase):
 
         self.api.cue_song_reinit(3)
         cue_writes = self.dma_writes[n_setup:]
-        self.assertEqual(len(cue_writes), 5)
+        self.assertEqual(len(cue_writes), 4)
         addr1, _ = cue_writes[0]
         addr2, _ = cue_writes[1]
-        addr3, payload3 = cue_writes[4]
+        addr3, payload3 = cue_writes[3]
         self.assertEqual(addr1, relocated_stub + _REINIT_PATCH_SONG)
         self.assertEqual(addr2, relocated_player + _SID_PATCH_PLAYBANK)
         self.assertEqual(addr3, VECTORS.IRQ)
@@ -772,7 +779,7 @@ class FootprintLayoutTest(unittest.TestCase):
     not crammed adjacent to the payload (where scratch-RAM tunes stomp it).
     """
 
-    BUNDLE = _RELOCATED_STUB_OFFSET + len(REINIT_STUB_TEMPLATE)  # 95
+    BUNDLE = _RELOCATED_STUB_OFFSET + len(REINIT_STUB_TEMPLATE)
 
     @staticmethod
     def _parsed(load=0x1000, size=0x100) -> ParsedPsid:

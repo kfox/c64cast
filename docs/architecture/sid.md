@@ -23,7 +23,7 @@ Part of the [architecture reference](../architecture.md). For end-user configura
 
 ## SID player PRG — 6502 player, relocation, and per-call banking
 
-SID playback uses a hand-encoded 6502 player (73 bytes) plus a SHIFT-driven re-INIT stub (35 bytes), both relocated per tune by `_choose_player_layout` in [api.py](../../c64cast/hw/api.py).
+SID playback uses a hand-encoded 6502 player (73 bytes) plus a SHIFT-driven re-INIT stub (45 bytes), both relocated per tune by `_choose_player_layout` in [api.py](../../c64cast/hw/api.py).
 
 ### Layout and relocation
 
@@ -209,11 +209,15 @@ that makes, so a scope counting at the settled rate from that start is not left
 three calls behind the sound for the whole of a PAL tune.
 
 That sum needs the launch to start at the kernal's rate, and the TeensyROM's
-resets nothing. So `run_sid_player`, `cue_song_reinit` and both SID scenes'
-teardowns call `restore_kernal_play_rate()`, after any tune and not just a
-retuned one: a multispeed tune's own latch would otherwise be read as the next
-tune's or subtune's, whose tempo correction then stands down. No backend resets
-the machine on a cue, so the cue also puts the player's tick divider back to 1:
+resets nothing. A multispeed tune's own latch would also be read as the next
+tune's or subtune's, whose tempo correction then stands down. So the re-INIT
+stub, which starts every cue and every TeensyROM launch, writes the kernal's
+latch just ahead of INIT. A host write ahead of the stub does not hold: the
+outgoing PLAY runs until the stub does, and one that sets the timer itself sets
+it again. Both SID scenes' teardowns call `restore_kernal_play_rate()`, after
+any tune and not just a retuned one, once the vector restore has stopped PLAY.
+No backend resets the machine on a cue, so the cue also puts the player's tick
+divider back to 1:
 a fast subtune's divider over the kernal's rate leaves SHIFT scanned as rarely as
 8 times a second if the rate then cannot be read.
 

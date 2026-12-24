@@ -343,6 +343,10 @@ SID_PLAYER_MC_TEMPLATE = bytes(
 # the resting environment before handing control back to the PLAY handler
 # (which does its own per-call playBank).
 #
+# It gives CIA #1 Timer A back to the kernal's rate first. A host write could
+# not: the outgoing PLAY runs until this stub does, and one that sets the timer
+# itself would set it again.
+#
 # No SEI/CLI: the kernal IRQ entry has already disabled IRQs before
 # vectoring through $0314. INIT runs with IRQs masked, same as it would
 # under the main player MC's initial SEI/CLI bracket.
@@ -351,51 +355,63 @@ REINIT_STUB_ADDR = 0xC400
 # Patch offsets. Per-tune operands filled by [_build_reinit_stub] at
 # upload; the song byte is then re-patched in place by [cue_song_reinit]
 # each SHIFT.
-_REINIT_PATCH_BANK = 1  # LDA #<initBank> $01 value around JSR init
-_REINIT_PATCH_SONG = 5  # LDA #song-1
-_REINIT_PATCH_INIT_LO = 11  # JSR init operand low
-_REINIT_PATCH_INIT_HI = 12  # JSR init operand high
-_REINIT_PATCH_IRQ_LO = 23  # LDA #<play handler (immediate operand)
-_REINIT_PATCH_IRQ_HI = 28  # LDA #>play handler (immediate operand)
+_REINIT_PATCH_LATCH_LO = 1  # LDA #<kernal Timer A latch
+_REINIT_PATCH_LATCH_HI = 6  # LDA #>kernal Timer A latch
+_REINIT_PATCH_BANK = 11  # LDA #<initBank> $01 value around JSR init
+_REINIT_PATCH_SONG = 15  # LDA #song-1
+_REINIT_PATCH_INIT_LO = 21  # JSR init operand low
+_REINIT_PATCH_INIT_HI = 22  # JSR init operand high
+_REINIT_PATCH_IRQ_LO = 33  # LDA #<play handler (immediate operand)
+_REINIT_PATCH_IRQ_HI = 38  # LDA #>play handler (immediate operand)
 
 REINIT_STUB_TEMPLATE = bytes(
     [
         0xA9,
-        0x37,  # 00  LDA #<initBank>  (patched; transient
+        0x00,  # 00  LDA #<kernal latch (patched)
+        0x8D,
+        0x04,
+        0xDC,  # 02  STA $DC04
+        0xA9,
+        0x00,  # 05  LDA #>kernal latch (patched)
+        0x8D,
+        0x05,
+        0xDC,  # 07  STA $DC05
+        0xA9,
+        0x37,  # 10  LDA #<initBank>  (patched; transient
         #               bank around JSR init)
         0x85,
-        0x01,  # 02  STA $01
+        0x01,  # 12  STA $01
         0xA9,
-        0x00,  # 04  LDA #song-1        (patched)
+        0x00,  # 14  LDA #song-1        (patched)
         0xA2,
-        0x00,  # 06  LDX #$00
+        0x00,  # 16  LDX #$00
         0xA0,
-        0x00,  # 08  LDY #$00
+        0x00,  # 18  LDY #$00
         0x20,
         0x00,
-        0x00,  # 10  JSR init_addr      (patched)
+        0x00,  # 20  JSR init_addr      (patched)
         0xA9,
-        0x37,  # 13  LDA #$37   (restore resting bank)
+        0x37,  # 23  LDA #$37   (restore resting bank)
         0x85,
-        0x01,  # 15  STA $01
+        0x01,  # 25  STA $01
         0xA9,
-        0x0F,  # 17  LDA #$0F           (master volume max)
+        0x0F,  # 27  LDA #$0F           (master volume max)
         0x8D,
         0x18,
-        0xD4,  # 19  STA $D418
+        0xD4,  # 29  STA $D418
         0xA9,
-        0x00,  # 22  LDA #<play handler (patched)
+        0x00,  # 32  LDA #<play handler (patched)
         0x8D,
         0x14,
-        0x03,  # 24  STA $0314
+        0x03,  # 34  STA $0314
         0xA9,
-        0x00,  # 27  LDA #>play handler (patched)
+        0x00,  # 37  LDA #>play handler (patched)
         0x8D,
         0x15,
-        0x03,  # 29  STA $0315
+        0x03,  # 39  STA $0315
         0x4C,
         0x31,
-        0xEA,  # 32  JMP $EA31          (chain kernal IRQ)
+        0xEA,  # 42  JMP $EA31          (chain kernal IRQ)
     ]
 )
 
@@ -516,7 +532,7 @@ def _find_free_layout(parsed: ParsedPsid, avoid: bytes | bytearray) -> _PlayerLa
     `avoid` is the union of the tune's observed write footprint and the
     scene-reserved regions. We scan $0820-$D000 for runs of bytes that are
     free of `avoid`, the SID payload, and the $C000-$C2FF big_text/audio region,
-    and pick the largest such run that can hold the 115-byte bundle (player
+    and pick the largest such run that can hold the 125-byte bundle (player
     MC 73 + re-INIT stub at player_base+80). Largest-first (tie-break
     lowest address) puts the player deep in genuinely-unused RAM, which
     both fixes scratch-near-payload tunes (e.g. Beat_Dis writes the page
@@ -679,8 +695,9 @@ def _build_player_mc(
     return bytes(mc)
 
 
-def _build_reinit_stub(parsed: ParsedPsid, layout: _PlayerLayout) -> bytes:
+def _build_reinit_stub(parsed: ParsedPsid, layout: _PlayerLayout, kernal_latch: int) -> bytes:
     stub = bytearray(REINIT_STUB_TEMPLATE)
+    _patch_word(stub, _REINIT_PATCH_LATCH_LO, _REINIT_PATCH_LATCH_HI, kernal_latch)
     stub[_REINIT_PATCH_BANK] = _init_bank_for(parsed)
     stub[_REINIT_PATCH_SONG] = (parsed.song_to_play - 1) & 0xFF
     _patch_word(stub, _REINIT_PATCH_INIT_LO, _REINIT_PATCH_INIT_HI, parsed.init_addr)
@@ -1043,8 +1060,6 @@ class _SidPlayerMixin(BufferedWriteBackend):
         v1 limitations: PSID only. See [docs/caveats.md] for the full rationale.
         """
         parsed = parse_psid_for_player(sid_bytes, song=song)
-        # A relaunch without a teardown would otherwise start this tune at the
-        # last one's rate: the TeensyROM's launch resets nothing.
         self._lend_timer_a_to_tune()
         self._sid_parsed = parsed
         self._sid_play_rate = play_rate
@@ -1065,7 +1080,7 @@ class _SidPlayerMixin(BufferedWriteBackend):
             )
 
         mc = _build_player_mc(parsed, layout, play_bank=play_bank)
-        reinit = _build_reinit_stub(parsed, layout)
+        reinit = _build_reinit_stub(parsed, layout, kernal_cia1_latch(self.profile.system))
         launch = _SidLaunch(
             parsed, layout, mc, reinit, timeout=timeout, avoid=avoid, defer_audio=defer_audio
         )
@@ -1087,7 +1102,9 @@ class _SidPlayerMixin(BufferedWriteBackend):
         return
 
     def _lend_timer_a_to_tune(self) -> None:
-        self.restore_kernal_play_rate()
+        """Forget the last tune's rate. The Ultimate's reset or the re-INIT stub
+        puts the timer itself back to the kernal's, just ahead of INIT."""
+        self._sid_vsync_play_rate_hz = None
         self._sid_timer_a_taken = True
 
     def _start_sid_clock(self, settle_s: float = 0.2, song: int | None = None) -> None:
@@ -1127,13 +1144,13 @@ class _SidPlayerMixin(BufferedWriteBackend):
              subtune uses the right $01 value. The player MC isn't rebuilt on a
              cue, so a subtune that needs a different bank than the start song
              would otherwise keep the start song's bank and play silent.
-          3. Give CIA #1 Timer A back to the kernal's rate, with the tick
-             divider of 1 that goes with it, so the last subtune's rate is not
-             read as this one's own.
+          3. Put the tick divider back to 1, to go with the kernal's rate the
+             stub returns CIA #1 Timer A to.
           4. Atomically DMA-swap $0314/$0315 to point at the stub.
-          5. The next kernal IRQ runs the stub: JSR init(new song), restore
-             $D418=$0F, restore $0314/$0315 back to the regular PLAY handler,
-             JMP $EA31. Subsequent IRQs resume PLAY on the new subtune.
+          5. The next kernal IRQ runs the stub: Timer A back to the kernal's
+             rate, so the last subtune's is not read as this one's own, JSR
+             init(new song), restore $D418=$0F, restore $0314/$0315 back to the
+             regular PLAY handler, JMP $EA31. Subsequent IRQs resume PLAY on the new subtune.
         `song` is the 1-based subtune number.
         """
         layout = self._sid_player_layout
