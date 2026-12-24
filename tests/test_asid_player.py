@@ -24,10 +24,12 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).parent))
 from _fakes import (  # noqa: E402
     FakeAPI,
+    FakeTime,
     frozen_throttle,
     frozen_throttles,
     lose_reu_writes_to,
     lose_writes_to,
+    wait_for,
 )
 
 from c64cast.hw.backend import C64Backend  # noqa: E402
@@ -1296,6 +1298,82 @@ class BringUpTeardownTest(unittest.TestCase):
         self.assertGreater(p._underrun_pads, 0, "the pad branch never ran")
         # ~3 paced against this 1 ms link; unpaced it was ~200, i.e. flat out.
         self.assertLess(pad_writes, 30, f"{pad_writes} pad writes in 0.2 s")
+
+    def _run_on_a_slow_link(self) -> tuple[ap.AsidRingPlayer, Any, list[float]]:
+        """A 16x player, and the delays its next ring writes each take before
+        the link settles to 5 ms a write."""
+        api, fake = _fake_backend()
+        direct = fake.reu_write
+        delays: list[float] = []
+
+        def slow_reu_write(offset, data):
+            time.sleep(delays.pop() if delays else 0.005)
+            direct(offset, data)
+
+        fake.reu_write = slow_reu_write
+        p = ap.AsidRingPlayer(api, system="NTSC", n_chips=1, prebuffer_seconds=0.0)
+        p.push_frame(ap.hold_slot(p.slot_size))
+        p.start(960.0)
+        self.addCleanup(p.stop)
+        return p, fake, delays
+
+    def _assert_lands_ahead_of_the_read_head(self, p, fake, frame: bytes) -> None:
+        def landed_at() -> int | None:
+            for offset, payload in reversed(list(fake.socket_dma.reuwrites)):
+                at = payload.find(frame)
+                if at >= 0:
+                    return (offset - ap.RING_BASE + at) // p.slot_size
+            return None
+
+        self.assertTrue(wait_for(lambda: landed_at() is not None))
+        slot = landed_at()
+        assert slot is not None
+        ahead = (slot - p._read_head()) % ap.RING_SLOTS
+        self.assertLessEqual(ahead, 2 * p._lead_panic, "landed behind the read head")
+
+    # A frame written behind the read head plays a whole ring lap later, and the
+    # C64 replays the previous lap until then.
+
+    def test_a_frame_after_a_quiet_spell_lands_ahead_of_the_read_head(self):
+        p, fake, _ = self._run_on_a_slow_link()
+        time.sleep(0.6)
+        frame = bytes([7]) + bytes(p.slot_size - 1)
+        p.push_frame(frame)
+        self._assert_lands_ahead_of_the_read_head(p, fake, frame)
+
+    def test_a_quiet_host_never_lets_the_c64_past_the_holds(self):
+        api, fake = _fake_backend()
+        now = [100.0]
+        stop = threading.Event()
+
+        def spend(seconds: float) -> None:
+            now[0] += seconds
+            if now[0] > 105.0:
+                stop.set()
+
+        def monotonic() -> float:
+            spend(0.0005)
+            return now[0]
+
+        fake.reu_write = lambda offset, data: spend(0.005)
+        p = ap.AsidRingPlayer(api, system="NTSC", n_chips=1)
+        p._take_slot = lambda timeout=0.0: spend(timeout)  # type: ignore[method-assign]
+        with mock.patch.object(ap, "time", FakeTime(monotonic=monotonic, sleep=spend)):
+            p._recompute_lead()
+            p._armed = True
+            p._rate_anchor = now[0]
+            p._write_pos = p._lead_target
+            p._writer_loop(stop)
+        assert p._lead_min is not None
+        self.assertGreaterEqual(p._lead_min, 0)
+
+    def test_a_frame_queued_behind_a_link_stall_lands_ahead_of_the_read_head(self):
+        p, fake, delays = self._run_on_a_slow_link()
+        delays.append(0.4)
+        self.assertTrue(wait_for(lambda: not delays))
+        frame = bytes([7]) + bytes(p.slot_size - 1)
+        p.push_frame(frame)
+        self._assert_lands_ahead_of_the_read_head(p, fake, frame)
 
     def test_reinit_keeps_the_writer_object_so_a_duplicate_is_refused(self):
         # PollThread's "already running" guard lives on the object: discarding it

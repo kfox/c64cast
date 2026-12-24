@@ -1122,6 +1122,15 @@ class AsidRingPlayer:
             lead = self._write_pos - read_head
             self._lead_min = lead if self._lead_min is None else min(self._lead_min, lead)
             self._lead_max = lead if self._lead_max is None else max(self._lead_max, lead)
+            if lead < 0:
+                # A link stall let the C64 read past the write head. A slot
+                # written behind it is not played until the ring comes round,
+                # and one written at it arrives too late, so holds go first.
+                self._write_pos = read_head
+                self._write_slots(read_head, [hold_slot(self.slot_size)] * self._lead_panic)
+                self._write_pos += self._lead_panic
+                self._underrun_pads += self._lead_panic
+                continue
             deficit = self._lead_target - lead
             if deficit <= 0:
                 time.sleep(0.002)
@@ -1147,15 +1156,17 @@ class AsidRingPlayer:
                     self._real_written += 1
                 else:
                     # The sleep is the only thing pacing this branch: a stream
-                    # that goes quiet at a spec-legal 960 Hz leaves the lead
-                    # negative forever, and one pad per unpaced iteration measured
+                    # that goes quiet at a spec-legal 960 Hz never refills the
+                    # lead, and one pad per unpaced iteration measured
                     # 705 reu_write/s — the whole ~200/s DMA ceiling, taken from
                     # the render path that shares the socket. Batched and paced,
-                    # holds cost ~15 writes/s at any rate in the band.
-                    pads = min(deficit, max(1, self._lead_panic))
+                    # holds cost ~15 writes/s at any rate in the band. Padding up
+                    # to a level, not by a fixed count, makes up what the C64
+                    # played while the last write was on the link.
+                    pads = 2 * self._lead_panic - lead
                     slots.extend([hold_slot(self.slot_size)] * pads)
                     self._underrun_pads += pads
-                    pad_seconds = pads / self._rate
+                    pad_seconds = self._lead_panic / self._rate
             self._write_slots(self._write_pos, slots)
             self._write_pos += len(slots)
             if pad_seconds:
