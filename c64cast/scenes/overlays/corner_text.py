@@ -21,7 +21,7 @@ from c64cast.scenes.text_surface import TextSurface
 from c64cast.scenes.text_surface import corner_origin as _surface_corner_origin
 from c64cast.video.palette import C64_COLORS, resolve_color
 
-from . import Overlay, ascii_to_screen
+from . import SC_SPACE, Overlay, ascii_to_screen
 
 log = logging.getLogger(__name__)
 
@@ -42,6 +42,30 @@ def corner_origin(corner: str, width: int, height: int = 1) -> tuple[int, int]:
     return col, row
 
 
+def resolve_background(bg_color: str) -> int | None:
+    """The color index of ``bg_color``, or None for ``"none"``: show the scene
+    through the spaces."""
+    if str(bg_color).lower() == "none":
+        return None
+    return resolve_color(bg_color, default=C64_COLORS["black"])
+
+
+def paint_block(
+    surface: TextSurface, col: int, row: int, rows: list[np.ndarray], fg: int, bg: int | None
+) -> None:
+    """Paint rows of screen codes with their top-left cell at (col, row).
+
+    With ``bg`` None the spaces are skipped, so the scene stays in those cells.
+    A glyph cell on a bitmap mode still sits on black: its two colors are the
+    text's own."""
+    for i, codes in enumerate(rows):
+        if bg is not None:
+            surface.paint_run(row + i, col, codes, fg, bg)
+            continue
+        for x in np.flatnonzero(codes != SC_SPACE):
+            surface.paint_run(row + i, col + int(x), codes[x : x + 1], fg, C64_COLORS["black"])
+
+
 def paint_corner_string(
     surface: TextSurface, corner: str, lines: list[str], fg_color: str, bg_color: str
 ) -> None:
@@ -49,24 +73,14 @@ def paint_corner_string(
 
     Works on any display mode: the surface translates the cell-grid run into
     char screen codes or folded bitmap glyphs, and reports its own cols/rows
-    (40×25 char/hires, 20×25 mhires) so corner placement adapts.
-
-    bg_color == "none" leaves the underlying glyph (char modes recolor only;
-    bitmap modes have no underlying glyph so they draw opaque on black). Any
-    other color stamps an opaque text box."""
+    (40×25 char/hires, 20×25 mhires) so corner placement adapts."""
     if not lines:
         return
     width = max(len(s) for s in lines)
-    height = len(lines)
-    col, row = _surface_corner_origin(corner, width, height, surface.cols, surface.rows)
-
+    col, row = _surface_corner_origin(corner, width, len(lines), surface.cols, surface.rows)
+    rows = [np.frombuffer(ascii_to_screen(s.ljust(width)), dtype=np.uint8) for s in lines]
     fg = resolve_color(fg_color, default=C64_COLORS["white"])
-    draw_chars = bg_color != "none"
-    bg = resolve_color(bg_color, default=0) if draw_chars else 0  # 0 (black) when "none"
-
-    for i, text in enumerate(lines):
-        encoded = np.frombuffer(ascii_to_screen(text.ljust(width)), dtype=np.uint8)
-        surface.paint_run(row + i, col, encoded, fg, bg, draw_chars=draw_chars)
+    paint_block(surface, col, row, rows, fg, resolve_background(bg_color))
 
 
 class CornerTextOverlay(Overlay):
@@ -85,7 +99,7 @@ class CornerTextOverlay(Overlay):
     PARAM_HELP = {
         "corner": "Screen corner to anchor the text (top-left/top-right/bottom-left/bottom-right).",
         "fg_color": "Text color (C64 color name).",
-        "bg_color": "Cell background color, or 'none' to leave the scene showing through.",
+        "bg_color": "Cell background color, or 'none' to leave the scene showing through the spaces.",
         "refresh_s": "Seconds between value recomputes (the text is repainted every frame).",
     }
 

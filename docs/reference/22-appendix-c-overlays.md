@@ -50,7 +50,7 @@ Restrictions: needs a text-capable mode.
 <!-- table: fields -->
 | Parameter | Description |
 |---|---|
-| **`bg_color`**<br>*Type:* `str`<br>*Default:* `'black'` | Cell background color, or 'none' to leave the scene showing through. |
+| **`bg_color`**<br>*Type:* `str`<br>*Default:* `'black'` | Cell background color, or 'none' to leave the scene showing through the spaces. |
 | **`corner`**<br>*Type:* `str`<br>*Default:* `'bottom-right'` | Screen corner to anchor the text (top-left/top-right/bottom-left/bottom-right). |
 | **`fg_color`**<br>*Type:* `str`<br>*Default:* `'white'` | Text color (C64 color name). |
 | **`text`**<br>*Type:* `str`<br>*Default:* `''` | The fixed string to display. |
@@ -72,7 +72,7 @@ Restrictions: needs a text-capable mode.
 <!-- table: fields -->
 | Parameter | Description |
 |---|---|
-| **`bg_color`**<br>*Type:* `str`<br>*Default:* `'black'` | Cell background color, or 'none' to leave the scene showing through. |
+| **`bg_color`**<br>*Type:* `str`<br>*Default:* `'black'` | Cell background color, or 'none' to leave the scene showing through the spaces. |
 | **`corner`**<br>*Type:* `str`<br>*Default:* `'top-right'` | Screen corner to anchor the text (top-left/top-right/bottom-left/bottom-right). |
 | **`date_format`**<br>*Type:* `str`<br>*Default:* `'%Y-%m-%d'` | strftime format for the date line when show_date is true. |
 | **`fg_color`**<br>*Type:* `str`<br>*Default:* `'white'` | Text color (C64 color name). |
@@ -98,7 +98,7 @@ Restrictions: needs a text-capable mode.
 <!-- table: fields -->
 | Parameter | Description |
 |---|---|
-| **`bg_color`**<br>*Type:* `str`<br>*Default:* `'black'` | Cell background color, or 'none' to leave the scene showing through. |
+| **`bg_color`**<br>*Type:* `str`<br>*Default:* `'black'` | Cell background color, or 'none' to leave the scene showing through the spaces. |
 | **`corner`**<br>*Type:* `str`<br>*Default:* `'bottom-left'` | Screen corner to anchor the text (top-left/top-right/bottom-left/bottom-right). |
 | **`done_text`**<br>*Type:* `str`<br>*Default:* `'DONE'` | Text shown once the target has passed. |
 | **`fg_color`**<br>*Type:* `str`<br>*Default:* `'yellow'` | Text color (C64 color name). |
@@ -123,7 +123,7 @@ Restrictions: needs a text-capable mode.
 <!-- table: fields -->
 | Parameter | Description |
 |---|---|
-| **`bg_color`**<br>*Type:* `str`<br>*Default:* `'black'` | Background color, or 'none' to leave the scene showing through. |
+| **`bg_color`**<br>*Type:* `str`<br>*Default:* `'black'` | Background color, or 'none' to leave the scene showing through the spaces. |
 | **`col`**<br>*Type:* `int \| None`<br>*Default:* `None` | Explicit left column (use with row instead of corner). |
 | **`corner`**<br>*Type:* `str \| None`<br>*Default:* `None` | Corner to anchor the block (mutually exclusive with row/col). |
 | **`fg_color`**<br>*Type:* `str`<br>*Default:* `'white'` | Art color (C64 color name). |
@@ -170,7 +170,7 @@ Restrictions: needs a text-capable mode.
 <!-- table: fields -->
 | Parameter | Description |
 |---|---|
-| **`bg_color`**<br>*Type:* `str`<br>*Default:* `'black'` | Cell background color, or 'none' to leave the scene showing through. |
+| **`bg_color`**<br>*Type:* `str`<br>*Default:* `'black'` | Cell background color, or 'none' to leave the scene showing through the spaces. |
 | **`corner`**<br>*Type:* `str`<br>*Default:* `'bottom-right'` | Screen corner to anchor the text (top-left/top-right/bottom-left/bottom-right). |
 | **`fg_color`**<br>*Type:* `str`<br>*Default:* `'light gray'` | Text color (C64 color name). |
 | **`items`**<br>*Type:* `list \| None`<br>*Default:* `None` | Which lines to show, any of: 'ip', 'hostname', 'ping'. |
@@ -193,7 +193,7 @@ Restrictions: needs a text-capable mode.
 <!-- table: fields -->
 | Parameter | Description |
 |---|---|
-| **`bg_color`**<br>*Type:* `str`<br>*Default:* `'black'` | Cell background color, or 'none' to leave the scene showing through. |
+| **`bg_color`**<br>*Type:* `str`<br>*Default:* `'black'` | Cell background color, or 'none' to leave the scene showing through the spaces. |
 | **`corner`**<br>*Type:* `str`<br>*Default:* `'bottom-right'` | Screen corner to anchor the text (top-left/top-right/bottom-left/bottom-right). |
 | **`fg_color`**<br>*Type:* `str`<br>*Default:* `'light green'` | Text color (C64 color name). |
 | **`host`**<br>*Type:* `str`<br>*Default:* `'localhost'` | OBS WebSocket host. |
@@ -311,7 +311,7 @@ Restrictions: needs a text-capable mode.
 <!-- table: fields -->
 | Parameter | Description |
 |---|---|
-| **`bg_color`**<br>*Type:* `str`<br>*Default:* `'black'` | Cell background color, or 'none' to leave the scene showing through. |
+| **`bg_color`**<br>*Type:* `str`<br>*Default:* `'black'` | Cell background color, or 'none' to leave the scene showing through the spaces. |
 | **`corner`**<br>*Type:* `str`<br>*Default:* `'top-left'` | Screen corner to anchor the text (top-left/top-right/bottom-left/bottom-right). |
 | **`fg_color`**<br>*Type:* `str`<br>*Default:* `'light blue'` | Text color (C64 color name). |
 | **`lat`**<br>*Type:* `float \| None`<br>*Default:* `None` | Latitude (open-meteo; with lon). |

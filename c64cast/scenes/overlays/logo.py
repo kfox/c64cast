@@ -1,18 +1,17 @@
 """Logo overlay — paint a multi-line PETSCII art block in a screen corner
 (or at an explicit row/col).
 
-The art file is plain ASCII; each line becomes a row, each character
-becomes a screen code via the standard ASCII → screen-code conversion.
-Trailing whitespace is stripped per line and blank leading/trailing rows
-are dropped, but interior spaces are preserved so multi-column art aligns
-the way the author drew it. Lines wider than 40 chars are truncated, with
-a warning.
+The art file is UTF-8 text; each line becomes a row, each character becomes
+a screen code via `art_to_screen`. Blank leading/trailing rows are dropped,
+but spaces within a row are preserved so multi-column art aligns the way the
+author drew it. Lines wider than 40 chars are truncated, with a warning.
 """
 
 from __future__ import annotations
 
 import logging
 import os
+import string
 
 import numpy as np
 
@@ -22,7 +21,7 @@ from c64cast.scenes.text_surface import corner_origin as _surface_corner_origin
 from c64cast.video.palette import C64_COLORS, resolve_color
 
 from . import Overlay, art_to_screen, register
-from .corner_text import VALID_CORNERS, corner_origin
+from .corner_text import VALID_CORNERS, corner_origin, paint_block, resolve_background
 
 log = logging.getLogger(__name__)
 
@@ -46,13 +45,19 @@ def _placeholder_art(missing_path: str) -> list[str]:
     return [top, body1, body2, body3, top]
 
 
+def _is_blank(line: str) -> bool:
+    # A bare strip() also drops U+0085 and U+00A0, which art files use as raw
+    # screen codes (U+00A0 is the solid block).
+    return not line.strip(string.whitespace)
+
+
 def _load_art(path: str) -> list[str]:
     with open(paths.expand_user(path), encoding="utf-8", errors="replace") as f:
         raw = f.read().rstrip("\n")
     lines = raw.split("\n")
-    while lines and not lines[0].strip():
+    while lines and _is_blank(lines[0]):
         lines.pop(0)
-    while lines and not lines[-1].strip():
+    while lines and _is_blank(lines[-1]):
         lines.pop()
     if not lines:
         raise ValueError("logo: file is empty after stripping blank rows")
@@ -82,7 +87,7 @@ class LogoOverlay(Overlay):
         "row": "Explicit top row (use with col instead of corner).",
         "col": "Explicit left column (use with row instead of corner).",
         "fg_color": "Art color (C64 color name).",
-        "bg_color": "Background color, or 'none' to leave the scene showing through.",
+        "bg_color": "Background color, or 'none' to leave the scene showing through the spaces.",
     }
 
     def __init__(
@@ -106,8 +111,7 @@ class LogoOverlay(Overlay):
         self.row = row
         self.col = col
         self.fg = resolve_color(fg_color, default=C64_COLORS["white"])
-        self.bg_name = bg_color
-        self.bg = resolve_color(bg_color, default=C64_COLORS["black"])
+        self.bg = resolve_background(bg_color)
         if self._placeholder:
             self.lines = _placeholder_art(file)
         else:
@@ -131,7 +135,7 @@ class LogoOverlay(Overlay):
             raise ValueError(
                 f"logo: cols {self._col}..{self._col + self._w - 1} don't fit in 0..{SCREEN_W - 1}"
             )
-        self._encoded = [art_to_screen(ln) for ln in self.lines]
+        self._encoded = [np.frombuffer(art_to_screen(ln), dtype=np.uint8) for ln in self.lines]
 
     def compose(self, buffers: dict, scene, t: float) -> None:
         surface = buffers["text"]
@@ -144,6 +148,4 @@ class LogoOverlay(Overlay):
             )
         else:
             col, row = self._col, self._row
-        for i, encoded in enumerate(self._encoded):
-            row_chars = np.frombuffer(encoded, dtype=np.uint8)
-            surface.paint_run(row + i, col, row_chars, self.fg, self.bg, draw_chars=True)
+        paint_block(surface, col, row, self._encoded, self.fg, self.bg)

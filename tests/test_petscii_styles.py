@@ -109,6 +109,14 @@ class IndividualStyleBehaviorTest(unittest.TestCase):
             s1, s2, "random_glyph cell→glyph mapping must be stable across frames"
         )
 
+    def test_random_glyph_keeps_nothing_painted_into_its_buffers(self):
+        style = ps.RandomGlyphStyle()
+        first, _ = style.compose(_frame(), _BOOST, _HUE)
+        glyphs = first.copy()
+        first[:] = 0x01
+        second, _ = style.compose(_frame(), _BOOST, _HUE)
+        np.testing.assert_array_equal(second, glyphs)
+
     def test_letter_rain_uses_only_a_to_z(self):
         screen, _ = ps.LetterRainStyle().compose(_frame(), _BOOST, _HUE)
         self.assertTrue(

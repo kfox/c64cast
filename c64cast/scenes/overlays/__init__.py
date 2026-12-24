@@ -123,8 +123,7 @@ class Overlay:
     REQUIRES_PETSCII = False
     # When True, alongside REQUIRES_PETSCII: this text overlay folds its glyphs
     # through the TextSurface, so it renders on hires/mhires too. An overlay
-    # whose paint is not a simple text row (logo art, spectrum bars) leaves it
-    # False.
+    # whose paint is not a simple text row (spectrum bars) leaves it False.
     SUPPORTS_BITMAP_TEXT = False
     REQUIRES_AUDIO = False
     # When True, handed the audio object the scene plays through (the shared

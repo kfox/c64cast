@@ -29,7 +29,7 @@ from types import SimpleNamespace
 import cv2
 
 from c64cast.app.scene_factory import _build_display_mode
-from c64cast.hw.backend import BufferedWriteBackend
+from c64cast.hw.backend import ULTIMATE_PROFILE, BufferedWriteBackend
 from c64cast.scenes.effects import build_effect
 from c64cast.scenes.generators import build_generator
 from c64cast.scenes.scenes import _render_with_overlays
@@ -47,7 +47,7 @@ class RenderBackend(BufferedWriteBackend):
 
     def __init__(self) -> None:
         super().__init__()
-        self.profile = None  # type: ignore[assignment]  # unused offline
+        self.profile = ULTIMATE_PROFILE
 
     def _emit(self, addr: int, payload: bytes) -> None:
         self._note_emit_success()
@@ -148,7 +148,11 @@ def main() -> None:
         ov.setup(api, SimpleNamespace())  # type: ignore[arg-type]
         overlays.append(ov)
 
-    scene = SimpleNamespace(name=f"{args.source}/{args.display}", effect=effect, overlays=overlays)
+    scene = SimpleNamespace(
+        name=f"{args.source}/{args.display}",
+        effects=[effect] if effect else [],
+        overlays=overlays,
+    )
 
     menu = None
     if args.menu:
