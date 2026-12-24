@@ -682,6 +682,7 @@ class AsidRingPlayer:
         player.start(frame_rate_hz)   # prefill holds + prebuffer + arm the IRQ
         player.push_frame(slot_bytes) # writer thread streams it into the ring
         player.cut_to(slot_bytes)     # play it next, dropping what is still unplayed
+        player.replace_queue(slot)    # drop only what is not in the ring yet
         player.set_frame_rate(hz)     # on a 0x31 change (retunes CIA + read head)
         player.reinit(n_chips)        # on a chip-count change (new slot size)
         player.stop()                 # disarm IRQ, restore CIA/$0314, join writer
@@ -697,8 +698,13 @@ class AsidRingPlayer:
         ring_base: int = RING_BASE,
         lead_seconds: float = DEFAULT_LEAD_SLOTS_SECONDS,
         prebuffer_seconds: float = DEFAULT_PREBUFFER_SECONDS,
+        on_backlog: Callable[[], None] | None = None,
     ) -> None:
+        """`on_backlog` is called on the writer thread, with no player lock held,
+        when a link stall has queued more than the ring's lead can absorb. It is
+        there to call `replace_queue`; without it the backlog is played late."""
         self.api = api
+        self._on_backlog = on_backlog
         self.system = system
         self.ring_base = ring_base
         self._lead_seconds = lead_seconds
@@ -979,11 +985,18 @@ class AsidRingPlayer:
         not yet played. The slot has to stand on its own: the deltas in the
         dropped frames are gone."""
         with self._lock:
-            self._drain_queue()
             if self._armed:
+                self._drain_queue()
                 self._cut = slot_bytes
             else:
-                self.push_frame(slot_bytes)
+                self.replace_queue(slot_bytes)
+
+    def replace_queue(self, slot_bytes: bytes) -> None:
+        """Queue `slot_bytes` in place of every frame not yet in the ring. Like
+        `cut_to`, it needs a slot that stands on its own, and a caller that keeps
+        `push_frame` out until it returns."""
+        self._drain_queue()
+        self.push_frame(slot_bytes)
 
     def _write_cut(self) -> bool:
         """Writer thread: restart the ring on the slot a `cut_to` left, if any.
@@ -1000,6 +1013,10 @@ class AsidRingPlayer:
             # tick already under way has to end before it moves.
             time.sleep(_TICKS_TO_LEAVE_THE_HANDLER / self._rate)
             if not write_confirmed(self.api, self._rewind_tracker):
+                return False
+            # Slots from before the cut would sound if the C64 ran past the new
+            # ones in a link stall.
+            if not write_confirmed(self.api, self._prefill_holds):
                 return False
             self._cut = None
             self._arm_on([slot] + [hold_slot(self.slot_size)] * (self._lead_target - 1))
@@ -1179,10 +1196,14 @@ class AsidRingPlayer:
                 # A link stall let the C64 reach the write head, or come so close
                 # that a slot written there arrives after its turn. A late slot is
                 # not played until the ring comes round, so holds go first.
+                holds = self._lead_panic
+                if self._on_backlog is not None and holds + self._q.qsize() > self._lead_target:
+                    self._on_backlog()
+                    holds = self._lead_target - 1
                 self._write_pos = max(self._write_pos, read_head)
-                self._write_slots(self._write_pos, [hold_slot(self.slot_size)] * self._lead_panic)
-                self._write_pos += self._lead_panic
-                self._underrun_pads += self._lead_panic
+                self._write_slots(self._write_pos, [hold_slot(self.slot_size)] * holds)
+                self._write_pos += holds
+                self._underrun_pads += holds
                 continue
             deficit = self._lead_target - lead
             if deficit <= 0:

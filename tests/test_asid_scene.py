@@ -36,6 +36,7 @@ from _fakes import (  # noqa: E402
     FakeAPI,
     FakeMidiDevices,
     FakeMidiPort,
+    FakeTime,
     FrozenClock,
     quiet_logging,
     sid_images,
@@ -46,6 +47,7 @@ from _fakes import (  # noqa: E402
 from c64cast import _midi  # noqa: E402
 from c64cast.hw.c64 import SID  # noqa: E402
 from c64cast.sid import asid  # noqa: E402
+from c64cast.sid import asid_player as ap  # noqa: E402
 from c64cast.sid.asid_player import frame_cycle_cost  # noqa: E402
 from c64cast.video.modes import DisplayMode  # noqa: E402
 
@@ -1291,6 +1293,204 @@ class AsidFreezeTest(unittest.TestCase):
                 self.assertTrue(sid_is_audible(list(sid_images(api))[-1]))
                 scene.freeze()
                 scene.teardown()
+
+
+class _RingRig:
+    """A host streaming to a buffered scene, the link, and the C64 playing the
+    ring, all on one fake clock that only the player's writer loop moves."""
+
+    LINK_WRITE_S = 0.002
+    SR_VOICE_2 = 11
+    LATE_PATCH = {SR_VOICE_2: 0xA7}
+
+    def __init__(self) -> None:
+        from c64cast.sid.asid_scene import AsidScene
+
+        self.api: Any = FakeAPI()
+        self.scene = AsidScene(self.api, None, buffered_player="auto")
+        assert self.scene._player is not None
+        self.player: ap.AsidRingPlayer = self.scene._player
+        self.now = 100.0
+        self.stop = threading.Event()
+        self.agenda: list[tuple[float, Any]] = []
+        self.link_stall_s = 0.0
+
+        self.sent_at: dict[int, float] = {}
+        self.next_send = self.now
+        self.host_ends = float("inf")
+
+        self.chip = bytearray(25)
+        self.ring = bytearray(ap.RING_SLOTS * self.player.slot_size)
+        self.next_tick = float("inf")
+        self.slot = 0
+        self.heard: list[tuple[int, float]] = []
+        self.audible_at: list[float] = []
+
+        self.api.reu_write = self._reu_write
+        self.api.write_regs = self._write_regs
+        self.api.write_memory = self._write_memory
+        take_slot = self.player._take_slot
+
+        def take_slot_on_the_fake_clock(timeout=None):
+            slot = take_slot()
+            if slot is None and timeout:
+                self.spend(timeout)
+                slot = take_slot()
+            return slot
+
+        self.player._take_slot = take_slot_on_the_fake_clock  # type: ignore[method-assign]
+        self.player._rate = 60.0
+        self.player._recompute_lead()
+        self.player._prebuffer_target = self.player._lead_target
+
+    def run(self, seconds: float) -> None:
+        self.agenda.append((self.now + seconds, self.stop.set))
+        self.agenda.sort(key=lambda event: event[0])
+        clock = FakeTime(monotonic=lambda: self.now, sleep=self.spend)
+        with mock.patch.object(ap, "time", clock):
+            self.player._writer_loop(self.stop)
+
+    def stall_link(self, seconds: float) -> None:
+        self.link_stall_s = seconds
+
+    def at(self, seconds: float, action, *args) -> None:
+        self.agenda.append((100.0 + seconds, lambda: action(*args)))
+
+    def spend(self, seconds: float) -> None:
+        until = self.now + seconds
+        while True:
+            next_event = self.agenda[0][0] if self.agenda else float("inf")
+            due = min(self.next_send, self.next_tick, next_event)
+            if due > until:
+                break
+            self.now = max(self.now, due)
+            if due == next_event:
+                self.agenda.pop(0)[1]()
+            elif due == self.next_send:
+                self._send_frame()
+            else:
+                self._play_slot()
+        self.now = until
+
+    def _send_frame(self) -> None:
+        if self.now >= self.host_ends:
+            self.next_send = float("inf")
+            return
+        n = len(self.sent_at)
+        self.sent_at[n] = self.now
+        regs = {0: n & 0xFF, 1: n >> 8, 21: 0x0F, 22: 0x41}
+        if 5.0 < self.now - 100.0 < 5.02:
+            regs |= self.LATE_PATCH
+        with self.scene._stream_lock:
+            self.scene._handle_sysex(_reg_msg(regs))
+        self.next_send += 1 / 60
+
+    def _play_slot(self) -> None:
+        size = self.player.slot_size
+        slot = self.ring[self.slot * size : (self.slot + 1) * size]
+        self.slot = (self.slot + 1) % ap.RING_SLOTS
+        self.next_tick += 1 / 60
+        for i in range(slot[0]):
+            lo, hi, value, _wait = slot[1 + 4 * i : 5 + 4 * i]
+            self.chip[(hi << 8 | lo) - SID.BASE] = value
+        if slot[0]:
+            self.heard.append((self.chip[1] << 8 | self.chip[0], self.now))
+        if sid_is_audible(bytes(self.chip)):
+            self.audible_at.append(self.now)
+
+    def _reu_write(self, offset: int, data: bytes) -> None:
+        stall, self.link_stall_s = self.link_stall_s, 0.0
+        self.spend(stall + self.LINK_WRITE_S)
+        at = offset - self.player.ring_base
+        self.ring[at : at + len(data)] = data
+
+    def _write_regs(self, addr: str, *values: int) -> None:
+        if addr == "0314":
+            hooked = values[1] << 8 | values[0] == ap.HANDLER_ADDR
+            self.next_tick = self.now + 1 / 60 if hooked else float("inf")
+
+    def _write_memory(self, addr: str, _data: str) -> None:
+        if addr == f"{ap.TRACKER_ADDR:04X}":
+            self.slot = 0
+
+
+class AsidLinkStallTest(unittest.TestCase):
+    """A stall longer than the ring's lead, with the host streaming through it."""
+
+    def _latencies(self, rig: _RingRig, since: float) -> list[float]:
+        return [t - rig.sent_at[n] for n, t in rig.heard if t > 100.0 + since]
+
+    def test_the_sound_is_back_at_the_normal_lead_after_a_stall(self):
+        for stall_s in (1.0, 2.0):
+            with self.subTest(stall_s=stall_s):
+                rig = _RingRig()
+                rig.at(3.0, rig.stall_link, stall_s)
+                rig.run(9.0)
+                before = max(t - rig.sent_at[n] for n, t in rig.heard if 101.0 < t < 103.0)
+                after = self._latencies(rig, 3.0 + stall_s + 1.0)
+                self.assertGreater(len(after), 60)
+                self.assertLess(max(after), before + 0.05)
+                self.assertGreater(min(after), before / 2, "resumed on a sliver of a lead")
+
+    def test_repeated_stalls_do_not_add_up(self):
+        rig = _RingRig()
+        for i in range(4):
+            rig.at(2.0 + 2 * i, rig.stall_link, 1.0)
+        rig.run(11.0)
+        self.assertLess(max(self._latencies(rig, 10.0)), 0.4)
+
+    def test_the_registers_are_the_hosts_after_a_stall(self):
+        rig = _RingRig()
+        rig.at(3.5, rig.stall_link, 2.0)
+        rig.host_ends = 108.0
+        rig.run(9.0)
+        self.assertEqual(rig.scene._sid_shadows[0][13], 0xA7, "the rig sent no change mid-stall")
+        frame_not_yet_sent = {0, 1}
+        for offset, value in enumerate(rig.scene._sid_shadows[0]):
+            if offset not in frame_not_yet_sent:
+                self.assertEqual(rig.chip[offset], value, f"register {offset}")
+
+    def test_every_frame_after_the_stall_is_played_once(self):
+        rig = _RingRig()
+        rig.at(3.0, rig.stall_link, 2.0)
+        rig.run(9.0)
+        frames = [n for n, _ in rig.heard]
+        steps = [b - a for a, b in zip(frames, frames[1:], strict=False)]
+        self.assertEqual(len([step for step in steps if step not in (0, 1)]), 1, steps)
+        # The image shows the frame the reader is still filling, which is then
+        # sent as itself.
+        self.assertLessEqual(steps.count(0), 1)
+
+    def test_a_quiet_host_is_only_padded_after_a_stall(self):
+        rig = _RingRig()
+        rig.host_ends = 102.0
+        rig.at(3.0, rig.stall_link, 2.0)
+        rig.run(7.0)
+        self.assertGreater(rig.player._underrun_pads, 0)
+        self.assertLess(rig.heard[-1][1], 103.0, "something was played after the last frame")
+
+    def test_the_image_is_queued_between_two_frames_of_the_reader(self):
+        rig = _RingRig()
+        replace_queue = rig.player.replace_queue
+        locks_held: list[tuple[bool, bool]] = []
+
+        def note_locks(slot):
+            locks_held.append((rig.scene._stream_lock.locked(), rig.player._lock.locked()))
+            replace_queue(slot)
+
+        rig.player.replace_queue = note_locks  # type: ignore[method-assign]
+        rig.at(3.0, rig.stall_link, 2.0)
+        rig.run(6.0)
+        self.assertEqual(locks_held, [(True, False)])
+
+    def test_a_stall_during_a_pause_stays_silent(self):
+        rig = _RingRig()
+        rig.at(2.0, rig.scene.freeze)
+        rig.at(3.0, rig.stall_link, 2.0)
+        rig.run(9.0)
+        self.assertGreater(rig.audible_at[-1], 101.0)
+        self.assertLess(rig.audible_at[-1], 102.1)
+        self.assertGreater(rig.heard[-1][1], 108.0)
 
 
 @unittest.skipUnless(HAVE_MIDI, "mido not installed (midi extra)")

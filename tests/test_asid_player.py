@@ -938,14 +938,18 @@ class CutTest(unittest.TestCase):
         p.cut_to(cut)
         self.assertTrue(p._write_cut())
         holds = ap.hold_slot(p.slot_size) * (p._lead_target - 1)
-        self.assertEqual(fake.socket_dma.reuwrites, [(ap.RING_BASE, cut + holds)])
-        self.assertEqual(events, ["unhook", "wait 0.033", "rewind", "slots", "hook"])
+        *cleared, restart = fake.socket_dma.reuwrites
+        self.assertEqual(restart, (ap.RING_BASE, cut + holds))
+        self.assertEqual(b"".join(data for _, data in cleared), bytes(ap.RING_SLOTS * p.slot_size))
+        self.assertEqual(
+            events, ["unhook", "wait 0.033", "rewind", *["slots"] * len(cleared), "slots", "hook"]
+        )
         self.assertEqual((p._read_head(), p._write_pos), (0, p._lead_target))
         self.assertTrue(p._q.empty(), "a frame from before the cut is still queued")
         self.assertFalse(p._write_cut(), "a cut is written once")
 
     def test_a_refused_step_is_tried_again_before_the_ring_restarts(self):
-        for refused in ("write_regs", "write_memory"):
+        for refused in ("write_regs", "write_memory", "reu_write"):
             with self.subTest(refused=refused):
                 p, fake, _ = self._armed()
                 p.cut_to(self._slot(p, 9))

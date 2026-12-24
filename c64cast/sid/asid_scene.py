@@ -244,7 +244,9 @@ class AsidScene(VoiceScopeRenderer, Scene):
         # Its queue accepts pushes before the writer thread is armed, so the
         # reader can enqueue from its first pass; setup() arms it.
         if self._use_buffered_player:
-            self._player = AsidRingPlayer(api, system=system, n_chips=1)
+            self._player = AsidRingPlayer(
+                api, system=system, n_chips=1, on_backlog=self._skip_backlog
+            )
 
     def _open_port(self):
         self._midi_port, self._opened_port_name = open_input_port(self.port_name, label="AsidScene")
@@ -627,6 +629,13 @@ class AsidScene(VoiceScopeRenderer, Scene):
             else:
                 for base, shadow in self._active_images():
                     self._write_image(base, shadow)
+
+    def _skip_backlog(self) -> None:
+        """Rejoin the stream after a link stall. The queued frames are deltas, so
+        one image of where they lead stands in for them. Player's writer thread."""
+        with self._stream_lock:
+            if self._player is not None:
+                self._player.replace_queue(self._image_slot(self._player))
 
     def _reconfigure_chips(self, n: int) -> None:
         """Grow the active SID map to `n` chips: configure the U64 address map
