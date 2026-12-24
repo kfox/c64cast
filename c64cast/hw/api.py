@@ -1072,8 +1072,7 @@ class _SidPlayerMixin(BufferedWriteBackend):
             # The kick started audio synchronously (the Ultimate's run_prg). A
             # backend that self-finalizes or defers (the TeensyROM) returns
             # False and owns this itself, in begin_sid_audio or its own kick.
-            self._sid_audio_start = time.time()
-            self._tune_play_divider()
+            self._start_sid_clock()
 
     def begin_sid_audio(self) -> None:
         """Release a SID start deferred by `run_sid_player(defer_audio=True)`.
@@ -1083,6 +1082,17 @@ class _SidPlayerMixin(BufferedWriteBackend):
         Ultimate starts audio synchronously inside `_launch_sid_player` and never
         reaches a deferred state."""
         return
+
+    def _start_sid_clock(self, settle_s: float = 0.2) -> None:
+        """Note when the tune started, and settle the rate its PLAY runs at."""
+        started = time.time()
+        self._tune_play_divider(settle_s=settle_s)
+        # PLAY ran at the KERNAL's rate until now. Whatever follows the tune
+        # counts at the settled rate from the start, so the start moves instead.
+        system = self.profile.system
+        jiffy_hz = actual_rate_for_latch(kernal_cia1_latch(system), system)
+        gained = jiffy_hz / self.sid_vsync_play_rate_hz() - 1.0
+        self._sid_audio_start = started - (time.time() - started) * gained
 
     def sid_audio_start_time(self) -> float | None:
         return self._sid_audio_start

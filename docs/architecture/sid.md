@@ -203,6 +203,11 @@ assuming 50/60 from the configured system — the scope's host emulator has to
 advance the song at whatever PLAY is really being called at. It is re-read after
 `run_sid_player` and after each subtune cue.
 
+PLAY runs at the kernal's rate until the retune lands, about 0.3 s after the
+kick. `_start_sid_clock` moves `sid_audio_start_time()` back by the extra calls
+that makes, so a scope counting at the settled rate from that start is not left
+three calls behind the sound for the whole of a PAL tune.
+
 The REU audio pump reprograms the same timer, so `scene_factory` drops the
 tempo correction (with a log) when `[audio].use_reu_pump` is on rather than
 letting the two overwrite each other.

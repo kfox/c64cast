@@ -2523,6 +2523,36 @@ class SidPlayRateTest(unittest.TestCase):
             self.api._tune_play_divider()
         self.assertAlmostEqual(self.api.sid_vsync_play_rate_hz(), 60.0, places=1)
 
+    def _started_after_a_half_second_retune(self) -> float | None:
+        clock = [100.0]
+        self.api._sid_player_layout = _DEFAULT_PLAYER_LAYOUT
+
+        def half_a_second(_s):
+            clock[0] += 0.5
+
+        with (
+            patch.object(
+                self.api,
+                "read_memory",
+                return_value=self._kernal_sample().to_bytes(2, "little"),
+            ),
+            patch.object(api, "time", FakeTime(time=lambda: clock[0], sleep=half_a_second)),
+        ):
+            self.api._start_sid_clock()
+        return self.api.sid_audio_start_time()
+
+    def test_the_calls_made_before_the_retune_count_in_the_tunes_clock(self):
+        self._load(clock="PAL")
+        started = self._started_after_a_half_second_retune()
+        assert started is not None
+        calls_made = 0.5 * 60.0
+        calls_counted = (100.5 - started) * self.api.sid_vsync_play_rate_hz()
+        self.assertAlmostEqual(calls_counted, calls_made, places=1)
+
+    def test_a_tune_left_on_the_jiffy_starts_when_it_was_kicked(self):
+        self._load(clock=None)
+        self.assertEqual(self._started_after_a_half_second_retune(), 100.0)
+
 
 def _latch_hex(latch: int) -> str:
     """The write_memory payload for a CIA #1 Timer A latch (lo byte, hi byte)."""
