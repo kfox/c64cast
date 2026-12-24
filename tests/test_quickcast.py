@@ -648,6 +648,129 @@ class ResolveYouTubeShareLinkTest(unittest.TestCase):
         self.assertEqual(resolved.stream_url, "https://stream.example/dQw4w9WgXcQ.mp4")
 
 
+def _picture_format(format_id: str, width: int, height: int, **fields) -> dict:
+    return {
+        "format_id": format_id,
+        "url": f"https://stream.example/{format_id}.m3u8",
+        "protocol": "m3u8_native",
+        "ext": "mp4",
+        "width": width,
+        "height": height,
+        "fps": 30.0,
+        "vcodec": "avc1.4D401E",
+        "acodec": "none",
+        **fields,
+    }
+
+
+def _sound_format(format_id: str, **fields) -> dict:
+    """An HLS audio format as YouTube's extractor gives it: no codec named."""
+    return {
+        "format_id": format_id,
+        "url": f"https://stream.example/{format_id}.m3u8",
+        "protocol": "m3u8_native",
+        "ext": "mp4",
+        "vcodec": "none",
+        "quality": -1,
+        **fields,
+    }
+
+
+P240 = _picture_format("229", 426, 240)
+P360 = _picture_format("230", 640, 360)
+P480 = _picture_format("231", 854, 480)
+P720 = _picture_format("232", 1280, 720)
+P720_60FPS = _picture_format("311", 1280, 720, fps=60.0)
+P360_VP9 = _picture_format("605", 640, 360, vcodec="vp09.00.21.08")
+P360_DASH = _picture_format("134", 640, 360, protocol="https")
+LOW_SOUND = _sound_format("233")
+HIGH_SOUND = _sound_format("234")
+DASH_SOUND = _sound_format("140", protocol="https", acodec="mp4a.40.2")
+COMBINED = _picture_format("18", 640, 360, protocol="https", acodec="mp4a.40.2")
+COMBINED_1080 = _picture_format("96", 1920, 1080, acodec="mp4a.40.2")
+
+
+@unittest.skipUnless(importlib.util.find_spec("yt_dlp"), "needs the yt extra")
+class ChooseFormatTest(unittest.TestCase):
+    """What the real yt-dlp picks from an offer, its extractor's fetch stubbed."""
+
+    def setUp(self):
+        home = tempfile.mkdtemp()
+        env = {"HOME": home, "XDG_CONFIG_HOME": home, "XDG_CACHE_HOME": home}
+        self.enterContext(mock.patch.dict(os.environ, env))
+
+    def _choose(self, *formats: dict) -> tuple[str, str | None]:
+        """The (stream, sound) format ids chosen; sound None when it is in the
+        stream."""
+        import yt_dlp  # type: ignore[import-untyped]  # noqa: PLC0415
+        from yt_dlp.extractor.youtube import YoutubeIE  # type: ignore[import-untyped]  # noqa: PLC0415
+
+        def offer(ie, url):
+            video_id = ie._match_id(url)
+            return {"id": video_id, "title": "T", "formats": [dict(f) for f in formats]}
+
+        with (
+            mock.patch.object(YoutubeIE, "_real_extract", offer),
+            mock.patch.object(yt_dlp.YoutubeDL, "urlopen", side_effect=AssertionError),
+        ):
+            media = quickcast.resolve_media_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+        self.assertEqual(media.kind, "video")
+        self.assertEqual(media.title, "T")
+
+        def name(url: str) -> str:
+            return url.rsplit("/", 1)[1].removesuffix(".m3u8")
+
+        return name(media.stream_url), media.audio_url and name(media.audio_url)
+
+    def test_the_split_360p_pair_wins_over_everything(self):
+        offer = (HIGH_SOUND, P240, P360, P480, P720, COMBINED, COMBINED_1080)
+        self.assertEqual(self._choose(*offer), ("230", "234"))
+
+    def test_the_next_size_up_is_taken_where_360p_is_missing(self):
+        self.assertEqual(self._choose(HIGH_SOUND, P240, P480, P720, COMBINED), ("231", "234"))
+        self.assertEqual(self._choose(HIGH_SOUND, P240, P720, COMBINED), ("232", "234"))
+
+    def test_a_split_picture_above_30_fps_loses_to_the_combined_format(self):
+        self.assertEqual(self._choose(HIGH_SOUND, P720_60FPS, COMBINED), ("18", None))
+
+    def test_only_h264_over_hls_is_split(self):
+        offer = (HIGH_SOUND, DASH_SOUND, P360_VP9, P360_DASH, COMBINED)
+        self.assertEqual(self._choose(*offer), ("18", None))
+
+    def test_a_picture_with_no_hls_sound_leaves_the_combined_format(self):
+        self.assertEqual(self._choose(P360, DASH_SOUND, COMBINED), ("18", None))
+
+    def test_a_site_with_no_split_pair_gets_its_best_combined_format(self):
+        self.assertEqual(self._choose(COMBINED, COMBINED_1080), ("96", None))
+
+    def test_a_split_pair_of_another_size_plays_where_nothing_else_would(self):
+        self.assertEqual(self._choose(HIGH_SOUND, P240), ("229", "234"))
+        self.assertEqual(self._choose(HIGH_SOUND, P720_60FPS), ("311", "234"))
+        self.assertEqual(self._choose(HIGH_SOUND, P240, COMBINED), ("18", None))
+
+    def test_a_picture_with_no_sound_anywhere_plays_at_its_best_size(self):
+        self.assertEqual(self._choose(P360, P720), ("232", None))
+
+    def test_sizes_go_by_the_frame_the_picture_fits_in(self):
+        for width, height in ((360, 640), (640, 268), (480, 360)):
+            with self.subTest(size=(width, height)):
+                p360 = _picture_format("230", width, height)
+                self.assertEqual(self._choose(HIGH_SOUND, P240, p360, P720), ("230", "234"))
+
+    def test_the_better_sound_in_the_original_language_is_taken(self):
+        dubbed = [
+            _sound_format("233-0", language="ar"),
+            _sound_format("234-0", language="ar"),
+            _sound_format("234-1", language="fr"),
+        ]
+        original = [
+            _sound_format("233-2", language="en-US", language_preference=10),
+            _sound_format("234-2", language="en-US", language_preference=10),
+        ]
+        self.assertEqual(self._choose(LOW_SOUND, HIGH_SOUND, P360), ("230", "234"))
+        self.assertEqual(self._choose(*original, *dubbed, P360), ("230", "234-2"))
+
+
 class ParseTimestrTest(unittest.TestCase):
     def test_bare_seconds(self):
         self.assertEqual(quickcast._parse_timestr("90"), 90.0)

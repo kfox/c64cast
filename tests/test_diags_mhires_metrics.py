@@ -145,10 +145,10 @@ class OfflineRendererTest(unittest.TestCase):
 
     def test_the_render_shows_the_colors_an_ultimate_emits(self):
         from c64cast.video import palette
-        from scripts.diags._offline_video import OfflineMhires
+        from scripts.diags._offline_video import OfflineVideo
 
         palette.set_host_palette(palette.C64_WIKI_PALETTE_BGR, name="c64-wiki")
-        renderer = OfflineMhires()
+        renderer = OfflineVideo()
         rng = np.random.default_rng(1)
         renderer.show(rng.integers(0, 256, (400, 640, 3), dtype=np.uint8), 0.0)
         shown = {tuple(int(c) for c in px) for px in renderer.render().reshape(-1, 3)}
@@ -159,9 +159,9 @@ class OfflineRendererTest(unittest.TestCase):
         """Flicker blending stages bg0 in the swap tracker for the C64's IRQ to
         copy into $D021; the offline framebuffer has no IRQ."""
         from c64cast.app.config import ColorCfg
-        from scripts.diags._offline_video import OfflineMhires
+        from scripts.diags._offline_video import OfflineVideo
 
-        renderer = OfflineMhires(
+        renderer = OfflineVideo(
             color=ColorCfg(flicker_tolerance="subtle", auto_fit_white_level=255.0)
         )
         gray = np.tile(np.array([200, 200, 200], np.uint8), (400, 640, 1))
@@ -252,7 +252,7 @@ class LimitedFitTest(unittest.TestCase):
 
         from c64cast.video.palette import ColorFit
         from scripts.diags import mhires_video_eval as ev
-        from scripts.diags._offline_video import OfflineMhires
+        from scripts.diags._offline_video import OfflineVideo
 
         still = os.path.join(tempfile.mkdtemp(), "still.png")
         cv2.imwrite(still, np.tile(np.arange(256, dtype=np.uint8), (64, 1)))
@@ -276,7 +276,7 @@ class LimitedFitTest(unittest.TestCase):
             0.08: ColorFit(black=96.0, white=159.75, sat_mult=1.0),
         }
         installed: list[ColorFit | None] = []
-        real_install = OfflineMhires.install_fit
+        real_install = OfflineVideo.install_fit
 
         def record(renderer, fit):
             installed.append(fit)
@@ -284,7 +284,7 @@ class LimitedFitTest(unittest.TestCase):
 
         with (
             patch.object(ev, "shot_fits", return_value=shot_fits),
-            patch.object(OfflineMhires, "install_fit", record),
+            patch.object(OfflineVideo, "install_fit", record),
         ):
             ev.score_clip(ev.Clip(name="t", path=still), variant, list(shot_fits))
         gains = [255.0 / (f.white - f.black) for f in installed if f is not None]

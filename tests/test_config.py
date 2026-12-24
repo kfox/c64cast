@@ -2611,6 +2611,43 @@ class BuildSceneVideoUrlTest(unittest.TestCase):
         self.assertEqual(scene.source_info.license, "CC BY")
         self.assertEqual(scene.source_info.webpage_url, "https://youtu.be/abc")
 
+    def _build_resolved(self, stream_url: str, audio_url: str | None):
+        from c64cast.app.quickcast import ResolvedMedia
+
+        media = ResolvedMedia(stream_url, "video", audio_url=audio_url)
+        with (
+            mock.patch("c64cast.app.quickcast._ytdlp_available", return_value=True),
+            mock.patch("c64cast.app.quickcast.resolve_media_url", return_value=media),
+        ):
+            return self._build("https://youtu.be/abc")
+
+    def test_a_split_stream_reaches_the_scene_with_its_sound(self):
+        scene = self._build_resolved("https://cdn/v.m3u8", "https://cdn/a.m3u8")
+        self.assertEqual(scene.filepath, "https://cdn/v.m3u8")
+        self.assertEqual(scene.audio_url, "https://cdn/a.m3u8")
+
+    def test_either_stream_url_of_another_scheme_is_refused(self):
+        good = "https://cdn/x.m3u8"
+        for pair in (
+            ("file:///etc/passwd", None),
+            ("file:///etc/passwd", good),
+            (good, "file:///etc/passwd"),
+        ):
+            with self.subTest(pair=pair), self.assertRaisesRegex(ValueError, "only http/https"):
+                self._build_resolved(*pair)
+
+    def test_a_split_stream_url_that_would_end_its_playlist_entry_is_refused(self):
+        good = "https://cdn/x.m3u8"
+        for bad in (
+            'https://cdn/x.m3u8",X="',
+            "https://cdn/x.m3u8\nfile:///etc/passwd",
+            "https://cdn/x.m3u8\rfile:///etc/passwd",
+            "https://cdn/x.m3u8\0",
+        ):
+            for pair in ((bad, good), (good, bad)):
+                with self.subTest(pair=pair), self.assertRaisesRegex(ValueError, "not a valid"):
+                    self._build_resolved(*pair)
+
     def test_local_video_has_no_source_attribution(self):
         scene = self._build("video.mp4")
         self.assertIsNone(scene.source_info)

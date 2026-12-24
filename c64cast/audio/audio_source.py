@@ -504,8 +504,8 @@ class AudioFileSource:
     def _pick_and_probe(self) -> None:
         """Re-resolve the spec and probe its files in rotation until one opens.
         Sets self._path + self.duration_s. Raises if none open."""
-        from c64cast.app.scene_factory import AUDIO_EXTS, resolve_file_spec
-        from c64cast.video.video import av_open, ensure_pyav
+        from c64cast.app.scene_factory import AUDIO_EXTS, resolve_file_spec, split_file_spec
+        from c64cast.video.video import av_open, ensure_pyav, media_error_text, media_short_name
 
         if not ensure_pyav():
             raise RuntimeError(
@@ -520,12 +520,14 @@ class AudioFileSource:
                 container = av_open(path)
                 try:
                     if not container.streams.audio:
-                        raise ValueError(f"no audio stream in {os.path.basename(path)}")
+                        raise ValueError(f"no audio stream in {media_short_name(path)}")
                     self.duration_s = container.duration / 1_000_000 if container.duration else 0.0
                 finally:
                     container.close()
             except Exception as e:  # noqa: BLE001 — any open/probe failure → try next
-                log.warning("audio file: skipping %s: %s", os.path.basename(path), e)
+                log.warning(
+                    "audio file: skipping %s: %s", media_short_name(path), media_error_text(e)
+                )
                 last_error = e
                 continue
             self._path = path
@@ -533,14 +535,15 @@ class AudioFileSource:
             if len(candidates) > 1:
                 log.info(
                     "audio file: picked %s from %d candidates",
-                    os.path.basename(path),
+                    media_short_name(path),
                     len(candidates),
                 )
             return
+        spec = ", ".join(media_short_name(entry) for entry in split_file_spec(self.file_spec))
         raise ValueError(
-            f"audio file: file spec {self.file_spec!r} resolved to "
+            f"audio file: file spec {spec!r} resolved to "
             f"{len(candidates)} candidate(s) but none could be opened; "
-            f"last error: {last_error}"
+            f"last error: {media_error_text(last_error)}"
         )
 
     def setup(self) -> None:
@@ -569,6 +572,8 @@ class AudioFileSource:
         audio sink before joining, which releases a sampler producer blocked on
         a full queue; a thread that still survives the bounded join remains
         referenced, so this source cannot stack a second decoder behind it."""
+        from c64cast.video.video import media_short_name
+
         if self._thread is not None:
             if self._thread.is_alive():
                 log.error("audio file: previous decode thread is still running; refusing restart")
@@ -590,7 +595,7 @@ class AudioFileSource:
             self._start_decode_thread()
         log.info(
             "audio file: %s → %s @ %dHz%s",
-            os.path.basename(self._path),
+            media_short_name(self._path),
             "sampler" if self._is_sampler else "DAC",
             self._audio.sample_rate,
             " (reactive)" if self._features is not None else "",
@@ -685,7 +690,12 @@ class AudioFileSource:
         """Demux + resample the file to mono int16 at the DAC rate and feed
         push_samples (which DAC-encodes AND taps the analyzer). Real-time paced by
         push_samples' queue-full block. Ends at EOF or when `_stop` is set."""
-        from c64cast.video.video import av_open
+        from c64cast.video.video import (
+            av_open,
+            log_media_failure,
+            media_error_text,
+            media_short_name,
+        )
 
         # effective_rate, not sample_rate: the rate the sink really
         # consumes at, so the servo starts from zero standing error.
@@ -694,8 +704,12 @@ class AudioFileSource:
         pushed = 0
         try:
             container = av_open(self._path)
-        except Exception:
-            log.exception("audio file: could not open %s for decode", self._path)
+        except Exception as e:
+            log.error(
+                "audio file: could not open %s for decode (%s)",
+                media_short_name(self._path),
+                media_error_text(e),
+            )
             self._mark_decode_done(0)
             return
         try:
@@ -709,7 +723,7 @@ class AudioFileSource:
                 log.info(
                     "audio file: starting %s at a DAC drain of %.3f of real time — "
                     "resampling to %d Hz",
-                    os.path.basename(self._path),
+                    media_short_name(self._path),
                     scale,
                     drained,
                 )
@@ -744,10 +758,10 @@ class AudioFileSource:
                 if self._stop.is_set():
                     return
                 pushed += self._push_frame(resampled)
-            log.info("audio file: %s reached end of track", os.path.basename(self._path))
-        except Exception:
+            log.info("audio file: %s reached end of track", media_short_name(self._path))
+        except Exception as e:
             if not self._stop.is_set():
-                log.exception("audio file: decode of %s failed", os.path.basename(self._path))
+                log_media_failure(log, "audio file: decode of %s failed", self._path, e)
         finally:
             container.close()
             if follower is not None:
@@ -793,6 +807,8 @@ class AudioFileSource:
     def _observe_drain(self, follower: DrainFollower | None, rate: int) -> float | None:
         """Feed ``follower`` one reading of the sink's clock; returns the scale
         to resample at from here when it moved."""
+        from c64cast.video.video import media_short_name
+
         if follower is None:
             return None
         stats = cast("AudioStreamer", self._audio).stats()
@@ -811,7 +827,7 @@ class AudioFileSource:
                 "audio file: the link's writes predict the DAC drains at %.3f of real "
                 "time — resampling %s to %d Hz until a window measures it",
                 retuned,
-                os.path.basename(self._path),
+                media_short_name(self._path),
                 self._drained_rate(rate, retuned),
             )
         elif retuned is not None:
@@ -820,7 +836,7 @@ class AudioFileSource:
                 "resampling %s to %d Hz so it plays at its own speed and pitch",
                 retuned,
                 before,
-                os.path.basename(self._path),
+                media_short_name(self._path),
                 self._drained_rate(rate, retuned),
             )
         return retuned

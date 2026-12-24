@@ -10,13 +10,18 @@ See docs/architecture/scenes.md#setup_progresspy--the-video-setup-progress-bar.
 
 from __future__ import annotations
 
+import math
+import threading
+import time
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Final, Literal
 
 import numpy as np
 
+from c64cast._pollthread import PollThread
 from c64cast.hw.backend import C64Backend
 from c64cast.hw.c64 import SCREEN, VIC_BANK_0
 from c64cast.video.modes.base import DisplayMode
@@ -29,6 +34,7 @@ from c64cast.video.modes.mhires import MultiHiresDisplayMode
 from c64cast.video.modes.packed import pack_pixels
 
 BAR_ROW: Final = 22
+_CREEP_PERIOD_S: Final = 0.1
 
 _WHITE: Final = 1
 # Char-mode fill: "/" from the uppercase glyph set (HatchStyle's diagonal).
@@ -157,8 +163,8 @@ class SegmentedProgress:
     """Folds per-step progress into one overall fraction for the bar.
 
     Setup steps differ wildly in cost and only some have real denominators
-    (pre-scan samples, REU upload bytes); the rest jump to done via
-    ``complete()``. Each step gets a static weight; the overall fraction is
+    (pre-scan samples, seconds of sound scanned, REU upload bytes); the rest
+    creep on an estimate (``creeping()``) or jump to done via ``complete()``. Each step gets a static weight; the overall fraction is
     the weight-averaged sum, per-segment monotonic so a noisy reporter can
     never walk the bar backward."""
 
@@ -167,6 +173,8 @@ class SegmentedProgress:
         self._fractions = dict.fromkeys(self._weights, 0.0)
         self._total = sum(self._weights.values()) or 1.0
         self._on_change = on_change
+        # `creeping` reports from a thread of its own.
+        self._lock = threading.Lock()
 
     @classmethod
     def off(cls) -> SegmentedProgress:
@@ -189,18 +197,40 @@ class SegmentedProgress:
         if name in self._weights:
             self._advance(name, 1.0)
 
+    @contextmanager
+    def creeping(self, name: str, expected_s: float) -> Iterator[None]:
+        """Advance a step that blocks with nothing to count while the body
+        runs it: quickly at first, then ever slower, two thirds of the way at
+        ``expected_s`` and never to its end."""
+        if name not in self._weights:
+            yield
+            return
+        started = time.monotonic()
+
+        def creep() -> None:
+            self._advance(name, 1.0 - math.exp((started - time.monotonic()) / expected_s))
+
+        poll = PollThread(creep, period=_CREEP_PERIOD_S, run_first=False, name="setup-bar")
+        poll.start()
+        try:
+            yield
+        finally:
+            poll.stop()
+
     def finish(self) -> None:
         """Force the bar to the right edge — setup is done regardless of
         which segments reported."""
-        for name in self._fractions:
-            self._fractions[name] = 1.0
-        self._on_change(1.0)
+        with self._lock:
+            for name in self._fractions:
+                self._fractions[name] = 1.0
+            self._on_change(1.0)
 
     def _advance(self, name: str, fraction: float) -> None:
-        clamped = max(self._fractions[name], min(1.0, fraction))
-        self._fractions[name] = clamped
-        overall = sum(w * self._fractions[n] for n, w in self._weights.items()) / self._total
-        self._on_change(overall)
+        with self._lock:
+            clamped = max(self._fractions[name], min(1.0, fraction))
+            self._fractions[name] = clamped
+            overall = sum(w * self._fractions[n] for n, w in self._weights.items()) / self._total
+            self._on_change(overall)
 
 
 def make_setup_bar(api: C64Backend, mode: DisplayMode | None) -> SetupProgressBar | None:

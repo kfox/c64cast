@@ -393,7 +393,10 @@ clicks, because the 4-bit DAC has no dynamic range to spare. There is no knob
 for that; it always happens.
 
 `file` also accepts a single URL. A direct media link is opened as-is; a page
-on a video site is resolved by yt-dlp, which is the `yt` extra. A `t=` or
+on a video site is resolved by yt-dlp, which is the `yt` extra. Where the site
+offers the picture and the sound as separate streams, c64cast plays the two
+together at 360p, or the next size up; every size looks the same once it is a
+C64 picture. A `t=` or
 `start=` or `#t=` timestamp on the URL fills `start_s` for you, so a link
 copied at a moment starts there.
 

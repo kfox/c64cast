@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Score mhires video quality offline: run clips through the production
+"""Score mhires or hires video quality offline: run clips through the production
 render path into a software VIC and measure, per displayed frame, how close
 the picture is to its source, what it costs the link, and how much it churns.
 
@@ -13,6 +13,9 @@ the picture is to its source, what it costs the link, and how much it churns.
     python -m scripts.diags.mhires_video_eval score --clips out/clips.json --label reset \\
         --cuts out/cuts.json --at-cut reset
     python -m scripts.diags.mhires_video_eval compare base reset
+
+    python -m scripts.diags.mhires_video_eval score --clips out/360p.json --label 360p \\
+        --reference out/1080p.mkv --display hires --shot-palettes
 
 `--clips` is a JSON list of {"name", "path", "t0", "t1"}; a `path` that is an
 image is scored as a still (`--still-frames` identical frames, the last one
@@ -41,7 +44,7 @@ Per frame (CSV under out/mhires_eval/LABEL/):
   * fidelity: OKLab squared error of the render, both images blurred first in
     linear light (`_mhires_metrics.blurred_oklab`), reported x10^4; plus SSIM
     on OKLab L, unblurred. Each is taken twice: `_q` against the quantizer's
-    target (`OfflineMhires.quantizer_target`, the frame after the deliberate
+    target (`OfflineVideo.quantizer_target`, the frame after the deliberate
     color shaping, so the quantizer's own error), and `_src` against the
     source frame.
   * DMA cost: writes, bytes, and the link time the Ultimate's cost model
@@ -54,6 +57,17 @@ Per frame (CSV under out/mhires_eval/LABEL/):
 The source each frame is scored against is decoded at full resolution and
 area-resized, so a decode-filter comparison (`--interp`) is scored against
 the same reference whichever filter feeds the renderer.
+
+`--reference` scores every clip against one other copy of the same video, so
+encodes or sizes of it can be compared on `fid_src` and `ssim_src`. The clips'
+`t0` and `t1` hold in the reference too. Each clip is first aligned to it by
+the offset, up to `_mhires_metrics.MAX_ALIGN_S`, at which their pictures match
+best (`reference_offset_ms` in the summary), because two encodes may stamp the
+same picture a frame apart.
+
+`--shot-palettes` renders each stretch in the 16 colors
+`[color].hardware_palette_shots` would fit to it on an Ultimate, under one
+color fit for the whole window, as the scene's pre-scan takes.
 
 `--aspect-mode` frames each picture as a scene's `aspect_mode` does, `crop`
 (the scene default) unless told otherwise; `fit` reproduces runs taken
@@ -85,12 +99,14 @@ from c64cast.video.palette import ColorFit, ColorFitAccumulator
 from scripts.diags import _mhires_metrics as m
 from scripts.diags._offline_video import (
     DEFAULT_ASPECT_MODE,
-    OfflineMhires,
+    DISPLAY_SIZES,
+    OfflineVideo,
     Tick,
     iter_frames,
     link_cost_s,
     picture,
     reference_frame,
+    shot_palettes,
 )
 
 OUT_ROOT = Path(__file__).resolve().parent / "out" / "mhires_eval"
@@ -99,6 +115,8 @@ DEFAULT_STILL_DELTA = 0.01
 FIDELITY_SCALE = 1e4
 LABEL_TIME_SLACK_S = 0.006
 DEFAULT_POST_CUT_FRAMES = 30
+SOURCE_FIT_STRIDE = 4
+PALETTE_TIME_SLACK_S = 1e-6
 AT_CUT_ACTIONS = ("reset", "refit", "ahead")
 
 
@@ -129,6 +147,9 @@ class Variant:
     fit_max_rise: float | None = None
     fit_rise_from: str = "before"
     aspect_mode: str = DEFAULT_ASPECT_MODE
+    display: str = "mhires"
+    reference: str | None = None
+    shot_palettes: bool = False
 
 
 @dataclass
@@ -148,6 +169,10 @@ class FrameRow:
     picture_cells: int
 
 
+def _is_still(clip: Clip) -> bool:
+    return Path(clip.path).suffix.lower() in IMAGE_SUFFIXES
+
+
 def _still_ticks(path: str, frames: int, aspect_mode: str) -> list[Tick]:
     img = cv2.imread(path)
     if img is None:
@@ -158,6 +183,8 @@ def _still_ticks(path: str, frames: int, aspect_mode: str) -> list[Tick]:
 
 
 def _clip_ticks(clip: Clip, variant: Variant, *, reference: bool) -> Iterator[Tick]:
+    if _is_still(clip):
+        return iter(_still_ticks(clip.path, variant.still_frames, variant.aspect_mode))
     return iter_frames(
         clip.path,
         clip.t0,
@@ -166,7 +193,49 @@ def _clip_ticks(clip: Clip, variant: Variant, *, reference: bool) -> Iterator[Ti
         interpolation=variant.interpolation,
         reference=reference,
         aspect_mode=variant.aspect_mode,
+        display=variant.display,
     )
+
+
+class AlignedReference:
+    """The pictures of another copy of a clip, looked up by the clip's times."""
+
+    def __init__(self, clip: Clip, path: str, aspect_mode: str) -> None:
+        own = self._pictures(clip.path, clip.t0, clip.t1, aspect_mode)
+        self._times, self._images = self._pictures(
+            path,
+            clip.t0 - m.MAX_ALIGN_S,
+            None if clip.t1 is None else clip.t1 + m.MAX_ALIGN_S,
+            aspect_mode,
+        )
+        self.offset_s = m.alignment_offset(
+            own[0], self._thumbs(own[1]), self._times, self._thumbs(self._images)
+        )
+
+    @staticmethod
+    def _pictures(
+        path: str, t0: float, t1: float | None, aspect_mode: str
+    ) -> tuple[np.ndarray, list[np.ndarray]]:
+        ticks = iter_frames(path, t0, t1, reference=True, aspect_mode=aspect_mode)
+        shown = [(tick.t, tick.reference) for tick in ticks if tick.reference is not None]
+        if not shown:
+            raise SystemExit(f"no frames between {t0} and {t1} s in {path}")
+        return np.array([t for t, _ in shown]), [img for _, img in shown]
+
+    @staticmethod
+    def _thumbs(images: list[np.ndarray]) -> np.ndarray:
+        return np.stack([m.thumbnail(img) for img in images])
+
+    def at(self, t: float) -> np.ndarray:
+        return self._images[m.nearest_index(self._times, t + self.offset_s)]
+
+
+def _source_fit(ticks: list[Tick]) -> ColorFit | None:
+    """One color fit over a whole window, as the scene's pre-scan takes."""
+    acc = ColorFitAccumulator(strength=1.0)
+    for tick in ticks[::SOURCE_FIT_STRIDE]:
+        acc.add(tick.frame)
+    return acc.result()
 
 
 def _cut_at(t: float, cut_times: list[float], passed: set[float]) -> float | None:
@@ -239,16 +308,22 @@ def score_clip(clip: Clip, variant: Variant, cut_times: list[float]) -> dict[str
     cv2.setNumThreads(1)
     if variant.ema_alpha is not None:
         modes_base.PERCELL_PICK_EMA_ALPHA = variant.ema_alpha
-    renderer = OfflineMhires(
+    renderer = OfflineVideo(
         color=ColorCfg(**variant.color),
         host_palette=variant.host_palette,
         aspect_mode=variant.aspect_mode,
+        display=variant.display,
     )
-    is_still = Path(clip.path).suffix.lower() in IMAGE_SUFFIXES
-    ticks = (
-        iter(_still_ticks(clip.path, variant.still_frames, variant.aspect_mode))
-        if is_still
-        else _clip_ticks(clip, variant, reference=True)
+    palettes: list[tuple[float, np.ndarray]] = []
+    if variant.shot_palettes:
+        pictures = list(_clip_ticks(clip, variant, reference=False))
+        if renderer.color.auto_fit:
+            renderer.install_fit(_source_fit(pictures))
+        palettes = shot_palettes(pictures, renderer)
+    aligned = (
+        AlignedReference(clip, variant.reference, variant.aspect_mode)
+        if variant.reference is not None
+        else None
     )
     fits = shot_fits(clip, variant, cut_times) if "ahead" in variant.at_cut else {}
     passed: set[float] = set()
@@ -256,8 +331,11 @@ def score_clip(clip: Clip, variant: Variant, cut_times: list[float]) -> dict[str
     rows: list[FrameRow] = []
     prev_out: np.ndarray | None = None
     prev_ref_lab: np.ndarray | None = None
-    for tick in ticks:
-        assert tick.reference is not None
+    for tick in _clip_ticks(clip, variant, reference=aligned is None):
+        reference = tick.reference if aligned is None else aligned.at(tick.t)
+        assert reference is not None
+        while palettes and palettes[0][0] <= tick.t + PALETTE_TIME_SLACK_S:
+            renderer.install_palette(palettes.pop(0)[1])
         cut = _cut_at(tick.t, cut_times, passed)
         if cut is not None:
             passed.add(cut)
@@ -284,7 +362,7 @@ def score_clip(clip: Clip, variant: Variant, cut_times: list[float]) -> dict[str
         mask = renderer.picture_mask
         picture_cells = m.cells_touched(mask)
         target = renderer.quantizer_target()
-        ref_lab = m.oklab(tick.reference)
+        ref_lab = m.oklab(reference)
         out_lab = m.oklab(out)
         target_lab = m.oklab(target)
         out_seen = m.blurred_oklab(out, variant.sigma)
@@ -304,7 +382,7 @@ def score_clip(clip: Clip, variant: Variant, cut_times: list[float]) -> dict[str
                 t=round(tick.t, 4),
                 fid_q=m.oklab_mse(m.blurred_oklab(target, variant.sigma), out_seen, mask)
                 * FIDELITY_SCALE,
-                fid_src=m.oklab_mse(m.blurred_oklab(tick.reference, variant.sigma), out_seen, mask)
+                fid_src=m.oklab_mse(m.blurred_oklab(reference, variant.sigma), out_seen, mask)
                 * FIDELITY_SCALE,
                 ssim_q=m.ssim(target_lab[..., 0], out_lab[..., 0], mask),
                 ssim_src=m.ssim(ref_lab[..., 0], out_lab[..., 0], mask),
@@ -318,9 +396,10 @@ def score_clip(clip: Clip, variant: Variant, cut_times: list[float]) -> dict[str
             )
         )
         prev_out, prev_ref_lab = out, ref_lab
-    if is_still:
+    if _is_still(clip):
         rows = rows[-1:]
-    return {"clip": clip.name, "rows": rows}
+    offset = {} if aligned is None else {"reference_offset_ms": aligned.offset_s * 1000.0}
+    return {"clip": clip.name, "rows": rows, "alignment": offset}
 
 
 def summarize(rows: list[FrameRow], cut_times: list[float] | None, post_cut: int) -> dict[str, Any]:
@@ -408,9 +487,16 @@ def cmd_score(args: argparse.Namespace) -> int:
         fit_max_rise=args.fit_max_rise,
         fit_rise_from=args.fit_rise_from,
         aspect_mode=args.aspect_mode,
+        display=args.display,
+        reference=args.reference,
+        shot_palettes=args.shot_palettes,
     )
     if variant.at_cut and cuts is None:
         raise SystemExit("--at-cut needs --cuts")
+    if "reset" in variant.at_cut and variant.display != "mhires":
+        raise SystemExit("--at-cut reset needs --display mhires")
+    if variant.reference and any(_is_still(c) for c in clips):
+        raise SystemExit("--reference compares video clips, not images")
     out_dir = OUT_ROOT / args.label
     out_dir.mkdir(parents=True, exist_ok=True)
     jobs = args.jobs or max(1, min(len(clips), (os.cpu_count() or 2) // 2))
@@ -421,14 +507,16 @@ def cmd_score(args: argparse.Namespace) -> int:
         }
         for fut in futures:
             clip = futures[fut]
-            rows = fut.result()["rows"]
+            scored = fut.result()
+            rows = scored["rows"]
             with open(out_dir / f"{clip.name}.csv", "w", newline="") as fh:
                 writer = csv.DictWriter(fh, [f.name for f in fields(FrameRow)])
                 writer.writeheader()
                 writer.writerows(r.__dict__ for r in rows)
-            results[clip.name] = summarize(
-                rows, None if cuts is None else cuts.get(clip.name), args.post_cut
-            )
+            results[clip.name] = {
+                **summarize(rows, None if cuts is None else cuts.get(clip.name), args.post_cut),
+                **scored["alignment"],
+            }
             print(f"[{args.label}] {clip.name}: {_fmt(results[clip.name])}", flush=True)
     meta = {"variant": variant.__dict__, "clips": results}
     (out_dir / "summary.json").write_text(json.dumps(meta, indent=2))
@@ -453,6 +541,8 @@ def _fmt(s: dict[str, Any]) -> str:
             f"post-cut fid_q={s['post_cut_fid_q']:.2f} fid_src={s['post_cut_fid_src']:.2f} "
             f"link_ms={s['post_cut_link_ms']:.1f} (cuts={s['post_cut_cuts']})"
         )
+    if "reference_offset_ms" in s:
+        parts.append(f"reference offset={s['reference_offset_ms']:+.0f}ms")
     return " ".join(parts)
 
 
@@ -507,6 +597,17 @@ def main(argv: list[str] | None = None) -> int:
         choices=_ASPECT_MODE_CHOICES,
         default=DEFAULT_ASPECT_MODE,
         help="frame each picture as a scene's aspect_mode does (fit: runs taken while it was the default)",
+    )
+    sc.add_argument(
+        "--display", choices=tuple(DISPLAY_SIZES), default="mhires", help="the mode to render in"
+    )
+    sc.add_argument(
+        "--reference", metavar="CLIP", help="score every clip against this copy of the video"
+    )
+    sc.add_argument(
+        "--shot-palettes",
+        action="store_true",
+        help="render each stretch in the 16 colors fitted to it, as hardware_palette_shots does",
     )
     sc.add_argument("--interp", help="swscale filter for the decode downscale (AREA, BICUBIC, ...)")
     sc.add_argument(

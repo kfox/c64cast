@@ -101,6 +101,36 @@ def ssim(a: np.ndarray, b: np.ndarray, mask: np.ndarray | None = None) -> float:
     return float(np.mean(ratio if mask is None else ratio[mask]))
 
 
+MAX_ALIGN_S = 0.1
+_ALIGN_STEP_S = 1 / 120
+_ALIGN_THUMB_SIZE = (64, 48)
+
+
+def thumbnail(bgr: np.ndarray) -> np.ndarray:
+    """`bgr` small enough to compare every frame of a clip with, for
+    `alignment_offset`."""
+    return cv2.resize(bgr, _ALIGN_THUMB_SIZE, interpolation=cv2.INTER_AREA).astype(np.float32)
+
+
+def nearest_index(times: np.ndarray, t: float) -> int:
+    return int(np.argmin(np.abs(times - t)))
+
+
+def alignment_offset(
+    times: np.ndarray, thumbs: np.ndarray, ref_times: np.ndarray, ref_thumbs: np.ndarray
+) -> float:
+    """Seconds to add to a clip's `times` to reach the same picture in a
+    reference copy of it, within `MAX_ALIGN_S`; the smallest that fits best."""
+
+    def error(offset: float) -> float:
+        nearest = [nearest_index(ref_times, t + offset) for t in times]
+        return float(np.mean((thumbs - ref_thumbs[nearest]) ** 2))
+
+    steps = round(MAX_ALIGN_S / _ALIGN_STEP_S)
+    offsets = [n * _ALIGN_STEP_S for n in range(-steps, steps + 1)]
+    return min(sorted(offsets, key=abs), key=error)
+
+
 def _cells(img: np.ndarray) -> np.ndarray:
     """(25, 40, 8, 8, ...) view of a 200x320 frame, one 8x8 block per C64 cell."""
     rest = img.shape[2:]

@@ -143,6 +143,19 @@ class SampleProgressTapTest(unittest.TestCase):
             tap.add(None)
         self.assertEqual(fractions, [0.25, 0.5, 0.75])
 
+    def test_a_budget_counts_once_it_can_end_the_scan(self):
+        fractions: list[float] = []
+        clock = [100.0]
+        with mock.patch("c64cast.video.video.time.monotonic", lambda: clock[0]):
+            tap = _SampleProgressTap(120, fractions.append, budget_s=3.0)
+            for at in (100.3, 100.6, 103.0, 103.1, 103.2, 103.3, 103.4, 103.5, 103.6):
+                clock[0] = at
+                tap.add(None)
+        self.assertAlmostEqual(fractions[0], 0.1)
+        self.assertAlmostEqual(fractions[1], 0.2)
+        self.assertAlmostEqual(fractions[2], 3 / 9)
+        self.assertEqual(fractions[-1], 1.0)
+
     def test_zero_total_cannot_divide_by_zero(self):
         fractions: list[float] = []
         tap = _SampleProgressTap(0, fractions.append)
@@ -685,6 +698,8 @@ class _FakePacket:
 
 
 class _FakeContainer:
+    format = SimpleNamespace(name="matroska")
+
     def __init__(self, packets: list[_FakePacket]):
         # One read head shared by every demux() call, as a real container's
         # is: a pass that ends on a seek and the next pass read on from it.
@@ -4253,7 +4268,9 @@ class RemotePeakScanBoundTest(unittest.TestCase):
     a live stream has none: the scene's setup, on the playlist's thread,
     never returned."""
 
-    def _scan(self, server: _EndlessHttpServer) -> tuple[int, list[str]]:
+    def _scan(
+        self, server: _EndlessHttpServer, on_progress: Callable[[float], None] | None = None
+    ) -> tuple[int, list[str]]:
         fd, path = tempfile.mkstemp(suffix=".mkv")
         os.close(fd)
         self.addCleanup(os.remove, path)
@@ -4265,6 +4282,7 @@ class RemotePeakScanBoundTest(unittest.TestCase):
         # After the server's close, which is what releases a scan still reading.
         self.addCleanup(lambda: worker.is_alive() and worker.join(5.0))
         self.addCleanup(server.close)
+        src._on_scan_progress = on_progress
         src.path = server.url
         self.enterContext(mock.patch("c64cast.video.video._REMOTE_PEAK_SCAN_S", 0.5))
         # The reconnect backoff would keep a scan redialing the closed server
@@ -4281,6 +4299,20 @@ class RemotePeakScanBoundTest(unittest.TestCase):
         # The part read still sets the gain.
         self.assertEqual(peak, 1000)
         self.assertTrue(any("peak scan stopped" in m for m in logs), logs)
+
+    def test_a_live_scan_reports_the_share_of_its_time_limit_used(self):
+        seen: list[float] = []
+        self._scan(_EndlessHttpServer("live.wav", *_endless_wav(1000)), seen.append)
+        self.assertEqual(seen, sorted(seen))
+        self.assertGreater(seen[-1], 0.9)
+        self.assertLess(max(np.diff(seen)), 0.5)
+
+    def test_a_stopped_scan_does_not_log_a_signed_query(self):
+        server = _EndlessHttpServer("live.wav", *_endless_wav(1000))
+        server.url += "?sig=SECRET"
+        _, logs = self._scan(server)
+        self.assertTrue(any("peak scan stopped" in m for m in logs), logs)
+        self.assertNotIn("SECRET", "".join(logs))
 
     def test_a_live_stream_whose_video_track_is_silent_ends_the_color_prescan(self):
         # PyAV's decode(v_stream) reads the audio packets inside its
@@ -5506,7 +5538,7 @@ class VideoSceneAudioHoldTest(unittest.TestCase):
     def test_the_sampler_is_started_held(self):
         audio = mock.create_autospec(UltimateAudioSampler, instance=True)
         scene = self._setup(audio)
-        audio.start.assert_called_once_with(hold=True, on_held_full=None)
+        audio.start.assert_called_once_with(hold=True, on_held_full=None, on_prefill=None)
         audio.release_hold.assert_not_called()
         self.assertTrue(scene._audio_held)
 

@@ -72,6 +72,8 @@ from c64cast.video.video import (
     _plan_decode_size,
     decode_audio_full,
     ensure_pyav,
+    media_error_text,
+    media_log_name,
     prescan_source_color,
     probe_container_title,
 )
@@ -97,6 +99,17 @@ log = logging.getLogger(__name__)
 
 SceneAudio = AudioStreamer | UltimateAudioSampler
 
+# How long opening a URL usually takes, which paces the setup bar until the
+# open returns. A local file opens before the bar first moves.
+OPEN_ESTIMATE_S = 0.8
+# The same for the color pre-scan between its samples, each of which costs a
+# request on a URL: the scan's budget there.
+PRESCAN_ESTIMATE_S = 3.0
+# The same for the steps after the scans, which wait on the machine: fitting
+# and pushing its palette, filling the sampler's ring, and the first shot's fit.
+PALETTE_ESTIMATE_S = 0.8
+AUDIO_START_ESTIMATE_S = 1.2
+FIRST_SHOT_ESTIMATE_S = 1.0
 # Opening frames folded into the online ColorFitAccumulator before the derived
 # fit freezes — ~2 s at 24 fps.
 ONLINE_FIT_WARMUP_FRAMES = 48
@@ -1554,6 +1567,7 @@ class VideoScene(MediaFileMixin, Scene):
         setup_progress: bool = True,
         pixel_aspect: str = "auto",
         aspect_mode: str = "crop",
+        audio_url: str | None = None,
     ):
         """`file` is a comma-separated `resolve_file_spec` spec (or a single
         literal path — the spec grammar treats one path as a one-entry
@@ -1561,9 +1575,13 @@ class VideoScene(MediaFileMixin, Scene):
         re-resolves so a directory's contents can change between scene
         repeats. Single-entry pools stay deterministic.
 
+        `audio_url` is the stream carrying the sound when `file` is one URL
+        carrying only the picture.
+
         `tempo_scale` None takes the link's bitmap tempo at each setup and
         follows the drain from it; a number is fixed."""
         self.file_spec = file
+        self.audio_url = audio_url
         self._rotation = FileRotation()
         # Resolve once so a bad spec raises at construction; picked again at
         # each setup().
@@ -1590,8 +1608,7 @@ class VideoScene(MediaFileMixin, Scene):
         self._audio_hold_lock = threading.Lock()
         self._hold_since = 0.0
         # The resolved URL's yt-dlp attribution (None for a local file). Set
-        # post-construction by scene_factory._build_video; read by
-        # recording_metadata._video_source, nowhere in playback itself.
+        # post-construction by scene_factory._build_video.
         self.source_info: ResolvedMedia | None = None
         # Where playback begins. AVFileSource seeks + rebases PTS to it; quick
         # playback derives it from a URL's t=/start= timestamp.
@@ -1683,6 +1700,12 @@ class VideoScene(MediaFileMixin, Scene):
     def _content_name_for(self, filepath: str) -> str:
         return self._url_title or super()._content_name_for(filepath)
 
+    def _loop_identity(self) -> str:
+        """What saved loops are kept under. A page's stream URL is signed
+        afresh each time it is resolved, so it would never find them again."""
+        page = self.source_info.webpage_url if self.source_info is not None else None
+        return page or self.filepath
+
     def setup(self) -> None:
         if self._prepared:
             self._prepared = False
@@ -1697,13 +1720,13 @@ class VideoScene(MediaFileMixin, Scene):
         self.transport.reset()
         self._reset_played_time()
         self._audio_held = False
-        self.transport.loop_store = make_loop_preset_store(self.filepath)
+        self.transport.loop_store = make_loop_preset_store(self._loop_identity())
         if not ensure_pyav():
             self.report_setup_failure(
                 log,
                 "PyAV unavailable; video scene cannot play %s "
                 "(install with `uv tool install --force 'c64cast[all]'`)",
-                self.filepath,
+                media_log_name(self.filepath),
             )
             self.is_done = True
             return
@@ -1737,19 +1760,32 @@ class VideoScene(MediaFileMixin, Scene):
         # demux thread's crop and the render's padding frame the same screen.
         self._aspect = self.fit_aspect()
         decode_target = self.decode_target(self._aspect)
+        scanned = progress.reporter("peak-scan")
+
+        def on_scan_progress(fraction: float) -> None:
+            progress.complete("open")
+            if scanned is not None:
+                scanned(fraction)
+
         try:
-            self.source = AVFileSource(
-                self.filepath,
-                target_sample_rate=sr,
-                scan_audio_peak=will_push_audio,
-                start_s=self.start_s,
-                decode_target=decode_target,
-                tempo_scale=self._starting_tempo(),
-                tempo_follow=self.tempo_follow,
-            )
+            with progress.creeping("open", OPEN_ESTIMATE_S):
+                self.source = AVFileSource(
+                    self.filepath,
+                    target_sample_rate=sr,
+                    scan_audio_peak=will_push_audio,
+                    start_s=self.start_s,
+                    decode_target=decode_target,
+                    tempo_scale=self._starting_tempo(),
+                    tempo_follow=self.tempo_follow,
+                    audio_url=self.audio_url,
+                    on_scan_progress=on_scan_progress,
+                )
         except PermissionError as e:
             self.report_setup_failure(
-                log, "video: permission denied opening %s (%s)", self.filepath, e
+                log,
+                "video: permission denied opening %s (%s)",
+                media_log_name(self.filepath),
+                media_error_text(e),
             )
             self.is_done = True
             return
@@ -1757,12 +1793,13 @@ class VideoScene(MediaFileMixin, Scene):
             self.report_setup_failure(
                 log,
                 "video: failed to open %s (%s) — file may be corrupt or in an unsupported codec",
-                self.filepath,
-                e,
+                media_log_name(self.filepath),
+                media_error_text(e),
             )
             self.is_done = True
             return
         progress.complete("open")
+        progress.complete("peak-scan")
 
         c = self._color
         # force_palette needs a blocking pre-scan: its k-means false-color map
@@ -1805,17 +1842,18 @@ class VideoScene(MediaFileMixin, Scene):
                     fit, cmap, sampled = cached.fit, None, cached.frames
                 else:
                     frames = FrameSampler() if self._hw_palette is not None else None
-                    fit, cmap = prescan_source_color(
-                        self.filepath,
-                        # Full strength: the mode lerps it by
-                        # [color].auto_fit_strength at apply time.
-                        fit_strength=1.0 if c.auto_fit else None,
-                        map_colors=map_colors,
-                        map_indices=map_indices,
-                        frames=frames,
-                        decode_target=decode_target,
-                        on_progress=progress.reporter("prescan"),
-                    )
+                    with progress.creeping("prescan", PRESCAN_ESTIMATE_S):
+                        fit, cmap = prescan_source_color(
+                            self.filepath,
+                            # Full strength: the mode lerps it by
+                            # [color].auto_fit_strength at apply time.
+                            fit_strength=1.0 if c.auto_fit else None,
+                            map_colors=map_colors,
+                            map_indices=map_indices,
+                            frames=frames,
+                            decode_target=decode_target,
+                            on_progress=progress.reporter("prescan"),
+                        )
                     # The sampled pixels rather than the frames: a run keeps one
                     # of these per video scene.
                     sampled = [frames.pixels()] if frames is not None and frames.frames else []
@@ -1826,7 +1864,9 @@ class VideoScene(MediaFileMixin, Scene):
                 self.display_mode.set_color_fit(fit)
                 self.display_mode.set_color_map(cmap)
                 if self._hw_palette is not None:
-                    _push_source_palette(self, self._hw_palette, sampled)
+                    with progress.creeping("palette", PALETTE_ESTIMATE_S):
+                        _push_source_palette(self, self._hw_palette, sampled)
+                    progress.complete("palette")
                     if c.hardware_palette_shots and self._hw_palette.follows_shots:
                         self._start_shot_pushes(self._hw_palette)
                 if fit is not None:
@@ -1872,7 +1912,7 @@ class VideoScene(MediaFileMixin, Scene):
                 # The last activation's writer outlived its stop (wedged on the
                 # link). The playlist does not catch a setup() raise, so this
                 # lap plays silent on the wall clock, like a failed pump install.
-                log.error("video: %s; playing %s silent", e, self.filepath)
+                log.error("video: %s; playing %s silent", e, media_log_name(self.filepath))
                 self._audio_set_aside, self.audio = self.audio, None
                 self.source.start(audio_push=None)
             else:
@@ -1881,7 +1921,12 @@ class VideoScene(MediaFileMixin, Scene):
                     audio_end=self.audio.end_input,
                     audio_epoch=self.audio.current_flush_epoch,
                 )
-                self.audio.start(hold=True, on_held_full=on_held_full)
+                with progress.creeping("audio-start", AUDIO_START_ESTIMATE_S):
+                    self.audio.start(
+                        hold=True,
+                        on_held_full=on_held_full,
+                        on_prefill=progress.reporter("audio-start"),
+                    )
                 self._audio_held = True
             progress.complete("audio-start")
         elif has_audio and self.preloads_to_reu:
@@ -1913,9 +1958,10 @@ class VideoScene(MediaFileMixin, Scene):
             # clock off it.
             self._audio_set_aside, self.audio = self.audio, None
             self.source.start(audio_push=None)
-        progress.finish()
         if self._shot_pusher is not None:
-            self._shot_pusher.wait_loaded(FIRST_SHOT_PALETTE_WAIT_S)
+            with progress.creeping("first-shot", FIRST_SHOT_ESTIMATE_S):
+                self._shot_pusher.wait_loaded(FIRST_SHOT_PALETTE_WAIT_S)
+        progress.finish()
         self._start_clocks()
         self._hold_since = time.monotonic()
 
@@ -2042,17 +2088,23 @@ class VideoScene(MediaFileMixin, Scene):
     def _setup_segments(self) -> list[tuple[str, float]]:
         """The SegmentedProgress weights for this scene's blocking setup
         steps: coarse relative costs, decided from config before the
-        container opens. Only prescan and upload report real denominators;
-        the rest jump to done via complete(), and a segment that never runs
-        (e.g. the file turns out to have no audio stream) is absorbed by
-        finish()."""
-        segments = [("open", 1.0)]
+        container opens. The peak scan, the prescan, the sampler's prefill and
+        the upload report real denominators; the rest creep on an estimate or jump to done via
+        complete(), and a segment that never runs (e.g. the file
+        turns out to have no audio stream) is absorbed by finish()."""
+        segments = [("open", 0.5)]
+        if self.audio is not None and not self.preloads_to_reu:
+            segments.append(("peak-scan", 6.0 if self.audio_url else 3.0))
         if self.display_mode is not None and (
             self._color.force_palette or self.pushes_hardware_palette
         ):
             segments.append(("prescan", 3.0))
+        if self.display_mode is not None and self.pushes_hardware_palette:
+            segments.append(("palette", 1.6))
+            if self._color.hardware_palette_shots:
+                segments.append(("first-shot", 2.0))
         if isinstance(self.audio, UltimateAudioSampler):
-            segments.append(("audio-start", 1.0))
+            segments.append(("audio-start", 2.5))
         elif self.audio is not None and self.preloads_to_reu:
             segments.extend((("encode", 1.0), ("upload", 4.0)))
         return segments

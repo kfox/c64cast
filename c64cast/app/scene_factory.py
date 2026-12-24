@@ -2701,6 +2701,32 @@ def _clean_scene_name(title: str) -> str:
     return " ".join(_CONTROL_CHARS.sub(" ", title).split())[:MAX_SCENE_NAME_CHARS]
 
 
+#: What would end a URL's entry in the playlist
+#: `c64cast.video.video.split_stream_playlist` writes it into.
+_PLAYLIST_ENTRY_END = re.compile(r'["\x00-\x1f\x7f]')
+
+
+def _check_stream_urls(spec: str, resolved: ResolvedMedia) -> None:
+    """Refuse a stream URL that must not reach FFmpeg. yt-dlp's come from the
+    remote site, for its generic extractor from the fetched page's own markup."""
+    split = resolved.audio_url is not None
+    for url in filter(None, (resolved.stream_url, resolved.audio_url)):
+        scheme = urlsplit(url).scheme.lower()
+        if scheme not in ("http", "https"):
+            # `resolve_file_spec`'s literal-path branch gates on the suffix alone, so a
+            # `file://` or `udp://` value would reach PyAV/ffmpeg, which honors both.
+            raise ValueError(
+                f"video: {redact_media_spec(spec)!r} resolved to a "
+                f"{scheme or 'scheme-less'} stream URL; only http/https "
+                "media streams are played."
+            )
+        if split and _PLAYLIST_ENTRY_END.search(url):
+            raise ValueError(
+                f"video: {redact_media_spec(spec)!r} resolved to a stream URL that is "
+                "not a valid URL: it contains a quote or a control character."
+            )
+
+
 def _resolve_video_source(
     s: SceneCfg,
 ) -> tuple[str, float | None, str | None, ResolvedMedia | None]:
@@ -2725,16 +2751,7 @@ def _resolve_video_source(
 
         log.info("video: resolving %s", redact_media_spec(s.file))
         resolved = resolve_video_url(s.file.strip())
-        stream_scheme = urlsplit(resolved.stream_url).scheme.lower()
-        if stream_scheme not in ("http", "https"):
-            # For the generic extractor the stream URL comes from the fetched page's own
-            # markup. `resolve_file_spec`'s literal-path branch gates on the suffix alone, so
-            # a `file://` or `udp://` value would reach PyAV/ffmpeg, which honors both.
-            raise ValueError(
-                f"video: {redact_media_spec(s.file)!r} resolved to a "
-                f"{stream_scheme or 'scheme-less'} stream URL; only http/https "
-                "media streams are played."
-            )
+        _check_stream_urls(s.file, resolved)
         file_spec = resolved.stream_url
         if start_s is None:
             start_s = resolved.start_s
@@ -2822,6 +2839,7 @@ def _build_video(ctx: _SceneBuildContext) -> Scene:
         setup_progress=cfg.video.setup_progress_bar,
         pixel_aspect=cfg.hardware.pixel_aspect,
         aspect_mode=s.aspect_mode,
+        audio_url=resolved.audio_url if resolved else None,
     )
     if url_title:
         scene.use_url_title(url_title)

@@ -1848,9 +1848,10 @@ def _probe_extras() -> list[Diagnostic]:
 
 
 def _probe_youtube_challenge_solver(install_hint: str) -> list[Diagnostic]:
-    """yt-dlp withholds YouTube's progressive formats, the ones URL playback
-    needs, unless the yt-dlp-ejs scripts and a JS runtime to run them are both
-    present."""
+    """YouTube links generally play from separate picture and sound streams,
+    which yt-dlp lists without solving YouTube's JS challenge. The combined
+    format, the fallback for a video that lacks such a pair, takes the
+    yt-dlp-ejs scripts and a JS runtime to run them."""
     out: list[Diagnostic] = []
     if importlib.util.find_spec("yt_dlp_ejs") is None:
         out.append(
@@ -1858,8 +1859,8 @@ def _probe_youtube_challenge_solver(install_hint: str) -> list[Diagnostic]:
                 level="warn",
                 category="extras",
                 subject="yt",
-                message="yt-dlp-ejs not installed: YouTube URLs fail with "
-                "'Requested format is not available'",
+                message="yt-dlp-ejs not installed: most YouTube links still play, but "
+                "one that needs the combined format fails",
                 hint=install_hint,
             )
         )
@@ -1870,7 +1871,8 @@ def _probe_youtube_challenge_solver(install_hint: str) -> list[Diagnostic]:
                 category="extras",
                 subject="yt",
                 message="no JavaScript runtime on PATH (deno, node, bun or qjs): "
-                "YouTube URLs fail with 'Requested format is not available'",
+                "most YouTube links still play, but one that needs the combined "
+                "format fails",
                 hint="install deno (https://deno.com) or Node.js",
             )
         )

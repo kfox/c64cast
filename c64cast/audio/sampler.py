@@ -905,6 +905,7 @@ class UltimateAudioSampler:
         *,
         hold: bool = False,
         on_held_full: Callable[[], None] | None = None,
+        on_prefill: Callable[[float], None] | None = None,
     ) -> None:
         """Prefill the ring with silence, prebuffer ``_prebuffer_target`` bytes
         of real PCM, then gate the looping channel on.
@@ -916,6 +917,7 @@ class UltimateAudioSampler:
         prebuffer, and a stop() while held leaves the channel off.
         ``on_held_full`` is called on the producer's thread, more than once,
         while a push waits for room that only the release will make.
+        ``on_prefill`` is told the fraction of the ring prefilled so far.
 
         Prefilling the whole ring with NEUTRAL guarantees the FPGA never reads
         uninitialized REU even under a startup jitter spike; the prebuffer seeds
@@ -934,7 +936,7 @@ class UltimateAudioSampler:
         self._refuse_if_writer_survives()
         if self._stopped:
             self.arm()
-        self._prefill_neutral()
+        self._prefill_neutral(on_prefill)
 
         prebuf = self._collect_prebuffer(self._prebuffer_target, prebuffer_timeout)
         # No deeper than the runtime lead: one oversized chunk would otherwise
@@ -1001,9 +1003,16 @@ class UltimateAudioSampler:
             self._lead_target / self.bps / self._actual_rate,
         )
 
-    def _prefill_neutral(self) -> None:
+    def _prefill_neutral(self, on_progress: Callable[[float], None] | None) -> None:
         silence = self._neutral_unit * (self.ring_size // self.bps)
-        self._confirm("ring prefill", lambda: self._write_wrapped(0, silence))
+
+        def prefill() -> None:
+            for at in range(0, len(silence), REU_WRITE_SLICE):
+                self._write_wrapped(at, silence[at : at + REU_WRITE_SLICE])
+                if on_progress is not None:
+                    on_progress(min(1.0, (at + REU_WRITE_SLICE) / len(silence)))
+
+        self._confirm("ring prefill", prefill)
 
     def _confirm(self, what: str, write: Callable[[], None]) -> None:
         """``write``, confirmed delivered (``delivery.write_confirmed``). One
