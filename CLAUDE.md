@@ -94,7 +94,16 @@ review caught.
 `.claude/worktrees/<name>` and with its own environment — call `EnterWorktree`
 with a `name` before the first edit, whether or not the change goes through
 `land`. Other sessions share the primary checkout, so HEAD can move under
-uncommitted work there. Three checks back this up:
+uncommitted work there.
+
+A session that coordinates several branches at once is the exception to
+`EnterWorktree`, never to the worktree: entering one stops its subagents from
+running git in any other. It stays in the primary checkout, creates each
+worktree with `git worktree add -b <branch> .claude/worktrees/<name>
+origin/main`, and works by absolute path. While a subagent is running in a
+worktree, nobody else changes it.
+
+Three checks back this up:
 
 - [`require-worktrees-in-checkout.py`](.claude/hooks/require-worktrees-in-checkout.py)
   refuses a `git worktree add` aimed anywhere else.

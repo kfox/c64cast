@@ -33,6 +33,12 @@ Never work on `main`, and never in the primary checkout — it is shared, and a
 `EnterWorktree` with a `name`, which lands it in `.claude/worktrees/<name>` on
 a branch of that name; skip this if the session is in a worktree already.
 
+A session landing several branches at once does not enter one, because that
+stops its subagents from running git in any other worktree. It creates each with
+`git worktree add -b <type>/<short-slug> .claude/worktrees/<name> origin/main`
+and runs the steps below by absolute path. To start a subagent on another
+worktree from inside one, call `ExitWorktree` with `keep` first.
+
 Then, from the worktree, confirm the branch and give it an environment of its
 own:
 
