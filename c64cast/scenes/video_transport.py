@@ -331,6 +331,13 @@ class VideoTransportControls:
             self.paused = False
         sc.osd.post("PLAY")
 
+    def shift_wall_clock(self, held_s: float) -> None:
+        """The whole scene stood still for ``held_s``. The resync path needs
+        nothing: it runs on the sink's clock, which stood still too."""
+        anchor = self.anchor
+        if self.touched and not self.resync and anchor.ref is not None:
+            self.anchor = anchor._replace(ref=anchor.ref + held_s)
+
     def toggle_pause(self) -> None:
         if not self.touched:
             self.pause()

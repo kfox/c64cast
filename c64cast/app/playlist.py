@@ -1649,8 +1649,9 @@ class Playlist:
         """Hold the current scene in place until the pause ends, or, for a
         scene that cannot be held, tear it down and idle the machine."""
         scene = self.current
+        paused_at = time.time()
         if scene is not None and self._freeze(scene):
-            self._hold_frozen(scene)
+            self._hold_frozen(scene, paused_at)
         else:
             self._pause_torn_down()
 
@@ -1675,9 +1676,8 @@ class Playlist:
             or (interrupt is not None and interrupt.is_set())
         )
 
-    def _hold_frozen(self, scene: Scene) -> None:
+    def _hold_frozen(self, scene: Scene, paused_at: float) -> None:
         self.log.info("paused %r", scene.name)
-        frozen_at = time.time()
         self.transport.end_toggled_holds()
         while not self._pause_ended():
             self.stop_event.wait(timeout=PAUSE_POLL_S)
@@ -1690,7 +1690,10 @@ class Playlist:
         if not dropped_next:
             self.log.info("resuming %r", scene.name)
             try:
-                scene.unfreeze(time.time() - frozen_at)
+                held_s = time.time() - paused_at
+                for overlay in getattr(scene, "overlays", ()):
+                    overlay.unfreeze(held_s)
+                scene.unfreeze(held_s)
             except Exception:
                 self.log.exception("unfreezing %r failed; ending it", scene.name)
                 scene.is_done = True
@@ -1699,11 +1702,11 @@ class Playlist:
 
     def _pause_torn_down(self) -> None:
         """Tear down the current scene, idle the machine, and wait until either
-        the resume signal fires (C= held N seconds) or stop fires.
+        the resume signal fires or stop fires.
 
         We do NOT advance self.index — the same scene picks back up after
         the next `_advance()` call when we leave this method."""
-        self.log.info("paused — hold Commodore key to resume")
+        self.log.info("paused — press the Commodore key to resume")
         self.drop_current()
         self._release_leaked_irq_if_owed()
         try:

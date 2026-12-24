@@ -47,13 +47,14 @@ class FakeApi:
             self._idx = 0
 
     def read_memory(self, address, length, timeout=1.0):
-        assert address == ADDR_MODIFIERS
-        assert length == 1
         with self._lock:
             b = self.script[min(self._idx, len(self.script) - 1)]
             if self._idx in self.writes_lost_after_read:
                 self.delivery_epoch += 1
             self._idx += 1
+        if address == ADDR_KB_BUFFER and b is not None:
+            b = bytes(ADDR_MODIFIERS - ADDR_KB_BUFFER) + b
+        assert b is None or len(b) == length
         return b
 
     # Never called by the poller; the Playlist's _safe_setup uses these.
@@ -118,9 +119,7 @@ class CommodoreKeyPollerTest(unittest.TestCase):
     def test_press_sets_pause_event(self):
         api = FakeApi()
         api.set_script([b"\x00", b"\x02", b"\x02"])  # released, then pressed
-        poller = CommodoreKeyPoller(
-            cast(Ultimate64API, api), poll_interval_s=0.01, hold_threshold_s=10.0
-        )
+        poller = CommodoreKeyPoller(cast(Ultimate64API, api), poll_interval_s=0.01)
         pause = threading.Event()
         resume = threading.Event()
         _drive_ticks(poller, 3, pause, resume)
@@ -138,36 +137,16 @@ class CommodoreKeyPollerTest(unittest.TestCase):
         _drive_ticks(poller, 2, pause, resume)
         self.assertTrue(pause.is_set())
 
-    def test_hold_while_paused_sets_resume(self):
+    def test_a_tap_pauses_and_the_next_tap_resumes(self):
         api = FakeApi()
-        api.set_script([b"\x02"])  # always pressed
-        pause = threading.Event()
-        pause.set()  # already paused
-        resume = threading.Event()
-        poller = CommodoreKeyPoller(
-            cast(Ultimate64API, api), poll_interval_s=0.02, hold_threshold_s=0.15
-        )
-        _drive_ticks(poller, 12, pause, resume)
-        self.assertTrue(resume.is_set(), "held-while-paused should set resume_event")
-
-    def test_release_resets_hold_timer(self):
-        api = FakeApi()
-        # Pressed for 5 ticks, released, then pressed again — must NOT resume
-        # because the hold timer reset on the release.
-        seq = ([b"\x02"] * 5) + ([b"\x00"] * 3) + ([b"\x02"] * 2)
-        api.set_script(seq)
-        pause = threading.Event()
-        pause.set()
-        resume = threading.Event()
-        poller = CommodoreKeyPoller(
-            cast(Ultimate64API, api), poll_interval_s=0.02, hold_threshold_s=0.30
-        )
-        # Driven on a virtual clock, one scripted sample per tick: the hold
-        # decision compares against wall-clock hold_threshold_s, so under a real
-        # poll thread on a loaded box the first five "pressed" ticks stretched
-        # past 300 ms and resume fired before the release sample was read.
-        _drive_ticks(poller, len(seq), pause, resume)
-        self.assertFalse(resume.is_set(), "release in the middle should reset the hold timer")
+        api.set_script([b"\x00"] + [b"\x02"] * 5 + [b"\x00"] * 2 + [b"\x02"] * 2)
+        pause, resume = threading.Event(), threading.Event()
+        poller = CommodoreKeyPoller(cast(Ultimate64API, api), poll_interval_s=0.1)
+        state = _drive_ticks(poller, 8, pause, resume)
+        self.assertTrue(pause.is_set())
+        self.assertFalse(resume.is_set(), "the press that paused also resumed")
+        _drive_ticks(poller, 2, pause, resume, state=state)
+        self.assertTrue(resume.is_set())
 
     def test_read_failure_does_not_trigger_pause(self):
         class BadApi(FakeApi):
@@ -429,20 +408,6 @@ class MenuInputTest(unittest.TestCase):
         self.assertTrue(menu_event.is_set(), "buffered SPACE should set menu_event")
         self.assertFalse(pause.is_set())
 
-    def test_no_buffer_read_when_menu_not_wired(self):
-        # menu_event None means the poller must never touch the keyboard
-        # buffer (read load stays $028D-only). Driven synchronously so a
-        # buffer read raises here instead of dying with the poll thread.
-        class ModOnlyApi(MenuKeyApi):
-            def read_memory(self, address, length, timeout=1.0):
-                assert address == ADDR_MODIFIERS, "must not read the buffer when menu unwired"
-                return super().read_memory(address, length, timeout)
-
-        api = ModOnlyApi()
-        poller = _menu_poller(api)
-        pause, resume = threading.Event(), threading.Event()
-        _drive_ticks(poller, 5, pause, resume)  # no menu params
-
     def test_no_buffer_read_when_not_eligible(self):
         # Menu wired but neither open nor eligible (a kernal-input launcher
         # scene): $00C6 is the launcher's own to watch, so the poller must not
@@ -543,14 +508,119 @@ class MenuInputTest(unittest.TestCase):
         self.assertEqual(list(nav), [KEYBUF.CRSR_DOWN], "exactly one nav event, not repeated")
 
 
+class KernalKeys:
+    """C64 RAM as the kernal keeps it: `type_key` queues a key as SCNKEY
+    does, at KEYD + NDX."""
+
+    def __init__(self) -> None:
+        self.ram = bytearray(0x400)
+        self.delivery_epoch = 0
+        self.reads: list[tuple[int, int]] = []
+
+    def type_key(self, code: int) -> None:
+        count = self.ram[ADDR_KB_BUFFER_LEN]
+        if count < 10:
+            self.ram[ADDR_KB_BUFFER + count] = code
+            self.ram[ADDR_KB_BUFFER_LEN] = count + 1
+
+    def read_memory(self, address, length, timeout=1.0):
+        self.reads.append((address, length))
+        return bytes(self.ram[address : address + length])
+
+    def write_memory(self, address, data_hex):
+        data = bytes.fromhex(data_hex)
+        start = int(address, 16)
+        self.ram[start : start + len(data)] = data
+
+
+class SpacePausesTest(unittest.TestCase):
+    """With no menu wired, SPACE is a pause key (#1031)."""
+
+    def setUp(self):
+        self.api = KernalKeys()
+        self.poller = CommodoreKeyPoller(cast(Ultimate64API, self.api), poll_interval_s=0.1)
+        self.pause, self.resume = threading.Event(), threading.Event()
+        self.state = keyboard_mod._KeyPollState()
+        self.clock = FrozenClock(_CLOCK_START_S, "monotonic")
+        with mock.patch.object(self.poller._poll, "start"):
+            self.poller.start(self.pause, self.resume)
+        self._tick(2)
+
+    def _tick(self, ticks: int = 1) -> None:
+        with mock.patch.object(keyboard_mod, "time", self.clock):
+            for _ in range(ticks):
+                self.poller._tick(self.state)
+                self.clock.advance(self.poller.poll_interval_s)
+
+    def test_a_tap_pauses_and_the_next_tap_resumes(self):
+        self.api.type_key(KEYBUF.SPACE)
+        self._tick(6)
+        self.assertTrue(self.pause.is_set())
+        self.assertFalse(self.resume.is_set())
+        self.api.type_key(KEYBUF.SPACE)
+        self._tick(2)
+        self.assertTrue(self.resume.is_set())
+
+    def test_a_held_space_is_one_press(self):
+        for _ in range(20):
+            self.api.type_key(KEYBUF.SPACE)
+            self._tick()
+        self.assertTrue(self.pause.is_set())
+        self.assertFalse(self.resume.is_set(), "the key's repeat undid the pause")
+
+    def test_other_keys_do_not_keep_space_out(self):
+        for _ in range(12):
+            self.api.type_key(ord("A"))
+            self._tick()
+        self.assertFalse(self.pause.is_set())
+        self.api.type_key(KEYBUF.SPACE)
+        self._tick(2)
+        self.assertTrue(self.pause.is_set())
+
+    def test_a_command_being_typed_is_left_in_the_buffer(self):
+        for code in b"RUN\r":
+            self.api.type_key(code)
+        self._tick(3)
+        self.assertEqual(self.api.ram[ADDR_KB_BUFFER_LEN], 4)
+
+    def test_a_space_typed_into_a_launched_program_is_not_a_press_after_it(self):
+        owned = threading.Event()
+        self.poller._program_owns_keyboard = owned
+        owned.set()
+        self._tick()
+        self.api.type_key(KEYBUF.SPACE)
+        self._tick(3)
+        owned.clear()
+        self._tick(4)
+        self.assertFalse(self.pause.is_set())
+        self.api.type_key(KEYBUF.SPACE)
+        self._tick(2)
+        self.assertTrue(self.pause.is_set())
+
+    def test_it_costs_no_read_of_its_own(self):
+        self.poller.watch_bytes(0x0334, 8)
+        self.api.reads.clear()
+        self.api.ram[0x0334] = 0x5A
+        self._tick(3)
+        self.assertEqual(self.api.reads, [(ADDR_KB_BUFFER, 0x033C - ADDR_KB_BUFFER)] * 3)
+        sample = self.poller.watched_since(0)
+        assert sample is not None
+        self.assertEqual(sample[1], b"\x5a" + bytes(7))
+
+    def test_a_space_seen_on_one_read_only_is_no_press(self):
+        self.api.ram[ADDR_KB_BUFFER] = KEYBUF.SPACE
+        self._tick()
+        self.api.ram[ADDR_KB_BUFFER] = 0
+        self._tick(3)
+        self.assertFalse(self.pause.is_set())
+
+
 class LaunchedProgramOwnsTheKeyboardTest(unittest.TestCase):
     """While a launcher scene runs, the program it started owns $028D: its
     bytes there mean nothing to the kernal's C=/CTRL/SHIFT bits (#829)."""
 
     def _poller(self, api):
-        return CommodoreKeyPoller(
-            cast(Ultimate64API, api), poll_interval_s=0.01, hold_threshold_s=0.05
-        )
+        return CommodoreKeyPoller(cast(Ultimate64API, api), poll_interval_s=0.01)
 
     def test_modifier_bytes_under_a_launched_program_neither_pause_skip_nor_cycle(self):
         api = FakeApi()
@@ -600,9 +670,9 @@ class LaunchedProgramOwnsTheKeyboardTest(unittest.TestCase):
             _drive_ticks(poller, 3, pause, resume, program_owns_keyboard=owned, state=state)
         self.assertTrue(pause.is_set(), "a C= press after the gate lifted was ignored")
 
-    def test_hold_to_resume_still_works_when_paused_under_a_launcher(self):
+    def test_a_press_resumes_a_pause_under_a_launcher(self):
         api = FakeApi()
-        api.set_script([b"\x02"])
+        api.set_script([b"\x00", b"\x02"])
         pause, resume = threading.Event(), threading.Event()
         pause.set()
         owned = threading.Event()

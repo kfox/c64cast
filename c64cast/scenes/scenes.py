@@ -742,6 +742,16 @@ class WebcamScene(Scene):
             )
         return True
 
+    def freeze(self) -> bool:
+        if self.audio:
+            self.audio.pause_output()
+        return True
+
+    def unfreeze(self, held_s: float) -> None:
+        self.start_time += held_s
+        if self.audio:
+            self.audio.resume_output()
+
     def teardown(self) -> None:
         fp, self._rolling_fp = self._rolling_fp, None
         steps: list[tuple[str, Callable[[], object]]] = [("base teardown", super().teardown)]
@@ -1028,6 +1038,16 @@ class BlankScene(Scene):
                 raise
             return False
         return active
+
+    def freeze(self) -> bool:
+        if self.audio:
+            self.audio.pause_output()
+        return True
+
+    def unfreeze(self, held_s: float) -> None:
+        self.start_time += held_s
+        if self.audio:
+            self.audio.resume_output()
 
     def teardown(self) -> None:
         super().teardown()
@@ -1507,6 +1527,13 @@ class SlideshowScene(MediaFileMixin, Scene):
     def pushes_hardware_palette(self) -> bool:
         """Whether setting this scene up pushes colors of its own."""
         return _scene_hardware_palette(self.api, self._color, self.display_mode) is not None
+
+    def freeze(self) -> bool:
+        return True
+
+    def unfreeze(self, held_s: float) -> None:
+        self.start_time += held_s
+        self._image_start += held_s
 
     def teardown(self) -> None:
         control, self._hw_palette = self._hw_palette, None
@@ -2253,6 +2280,25 @@ class VideoScene(MediaFileMixin, Scene):
         running = self._first_frame_shown and not self.transport.paused
         self._playing_since = now if running else None
         return self._played_s
+
+    def freeze(self) -> bool:
+        # A start still held has no place to stop at, and the decoder filling
+        # the queue would release it in the middle of the pause.
+        self.release_audio_hold()
+        if self.audio:
+            self.audio.pause_output()
+        return True
+
+    def unfreeze(self, held_s: float) -> None:
+        self.transport.shift_wall_clock(held_s)
+        self.wall_start_time += held_s
+        self._hold_since += held_s
+        self._follow_start += held_s
+        self._drain_marks.clear()
+        if self._playing_since is not None:
+            self._playing_since += held_s
+        if self.audio:
+            self.audio.resume_output()
 
     def process_frame(self, current_time: float) -> bool:
         # Plays on past duration_s for as long as a busy overlay holds the

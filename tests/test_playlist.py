@@ -2148,6 +2148,13 @@ class FreezeInPlaceTest(unittest.TestCase):
         self.assertFalse(pl.pause_event.is_set())
         self.assertFalse(pl.resume_event.is_set())
 
+    def test_the_overlays_are_told_how_long_they_were_held(self):
+        pl, scene, _ = self._paused(lambda pl: pl.resume_event.set())
+        overlay = mock.Mock()
+        scene.overlays = [overlay]
+        pl._handle_pause()
+        overlay.unfreeze.assert_called_once_with(scene.held[0])
+
     def test_a_skip_or_a_jump_ends_the_pause(self):
         requests: list[Callable[[Playlist], None]] = [
             lambda pl: pl.skip_event.set(),
@@ -2202,7 +2209,7 @@ class FreezeInPlaceTest(unittest.TestCase):
             pl.pause_event.set()
             return deadline
 
-        def hold(held: Any) -> None:
+        def hold(held: Any, paused_at: float) -> None:
             holds.append("ended at once" if pl._pause_ended() else "held")
             pl.stop_event.set()
 

@@ -295,6 +295,10 @@ class BigTextOverlay(Overlay):
         self._mask_cache[msg_idx] = bits
         return bits
 
+    def unfreeze(self, held_s: float) -> None:
+        self.start_time += held_s
+        self._msg_start_t += held_s
+
     def setup(self, api, scene):
         self.start_time = time.time()
         self._msg_idx = -1

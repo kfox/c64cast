@@ -387,10 +387,11 @@ class MicAudioSource:
         run_teardown_steps(log, type(self).__name__, steps)
 
     def freeze(self) -> bool:
-        return False
+        self._audio.pause_output()
+        return True
 
     def unfreeze(self, held_s: float) -> None:
-        pass
+        self._audio.resume_output()
 
     def position_seconds(self) -> float | None:
         return None
@@ -506,6 +507,8 @@ class AudioFileSource:
         # Set once `finished` has logged that the lag cap ended the scene, so
         # the playlist's polling logs it once per decode.
         self._lag_cap_logged = False
+        # (when the current freeze began, seconds frozen before it)
+        self._pause: tuple[float | None, float] = (None, 0.0)
         # The DAC drain the last activation followed: the next starts from it
         # rather than playing its first window slow, and predicts none once
         # one was measured. Decode thread only.
@@ -600,6 +603,7 @@ class AudioFileSource:
         self._stop.clear()
         self._end = None
         self._lag_cap_logged = False
+        self._pause = (None, 0.0)
         self._start_features()
         if self._is_sampler:
             # The sampler is reused by every activation of this scene, so it is
@@ -837,7 +841,7 @@ class AudioFileSource:
         before = follower.scale
         halted = self._halted_s() if follower.predicting else None
         retuned = follower.observe(
-            time.monotonic(), self._audio.position_seconds() or 0.0, trust, halted
+            self._now(), self._audio.position_seconds() or 0.0, trust, halted
         )
         if retuned is not None and not follower.measured:
             log.info(
@@ -916,7 +920,7 @@ class AudioFileSource:
         played = self._audio.position_seconds() or 0.0
         lag = self._content_lag()
         played = min(max(played, 0.0), length + lag)
-        self._end = (length, time.monotonic() + (length - played) + self._DRAIN_GRACE_S, lag)
+        self._end = (length, self._now() + (length - played) + self._DRAIN_GRACE_S, lag)
 
     def _content_lag(self) -> float:
         """How far the sink plays its audio behind its clock: a sampler's
@@ -949,7 +953,7 @@ class AudioFileSource:
         if self._heard_seconds() >= length - 1e-3:
             return True
         counted = min(lag, lag_at_end + self._MAX_COUNTED_LAG_S)
-        if time.monotonic() < deadline + counted:
+        if self._now() < deadline + counted:
             return False
         if lag > counted and not self._lag_cap_logged:
             self._lag_cap_logged = True
@@ -993,10 +997,21 @@ class AudioFileSource:
             self._thread = None
 
     def freeze(self) -> bool:
-        return False
+        self._audio.pause_output()
+        self._pause = (time.monotonic(), self._pause[1])
+        return True
 
     def unfreeze(self, held_s: float) -> None:
-        pass
+        self._audio.resume_output()
+        frozen_at, held = self._pause
+        if frozen_at is not None:
+            self._pause = (None, held + time.monotonic() - frozen_at)
+
+    def _now(self) -> float:
+        """The monotonic clock, less the time spent frozen: what the sink's
+        clock is compared with."""
+        frozen_at, held = self._pause
+        return (time.monotonic() if frozen_at is None else frozen_at) - held
 
     def position_seconds(self) -> float | None:
         # The consumer clock, for the protocol. The scene ends on `finished`.

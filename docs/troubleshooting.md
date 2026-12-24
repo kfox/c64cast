@@ -357,8 +357,9 @@ values would alias badly, so the field is an int.
 
 ### "Pressing the Commodore key does nothing"
 
-The C= → pause path needs the kernal IRQ to be running because it
-reads `$028D` which is only updated by the kernal keyboard scan. If
+C= and SPACE need the kernal IRQ to be running, because the kernal's
+keyboard scan is what fills in the bytes c64cast reads for them (`$028D`
+and the keyboard buffer at `$0277`). If
 some scene installed an IRQ handler at `$0314` and didn't chain back
 to `$EA31` on the way out, `$028D` stops updating and pause/skip stop
 responding mid-scene.

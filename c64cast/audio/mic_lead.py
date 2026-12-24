@@ -484,6 +484,7 @@ class MicLeadServo:
         self.reanchors = 0
         self.reanchors_dropped = 0
         self.open_loop_spells = 0
+        self.paused = False
 
     def start(self) -> None:
         self._thread = threading.Thread(target=self._run, name="mic-lead-servo", daemon=True)
@@ -516,6 +517,9 @@ class MicLeadServo:
 
     def _run(self) -> None:
         while not self._stop.wait(self._next_wait()):
+            if self.paused:
+                self._last_pump = None
+                continue
             try:
                 ring = self.tick()
             except Exception:

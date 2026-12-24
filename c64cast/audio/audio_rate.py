@@ -47,6 +47,8 @@ from c64cast.hw.c64 import (
 )
 
 from .audio_handlers import (
+    CIA2_CRA_STOP,
+    CIA2_ICR_DISABLE_ALL,
     CIA2_ICR_ENABLE_TIMER_A_NMI,
     CIA2_TIMER_A_CONTINUOUS,
     NMI_ARM_MAX_ATTEMPTS,
@@ -357,6 +359,20 @@ class NmiTimer:
         self.latch = latch
         self._note_armed(latch)
         self.started = True
+        self._arm_verified(latch)
+
+    def pause(self) -> None:
+        """Stop the consumer where it is in the ring; `resume` carries on."""
+        api = self._st.api
+        api.write_regs(f"{CIA2.ICR:04X}", CIA2_ICR_DISABLE_ALL, CIA2_CRA_STOP)
+        api.note_nmi_consumer(False)
+
+    def resume(self) -> None:
+        """Start a paused consumer again, at the latch it was running at."""
+        self._arm_verified(self.latch)
+
+    def _arm_verified(self, latch: int) -> None:
+        """Arm at ``latch``, again until the read pointer is seen to move."""
         before = self._st.read_consumer_ptr()
         if before is None:
             # Unverifiable without R, so retrying would just arm N times blind.
@@ -790,8 +806,15 @@ class RateServo:
         adaptive loop's warm-up gate re-arms so it does not steer on the
         post-stall transient."""
         self.ring_lead = float(ring_lead)
+        self.note_consumer_restart()
+
+    def note_consumer_restart(self) -> None:
+        """R stood still for a while: the interval across that says nothing
+        about its rate or its health."""
         self.last_r_addr = -1
         self.last_r_time = 0.0
+        self.last_r_reading = -1
+        self.r_stall_chunks = 0
         self.note_disturbance()
 
     def reset_health_window(self) -> None:

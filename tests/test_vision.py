@@ -293,6 +293,13 @@ class VisionControllerTest(unittest.TestCase):
         _drive_ticks(ctl, 15, pause, resume)
         self.assertTrue(resume.is_set(), "sustained pinch while paused should resume")
 
+    def test_the_pinch_that_paused_does_not_resume_while_it_is_held(self):
+        ctl = _controller([pinch()], hold_threshold_s=0.05)
+        pause, resume = threading.Event(), threading.Event()
+        _drive_ticks(ctl, 40, pause, resume)
+        self.assertTrue(pause.is_set())
+        self.assertFalse(resume.is_set())
+
     def test_a_pinch_held_through_its_resume_does_not_pause_again(self):
         # Paused from another surface, so the controller has no pose of its own
         # on record. The resume takes the playlist a reset and a clear loop, and

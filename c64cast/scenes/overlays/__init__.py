@@ -152,6 +152,10 @@ class Overlay:
     def setup(self, api: C64Backend, scene: Scene) -> None:
         pass
 
+    def unfreeze(self, held_s: float) -> None:
+        """The scene was held in place for `held_s`; an overlay timed from a
+        moment of its own moves that moment on by as much."""
+
     def is_busy(self) -> bool:
         """Return True if this overlay is mid-operation and the Playlist
         should defer auto-advancing the scene (e.g. a long scrolling

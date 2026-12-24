@@ -511,7 +511,7 @@
         "hold_threshold_s": {
           "type": "number",
           "description": "Seconds a pinch must be held while paused to resume.",
-          "default": 3.0
+          "default": 1.0
         },
         "mirror": {
           "type": "boolean",

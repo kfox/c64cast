@@ -603,6 +603,16 @@ The cache's key, `NmiTimer.mode`, is the opposite case: `reset_after_stop` clear
 
 Unaffected: the U64's default video path uses the off-bus Ultimate Audio sampler, which never writes `$D418` and takes its pitch from `sampler_clock_hz`.
 
+### `pause_output()` / `resume_output()` — stopping in place
+
+Stop the sound and `position_seconds()` where they are, and carry on from the same sample; the sampler has the same pair. `flush(silence_output=True)`, the transport's pause, was no use here: it drops what is queued and resumes with a seek, which a live stream or a staged REU track cannot do. With the clock itself standing still, everything slaved to it stands still too, and a decoder parks on the full queue.
+
+- **Host-fed ring.** The worker does it, between two chunks, since a chunk landing after the consumer stopped would move the clock. It stops CIA #2 with the ring full of lead, waits, arms again at the same latch and shifts its write schedule and the landing clock by the time it stood still. The rate servo starts a new measurement (`note_consumer_restart`), as the pause would read as a stalled reader.
+- **REU pump.** The pump's IRQ is the machine's IRQ, and stopping that would stop the keyboard scan that sees the resuming key. So the IRQ stays up and the pump is taken off it: `$0314` goes back to the kernal, or, behind a bank-swap dispatcher that owns the vector, the pump body's first byte at `$C180` becomes an RTS. Its REC registers or source trackers keep their place.
+- **Live input.** The microphone callbacks drop what they capture while paused. The mic lead servo holds, as the pump's rate would read as zero.
+
+The sampler's voice can only start at the beginning of its ring, so its resume writes the audio still ahead of the read head there and gates on. When the link loses that, the clock runs on and the writer's restart path brings the channel back.
+
 ### `position_seconds()`
 
 **Held starts.** `start_for_external_source(hold=True)` primes the ring and parks the worker just before `nmi.start`; `start_for_reu_staged(hold=True)` does everything up to the CIA #2 arm and keeps that step in `_pending_arm`. `release_hold()` lets the worker go or runs the arm, and `position_seconds()` reads 0 until then (the REU branch returns 0 while `_pending_arm` is set; the host-DMA branch already reads 0 before the consumer starts). A push that finds the queue full, of samples or of blobs, with the worker parked calls `on_held_full` on the producer's thread, as the sampler's does while its `start(hold=True)` is held, for a scene waiting on something the stopped demuxer would have to deliver ([video-color.md](video-color.md)). The push's drop deadline counts from the release: run through the hold, it dropped the sound the demuxer read meanwhile, 5-12 pushes (95-225 ms) on a C64 Ultimate, which puts the rest that much ahead of the picture (#981). `stop()` clears the hold and the pending arm. The REU pump counts as armed (`_reu_pump_armed`) from the held start, so `cut()`/`flush()` and `stop()` take their pump branches; a PumpInstallError from the deferred arm clears it again.
