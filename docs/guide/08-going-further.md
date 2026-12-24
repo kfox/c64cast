@@ -460,11 +460,18 @@ The mouse is on control port 1, so keep any `joystick` mappings on port 2.
 MIDI is not the only way in.
 
 **The Commodore's own keyboard works.** With no extra configuration, the
-Commodore key pauses and resumes, <kbd>CTRL</kbd> skips to the next scene,
-and <kbd>SHIFT</kbd> cycles the current scene's style — except under a
-`launcher` scene, where the keyboard belongs to the game. Pressing
-<kbd>SPACE</kbd> opens a menu on the Commodore itself for adjusting the
-running scene, which is a pleasing thing to demonstrate.
+Commodore key pauses the show and a second tap resumes it, <kbd>CTRL</kbd>
+skips to the next scene, and <kbd>SHIFT</kbd> cycles the current scene's
+style — except under a `launcher` scene, where the keyboard belongs to the
+game. <kbd>SPACE</kbd> pauses and resumes too, unless you turn on the
+`[menu]` section: then it opens a menu on the Commodore itself for adjusting
+the running scene, which is a pleasing thing to demonstrate.
+
+A pause freezes the picture and the sound where they are, and resuming picks
+up from the same moment. SID, MIDI, ASID and `launcher` scenes cannot be held
+that way yet: pausing one stops it and clears the screen, and resuming starts
+it again. On an Ultimate, resume one of those with the Commodore key;
+<kbd>SPACE</kbd> does nothing there.
 
 **A small web service** can be enabled with the `[control]` section,
 offering endpoints to pause, resume, skip and reload. It is the practical

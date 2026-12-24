@@ -554,6 +554,19 @@ class Scene:
     def process_frame(self, current_time: float) -> bool:
         raise NotImplementedError
 
+    def freeze(self) -> bool:
+        """Silence the sound and stop whatever advances the scene off the
+        render thread, for a pause. The playlist renders nothing until
+        `unfreeze`, so the picture holds by itself. False, having changed
+        nothing, when this scene cannot be held in place. A frozen scene may
+        be torn down without an `unfreeze`."""
+        return False
+
+    def unfreeze(self, held_s: float) -> None:
+        """Carry on from where `freeze` stopped, `held_s` seconds later: move
+        every wall-clock reference the scene keeps forward by that much."""
+        raise NotImplementedError
+
     def teardown(self) -> None:
         # First, so a subclass's audio.stop() latency does not land on top of a
         # raster IRQ the mode still has hooked at $0314 (a hires or mhires mode
@@ -728,6 +741,16 @@ class WebcamScene(Scene):
                 self.display_mode, self.api, img, self.overlays, current_time, self
             )
         return True
+
+    def freeze(self) -> bool:
+        if self.audio:
+            self.audio.pause_output()
+        return True
+
+    def unfreeze(self, held_s: float) -> None:
+        self.start_time += held_s
+        if self.audio:
+            self.audio.resume_output()
 
     def teardown(self) -> None:
         fp, self._rolling_fp = self._rolling_fp, None
@@ -911,6 +934,13 @@ class SourceScene(Scene):
     def features(self) -> MusicModulation | None:
         return self.audio_source.features()
 
+    def freeze(self) -> bool:
+        return self.audio_source.freeze()
+
+    def unfreeze(self, held_s: float) -> None:
+        self.start_time += held_s
+        self.audio_source.unfreeze(held_s)
+
     def play_next_file(self) -> bool:
         if not getattr(self.audio_source, "has_other_files", False):
             return False
@@ -1008,6 +1038,16 @@ class BlankScene(Scene):
                 raise
             return False
         return active
+
+    def freeze(self) -> bool:
+        if self.audio:
+            self.audio.pause_output()
+        return True
+
+    def unfreeze(self, held_s: float) -> None:
+        self.start_time += held_s
+        if self.audio:
+            self.audio.resume_output()
 
     def teardown(self) -> None:
         super().teardown()
@@ -1487,6 +1527,13 @@ class SlideshowScene(MediaFileMixin, Scene):
     def pushes_hardware_palette(self) -> bool:
         """Whether setting this scene up pushes colors of its own."""
         return _scene_hardware_palette(self.api, self._color, self.display_mode) is not None
+
+    def freeze(self) -> bool:
+        return True
+
+    def unfreeze(self, held_s: float) -> None:
+        self.start_time += held_s
+        self._image_start += held_s
 
     def teardown(self) -> None:
         control, self._hw_palette = self._hw_palette, None
@@ -2233,6 +2280,25 @@ class VideoScene(MediaFileMixin, Scene):
         running = self._first_frame_shown and not self.transport.paused
         self._playing_since = now if running else None
         return self._played_s
+
+    def freeze(self) -> bool:
+        # A start still held has no place to stop at, and the decoder filling
+        # the queue would release it in the middle of the pause.
+        self.release_audio_hold()
+        if self.audio:
+            self.audio.pause_output()
+        return True
+
+    def unfreeze(self, held_s: float) -> None:
+        self.transport.shift_wall_clock(held_s)
+        self.wall_start_time += held_s
+        self._hold_since += held_s
+        self._follow_start += held_s
+        self._drain_marks.clear()
+        if self._playing_since is not None:
+            self._playing_since += held_s
+        if self.audio:
+            self.audio.resume_output()
 
     def process_frame(self, current_time: float) -> bool:
         # Plays on past duration_s for as long as a busy overlay holds the

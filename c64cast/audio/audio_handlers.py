@@ -291,6 +291,7 @@ BACKPRESSURE_SPIN_S = 0.005  # sleep between full-queue retries
 # How long stop() waits for the worker to leave its loop. A chunk period is
 # ~85 ms at the default; what this bounds is a ring write on a stalled link.
 WORKER_JOIN_TIMEOUT_S = 1.0
+PAUSE_PARK_TIMEOUT_S = 1.0  # the same bound, for a pause
 
 # The widest window get_recent_samples returns to FFT-based overlays. ~170 ms
 # at 12 kHz, giving a usable FFT down to ~45 Hz.
@@ -869,7 +870,7 @@ assert len(_TRACKED_PUMP_BODY) == 104, (
 _TRACKED_PUMP_BODY_CHUNK_OFFSETS = (1, 6, 50, 58, 75, 83)
 _assert_chunk_offsets(_TRACKED_PUMP_BODY, _TRACKED_PUMP_BODY_CHUNK_OFFSETS, "_TRACKED_PUMP_BODY")
 
-_RTS = 0x60
+RTS_OPCODE = 0x60
 
 # The tracked pump as an RTS-ending subroutine at $C180. Two variants, one
 # body; AudioStreamer.start_for_reu_staged uploads the one
@@ -907,12 +908,12 @@ _RTS = 0x60
 # $C180 is the address the chunked dispatcher in modes_irq.py JSRs, so the
 # subroutine cannot move, and it must end below the $C200 tracker.
 REU_PUMP_BODY_SUBROUTINE_ADDR = 0xC180
-REU_PUMP_BODY_SUBROUTINE = _TRACKED_PUMP_BODY + bytes([_RTS])
+REU_PUMP_BODY_SUBROUTINE = _TRACKED_PUMP_BODY + bytes([RTS_OPCODE])
 REU_PUMP_BODY_SUBROUTINE_CHUNK_OFFSETS = _TRACKED_PUMP_BODY_CHUNK_OFFSETS
 
 _TRACKED_GOVERNOR_PREFIX = _governor_test(
     _TRK_DST_HI_ADDR,  # write head vs R_hi
-    bytes([_RTS]),  # skip: return to the caller
+    bytes([RTS_OPCODE]),  # skip: return to the caller
 )
 _JMP_GOVERNOR_TEST = bytes(
     [0x4C, REU_PUMP_BODY_SUBROUTINE_ADDR & 0xFF, (REU_PUMP_BODY_SUBROUTINE_ADDR >> 8) & 0xFF]
@@ -928,7 +929,7 @@ _assert_chunk_offsets(
     REU_PUMP_BODY_SUBROUTINE_GOVERNOR_CHUNK_OFFSETS,
     "REU_PUMP_BODY_SUBROUTINE_GOVERNOR",
 )
-assert REU_PUMP_BODY_SUBROUTINE[-1] == _RTS, "subroutine must end with RTS"
+assert REU_PUMP_BODY_SUBROUTINE[-1] == RTS_OPCODE, "subroutine must end with RTS"
 for _sub in (REU_PUMP_BODY_SUBROUTINE, REU_PUMP_BODY_SUBROUTINE_GOVERNOR):
     assert REU_PUMP_BODY_SUBROUTINE_ADDR + len(_sub) <= REU_AUDIO_SRC_TRACKER_ADDR, (
         "pump-body subroutine overruns the $C200 tracker"
@@ -1118,7 +1119,7 @@ _MIC_SRC_WRAP = bytes(
 assert _MIC_SRC_WRAP[5] == 0x90 and _MIC_SRC_WRAP[6] == len(_MIC_SRC_WRAP) - 7, (
     "_MIC_SRC_WRAP changed — its BCC must still land on the RTS behind it."
 )
-REU_MIC_PUMP_BODY_SUBROUTINE = _TRACKED_PUMP_BODY + _MIC_SRC_WRAP + bytes([_RTS])
+REU_MIC_PUMP_BODY_SUBROUTINE = _TRACKED_PUMP_BODY + _MIC_SRC_WRAP + bytes([RTS_OPCODE])
 REU_MIC_PUMP_BODY_SUBROUTINE_CHUNK_OFFSETS = _TRACKED_PUMP_BODY_CHUNK_OFFSETS
 _assert_chunk_offsets(
     REU_MIC_PUMP_BODY_SUBROUTINE,

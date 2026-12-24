@@ -20,27 +20,35 @@ arrives on all of them.
 The one input that comes from the Commodore itself. c64cast polls the kernal's
 keyboard scratch bytes ten times a second — which is why the BASIC program of
 Chapter 5 has to keep running underneath every scene — and reads three
-modifiers, plus <kbd>SPACE</kbd> when the on-C64 menu is enabled:
+modifiers, plus <kbd>SPACE</kbd>:
 
 | Key | While running | While paused |
 |---|---|---|
-| <kbd>C=</kbd> | Pause: the scene tears down and the machine idles | Held for 3 s, resume |
+| <kbd>C=</kbd> | Pause | Resume |
 | <kbd>CTRL</kbd> | Skip to the next scene, or to another file of the only scene | Nothing |
 | <kbd>SHIFT</kbd> | Cycle the style of the scene, the display mode and every overlay | Nothing |
-| <kbd>SPACE</kbd> | Open the on-C64 menu, with `[menu].enabled` | Nothing |
+| <kbd>SPACE</kbd> | Pause | Resume |
+| <kbd>SPACE</kbd>, with `[menu].enabled` | Open the on-C64 menu | Nothing |
+
+A pause, wherever it comes from, holds the scene in place: the picture stays up,
+the sound stops, and a resume carries on from the same moment. Skipping, jumping
+to a scene or reloading ends it. SID, MIDI, ASID and `launcher` scenes cannot be
+held yet. A pause tears one of those down and idles the machine, and the resume
+sets it up again from its start. On an Ultimate, only C= resumes one of those from
+the keyboard, not <kbd>SPACE</kbd>.
 
 Chords are resolved rather than combined. C= and CTRL in the same tick means
 pause, with the skip dropped; SHIFT held alongside either is ignored, because a
 thumb resting on shift while reaching for pause should not also change the look.
 
 A failed read is treated as "could not tell" rather than as "not pressed", so a
-dropped packet never phantom-resets a held-key timer.
+dropped packet never looks like a key being let go and pressed again.
 
-While a `launcher` scene runs, the three modifiers do nothing at all and the
+While a `launcher` scene runs, these keys do nothing at all and the
 poll stops reading: the launched program owns the keyboard, and what it keeps in
 those scratch bytes is its own. The idle timeout, `max_duration_s`, MIDI and the
-web console still end or skip the scene, and a pause they start still resumes
-on a 3-second C= hold, because the pause hands the machine back to the kernal.
+web console still end or skip the scene, and C= still ends a pause
+they start, because the pause hands the machine back to the kernal.
 
 What SHIFT cycles is each surface's own business, and each returns a label that
 lands in one log line: the PETSCII styles rotate, a waveform scene advances to
@@ -56,7 +64,8 @@ closed with SPACE again. Changes apply live, so the screen behind the panel is
 the preview.
 
 While the menu is open the C= / CTRL / SHIFT controls are suspended and the
-cursor keys drive the menu instead. On exit with unsaved changes,
+cursor keys drive the menu instead, except that C= still ends a pause started
+from somewhere else. On exit with unsaved changes,
 `prompt_to_save` decides whether you are offered the chance to write them back
 into the configuration you launched from; `false` applies them to the running
 scene and never persists, which is what a convention stand wants.

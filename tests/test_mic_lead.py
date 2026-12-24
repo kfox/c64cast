@@ -7,6 +7,7 @@ tick by tick without the thread. The shaper is checked on synthetic tones."""
 from __future__ import annotations
 
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -827,6 +828,18 @@ class MicLeadOpenLoopTest(unittest.TestCase):
 
 
 class MicLeadThreadTest(unittest.TestCase):
+    def test_a_paused_servo_measures_nothing(self):
+        servo = ml.MicLeadServo(read_memory=mock.Mock(), write_pos=lambda: 0, sample_rate=RATE)
+        servo._last_pump = (100, 0.0)
+        servo.paused = True
+        with (
+            mock.patch.object(servo, "_stop", mock.Mock(wait=mock.Mock(side_effect=[False, True]))),
+            mock.patch.object(servo, "tick") as tick,
+        ):
+            servo._run()
+        tick.assert_not_called()
+        self.assertIsNone(servo._last_pump, "the pump's rate would be read across the pause")
+
     def test_stop_joins_the_thread(self):
         rig = _Rig(drift=0.0)
         servo = ml.MicLeadServo(

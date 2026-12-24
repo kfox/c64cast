@@ -454,7 +454,7 @@ min_detection_confidence = 0.7
 | **`enabled`**<br>*Type:* `bool`<br>*Default:* `False` | Enable webcam hand-gesture control (pinch=pause/resume, swipe=skip, open-hand=cycle). Needs the 'vision' extra. |
 | **`gesture_cooldown_s`**<br>*Type:* `float`<br>*Default:* `1.0` | Minimum seconds between fired gesture events (debounce). |
 | **`gesture_dwell_s`**<br>*Type:* `float`<br>*Default:* `0.4` | Seconds a pose (pinch / open hand) must be held STILL before it fires (0 = first frame). With the stillness gate this rejects busy/moving hands and poses passing through on the way to a swipe. Swipe (motion) ignores it. |
-| **`hold_threshold_s`**<br>*Type:* `float`<br>*Default:* `3.0` | Seconds a pinch must be held while paused to resume. |
+| **`hold_threshold_s`**<br>*Type:* `float`<br>*Default:* `1.0` | Seconds a pinch must be held while paused to resume. |
 | **`min_detection_confidence`**<br>*Type:* `float`<br>*Default:* `0.7` | Minimum confidence to detect a hand (0..1). Raise it if your torso/face occasionally register as a phantom hand. |
 | **`min_tracking_confidence`**<br>*Type:* `float`<br>*Default:* `0.5` | Minimum confidence to keep tracking a hand across frames (0..1). |
 | **`mirror`**<br>*Type:* `bool`<br>*Default:* `True` | Mirror the frame before tracking so swipe direction matches the mirrored webcam view. |

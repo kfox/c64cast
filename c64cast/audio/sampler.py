@@ -132,6 +132,7 @@ FLUSH_GUARD_S = 0.15
 WRITER_BACKOFF_MIN_S = 0.02
 WRITER_BACKOFF_MAX_S = 0.5
 WRITER_GIVE_UP_S = 10.0
+PAUSED_POLL_S = 0.01
 
 # Audio is anchored to the read-head clock, so a chunk whose slot has passed
 # is dropped. A producer catching up after a stall drops only for a moment; one
@@ -633,6 +634,8 @@ class UltimateAudioSampler:
         self._gate_off_landed_once = False
 
         self._gate_time = 0.0
+        # The read head's age, in seconds, while pause_output() holds it.
+        self._paused_at: float | None = None
         self._held = False
         self._on_held_full: Callable[[], None] | None = None
         # Absolute byte positions (the read head is (monotonic - gate) * rate).
@@ -1132,8 +1135,11 @@ class UltimateAudioSampler:
     def _read_consumed_bytes(self) -> int:
         if not self._running:
             return 0
-        elapsed = time.monotonic() - self._gate_time
-        return int(elapsed * self._actual_rate) * self.bps
+        return int(self._gate_age() * self._actual_rate) * self.bps
+
+    def _gate_age(self) -> float:
+        paused_at = self._paused_at
+        return time.monotonic() - self._gate_time if paused_at is None else paused_at
 
     def _volume_landed(self, value: int, send: Callable[[], None]) -> bool:
         """``send``, which writes channel volume ``value``, and whether the
@@ -1341,6 +1347,9 @@ class UltimateAudioSampler:
         failing_since: float | None = None
         backoff = 0.0
         while self._is_current(gen):
+            if self._paused_at is not None:
+                time.sleep(PAUSED_POLL_S)
+                continue
             try:
                 wrote = self._recover(gen) if self._failed else self._writer_step(gen)
             except Exception as e:
@@ -1772,46 +1781,12 @@ class UltimateAudioSampler:
         where a register write is lost quietly and its flush logs a warning,
         one per retry for as long as the outage lasts."""
         with self._gate_lock:
-            if not self._is_current(gen):
+            if self._paused_at is not None or not self._is_current(gen):
                 return False
-            with self._io_lock:
-                mark = self.api.write_loss_mark()
-                fresh = self._lead_target
-                self._write_wrapped(0, self._neutral_unit * (fresh // self.bps))
-                # `finished` is left only through a gate-off; the next gate-on
-                # starts the channel from offset 0.
-                self._program_ring(length=fresh if self._uses_deadline else self.ring_size)
-                # Read before the gate-on goes out, not after its flush: the
-                # FPGA then runs behind the read head by the gate-on's send
-                # rather than ahead of it by the round trip, where a slow link
-                # let it reach the deadline unseen and stop with a refresh
-                # still taken as on time. Read before the gate-off, the lag
-                # took in the register flush too, a redial after an outage
-                # among it, and the sound played that much behind the picture.
-                phase = self._read_consumed_bytes()
-                try:
-                    self._send_gate_on(0 if self._output_silenced else self._volume)
-                finally:
-                    # stop() cleared it after the generation check above, and
-                    # its gate-off may have gone out ahead of this gate-on,
-                    # which a flush that raises (a redial) has still sent.
-                    stopped = not self._running
-                    if stopped:
-                        gate_off(self.api, self.channel)
-                if stopped:
-                    return False
-                if self.api.writes_lost_since(mark):
-                    raise _WritesLost("the link lost the channel restart")
-                self._ring_phase = phase
-                self._written = phase + fresh
-                self._deadline = phase + fresh if self._uses_deadline else None
-                self._deadline_confirmed = self._deadline
-                self._ring_mark = mark
-                self._cut_over_lost = False
-                if not self._output_silenced:
-                    self._volume_owed = False
-                self._restarts += 1
-                restarts = self._restarts
+            if not self._regate(keep_lead=False):
+                return False
+            self._restarts += 1
+            restarts = self._restarts
         log.log(
             logging.WARNING if warn or restarts == 1 else logging.DEBUG,
             "sampler: %s; restarted the channel at the read head%s",
@@ -1819,6 +1794,99 @@ class UltimateAudioSampler:
             "" if restarts == 1 else f" (restart {restarts})",
         )
         return True
+
+    def pause_output(self) -> None:
+        """Stop the sound and the playback clock where they are, until
+        :meth:`resume_output`. The producer parks on the full queue. A no-op
+        while held, stopped or already paused."""
+        with self._gate_lock:
+            if not self._running or self._paused_at is not None:
+                return
+            self._paused_at = self._gate_age()
+            try:
+                self._gate_off_to_silence()
+                self.api.flush()
+            except Exception as e:  # the link is what failed
+                log.warning("sampler: %s while pausing", _failure_text(e))
+
+    def resume_output(self) -> None:
+        """Play on from the sample :meth:`pause_output` stopped at.
+
+        The voice can only start from ring offset 0, so the audio still ahead
+        of the read head is written there first. When the link loses that, the
+        clock runs on and the writer brings the channel back."""
+        with self._gate_lock:
+            if self._paused_at is None:
+                return
+            if not self._running:
+                self._paused_at = None
+                return
+            try:
+                self._regate(keep_lead=True)
+            except Exception as e:
+                log.warning("sampler: %s while resuming; retrying", _failure_text(e))
+                if self._paused_at is not None:
+                    self._gate_time = time.monotonic() - self._paused_at
+                    self._paused_at = None
+                self._gate_off_landed_once = False
+                self._failed = True
+
+    def _unplayed_audio(self) -> bytes:
+        """Under _io_lock: what the ring holds ahead of the read head."""
+        start = self._read_consumed_bytes()
+        size = max(0, min(self._written - start, self.ring_size - self.bps))
+        at = self._ring_off(start)
+        image = self._ring_image
+        return bytes((image[at:] + image[:at])[:size])
+
+    def _regate(self, *, keep_lead: bool) -> bool:
+        """Under _gate_lock: gate the ring on again at the read head, playing
+        what it held ahead of it when ``keep_lead``, then silence up to the
+        deadline. Ends a pause just before the gate-on. False when a stop()
+        overtook it; raises when the link lost any of it."""
+        with self._io_lock:
+            mark = self.api.write_loss_mark()
+            lead = self._unplayed_audio() if keep_lead else b""
+            fresh = max(self._lead_target, len(lead))
+            blank = self._neutral_unit * ((fresh - len(lead)) // self.bps)
+            self._write_wrapped(0, lead + blank)
+            # `finished` is left only through a gate-off; the next gate-on
+            # starts the channel from offset 0.
+            self._program_ring(length=fresh if self._uses_deadline else self.ring_size)
+            # Read before the gate-on goes out, not after its flush: the
+            # FPGA then runs behind the read head by the gate-on's send
+            # rather than ahead of it by the round trip, where a slow link
+            # let it reach the deadline unseen and stop with a refresh
+            # still taken as on time. Read before the gate-off, the lag
+            # took in the register flush too, a redial after an outage
+            # among it, and the sound played that much behind the picture.
+            paused_at = self._paused_at
+            if paused_at is not None:
+                self._gate_time = time.monotonic() - paused_at
+                self._paused_at = None
+            phase = self._read_consumed_bytes()
+            try:
+                self._send_gate_on(0 if self._output_silenced else self._volume)
+            finally:
+                # stop() cleared it after the generation check above, and
+                # its gate-off may have gone out ahead of this gate-on,
+                # which a flush that raises (a redial) has still sent.
+                stopped = not self._running
+                if stopped:
+                    gate_off(self.api, self.channel)
+            if stopped:
+                return False
+            if self.api.writes_lost_since(mark):
+                raise _WritesLost("the link lost the channel restart")
+            self._ring_phase = phase
+            self._written = phase + fresh
+            self._deadline = phase + fresh if self._uses_deadline else None
+            self._deadline_confirmed = self._deadline
+            self._ring_mark = mark
+            self._cut_over_lost = False
+            if not self._output_silenced:
+                self._volume_owed = False
+            return True
 
     def _ring_step(self, gen: int) -> bool:
         """One ring pass: sleep while far enough ahead, else write the next
@@ -2230,7 +2298,7 @@ class UltimateAudioSampler:
         A/V sync."""
         if not self._running:
             return 0.0
-        elapsed = time.monotonic() - self._gate_time
+        elapsed = self._gate_age()
         if self._eof and self._pushed_samples:
             total_s = self._pushed_samples / self._actual_rate + self.content_lag_seconds
             return max(0.0, min(elapsed, total_s))
@@ -2425,6 +2493,7 @@ class UltimateAudioSampler:
         two land in."""
         self._stopped = True
         self._running = False
+        self._paused_at = None
         self._held = False
         if self._writer is not None:
             self._writer.stop()

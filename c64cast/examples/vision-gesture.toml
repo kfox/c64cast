@@ -7,8 +7,8 @@
 #
 # Gestures (mirror the C64 keyboard controls):
 #   open hand                       -> cycle the PETSCII art style (very visible)
-#   pinch (thumb+index)             -> pause (drops to the C64 boot screen)
-#   pinch and hold ~3s while paused -> resume
+#   pinch (thumb+index)             -> pause (the picture freezes)
+#   pinch and hold ~1s while paused -> resume
 #   (swipe=skip is a no-op here: single-scene mode has nowhere to skip to)
 #
 # Prerequisites:
@@ -45,4 +45,4 @@ name = "Gesture Cam"
   [[scenes.overlays]]
   type = "marquee"
   row = 24
-  text = "OPEN HAND = CYCLE STYLE     PINCH = PAUSE  (HOLD 3S TO RESUME)"
+  text = "OPEN HAND = CYCLE STYLE     PINCH = PAUSE  (HOLD 1S TO RESUME)"

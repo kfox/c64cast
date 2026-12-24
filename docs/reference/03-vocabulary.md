@@ -412,11 +412,11 @@ scene; to play it once and exit, set `[playlist].loop = false`.
 
 `duration_s` stops a video that is still playing after that many seconds. It
 counts real time from the first picture, so a slow network start does not use
-it up, and with `start_s = 60` a `duration_s = 30` plays 1:00 to 1:30. Freezing
-the video with the transport stops the count; seeking, rewind, fast-forward and
-an A/B loop do not change it, and a loop ends when the time is up. A playlist
-pause starts the scene over, and the count with it. A looping video clip on a
-launch pad repeats its first `duration_s` seconds.
+it up, and with `start_s = 60` a `duration_s = 30` plays 1:00 to 1:30. Pausing
+the show, or freezing the video with the transport, stops the count; seeking,
+rewind, fast-forward and an A/B loop do not change it, and a loop ends when the
+time is up. A looping video clip on a launch pad repeats its first `duration_s`
+seconds.
 
 `aspect_mode` fits each frame to the screen the same way it fits a
 slideshow's pictures: `crop` (the default), `fit`, `hybrid` or `stretch`. A

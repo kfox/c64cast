@@ -1145,7 +1145,7 @@ class VisionCfg:
         },
     )
     hold_threshold_s: float = field(
-        default=3.0, metadata={"help": "Seconds a pinch must be held while paused to resume."}
+        default=1.0, metadata={"help": "Seconds a pinch must be held while paused to resume."}
     )
     mirror: bool = field(
         default=True,

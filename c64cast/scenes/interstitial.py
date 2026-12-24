@@ -169,6 +169,12 @@ class InterstitialScene(Scene):
         self.api.write_region(0xD800, colors.tobytes(), region_id=RegionID.COLOR)
         return True
 
+    def freeze(self) -> bool:
+        return True
+
+    def unfreeze(self, held_s: float) -> None:
+        self.start_time += held_s
+
     def teardown(self):
         """Nothing to release: no audio, no source."""
 

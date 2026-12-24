@@ -58,6 +58,9 @@ class MarqueeBase(Overlay):
         """Override to return what the ticker should show now."""
         raise NotImplementedError
 
+    def unfreeze(self, held_s: float) -> None:
+        self.start_time += held_s
+
     def setup(self, api, scene):
         self.start_time = time.time()
 

@@ -742,7 +742,7 @@ class TeensyROMBackend(_SidPlayerMixin, _StubRunnerBackend):
 
         1. **Don't reset.** A TR reset() lands at the TeensyROM menu, whose own
            input handling doesn't run the kernal keyboard scan — $028D would
-           freeze and the C=-held-to-resume gesture could never be detected.
+           freeze and the C= press that resumes could never be detected.
 
         2. **Keep DEN on (don't blank_display).** On firmware before v0.9,
            turning the display OFF (DEN=0) stalls the cycle-clean DMA and
@@ -755,7 +755,7 @@ class TeensyROMBackend(_SidPlayerMixin, _StubRunnerBackend):
         keeps $028D live so pause/skip/cycle work *during* a scene — the DMA
         only overwrites screen/VIC RAM, never the BASIC program). So we just
         DMA-clear screen RAM to spaces for a clean 'paused' screen, leaving DEN
-        on so the resume-hold reads keep working on every firmware. This
+        on so the poller's reads keep working on every firmware. This
         is the closest possible idle to the (working) live-scene state."""
         self._clear_screen()
 

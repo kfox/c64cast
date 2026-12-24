@@ -7,14 +7,16 @@ request, a pad and a gesture are indistinguishable downstream.
 
 | Key | Running | Paused |
 |---|---|---|
-| <kbd>C=</kbd> | Pause | Hold 3 s to resume |
+| <kbd>C=</kbd> | Pause | Resume |
 | <kbd>CTRL</kbd> | Skip to the next scene | — |
 | <kbd>SHIFT</kbd> | Cycle style, mode, overlays | — |
-| <kbd>SPACE</kbd> | Open the on-C64 menu | — |
+| <kbd>SPACE</kbd> | Pause | Resume |
+| <kbd>SPACE</kbd>, with `[menu].enabled` | Open the on-C64 menu | — |
 
 Chords resolve rather than combine: C= plus CTRL is a pause, and SHIFT
-alongside either is ignored. Under a `launcher` scene the program owns the
-keyboard, so C=, CTRL and SHIFT do nothing until it ends. The menu needs `[menu].enabled`, a backend that can
+alongside either is ignored. On an Ultimate, a paused SID, MIDI, ASID or
+`launcher` scene resumes on C= only, not <kbd>SPACE</kbd>. Under a `launcher` scene the program owns the
+keyboard, so none of these keys does anything until it ends. The menu needs `[menu].enabled`, a backend that can
 read memory, and takes the cursor keys while it is open.
 
 ## Gestures

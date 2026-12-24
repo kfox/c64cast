@@ -325,7 +325,7 @@ class VisionController:
         recognizer: GestureRecognizer,
         *,
         poll_interval_s: float = 0.066,
-        hold_threshold_s: float = 3.0,
+        hold_threshold_s: float = 1.0,
         gesture_cooldown_s: float = 1.0,
         gesture_dwell_s: float = 0.4,
         pinch_threshold: float = 0.05,
@@ -502,13 +502,15 @@ class VisionController:
         self, st: _GestureState, static: Gesture, cur: tuple[float, float] | None, now: float
     ) -> None:
         """PAUSED: only the pinch hold-to-resume gesture matters (mirrors
-        keyboard.py — CTRL/SHIFT analogs are ignored). The pose is recorded as
+        keyboard.py — CTRL/SHIFT analogs are ignored), and only a pinch made
+        since the pause: the one that paused may still be held. The pose is recorded as
         already fired, as keyboard.py keeps its baselines, so a pose still held
         when the show resumes fires nothing; the pinch that resumed it would
         otherwise pause it again."""
         assert self._resume_event is not None
+        fresh = static != st.last_static
         st.last_static, st.static_run, st.static_fired = static, 0, True
-        if static == Gesture.PINCH:
+        if static == Gesture.PINCH and (st.held_since is not None or fresh):
             if st.held_since is None:
                 st.held_since = now
             elif now - st.held_since >= self.hold_threshold_s:

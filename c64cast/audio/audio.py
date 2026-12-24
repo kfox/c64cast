@@ -58,6 +58,7 @@ from .audio_handlers import (
     NEUTRAL_SAMPLE,
     NMI_ROUTINE,
     NMI_ROUTINE_ADDR,
+    PAUSE_PARK_TIMEOUT_S,
     PREBUFFER_CHUNKS,
     QUEUE_PUT_TIMEOUT_S,
     READ_PTR_LO_ADDR,
@@ -92,6 +93,7 @@ from .audio_handlers import (
     RING_BUFFER_ADDR,
     RING_BUFFER_END,
     RING_BUFFER_SIZE,
+    RTS_OPCODE,
     SAMPLE_TAP_SIZE,
     SID_DIGIBOOST_CONTROL,
     SID_DIGIBOOST_SR,
@@ -401,6 +403,16 @@ class AudioStreamer:
         self._worker_parked = False
         self._on_held_full: Callable[[], None] | None = None
         self._pending_arm: Callable[[], None] | None = None
+        # Cleared by pause_output(); _output_stopped answers it once the
+        # worker has the consumer stopped.
+        self._output_running = threading.Event()
+        self._output_running.set()
+        self._output_stopped = threading.Event()
+        self._clock_paused_at: float | None = None
+        # The byte the pause's RTS replaces at $C180, None for a pump whose
+        # entry is $0314 itself.
+        self._pump_body_opcode: int | None = None
+        self._pump_paused_at: float | None = None
         self._release_lock = threading.Lock()
         # A failed install's $0314 restore that never confirmed: stop() owes
         # it even though no pump armed (_unwind_pump_install).
@@ -1176,6 +1188,9 @@ class AudioStreamer:
             epoch = 0
 
             while current():
+                next_write_time += self._wait_out_pause(current, consuming=prebuffered)
+                if not current():
+                    break
                 if not leftover:
                     epoch = self._flush_epoch
                 pace_deadline = next_write_time if prebuffered else 0.0
@@ -1395,6 +1410,7 @@ class AudioStreamer:
                     self._worker_parked = True
                     while current() and not self._start_hold.wait(timeout=0.05):
                         pass
+                    self._wait_out_pause(current, consuming=False)
                     if not current():
                         break
                     self.nmi.start(adaptive=self.nmi_rate_adaptive)
@@ -1429,6 +1445,40 @@ class AudioStreamer:
             with self._count_lock:
                 if generation == self._worker_generation:
                     self._in_flight_samples = 0
+
+    def _wait_out_pause(self, current: Callable[[], bool], *, consuming: bool) -> float:
+        """Worker-side of :meth:`pause_output`: stop the consumer, wait for the
+        resume and start it again. Returns how long it stood still.
+
+        Done here, between two chunks, rather than on the pausing thread: a
+        chunk landing after the consumer stopped would move the clock."""
+        if self._output_running.is_set():
+            return 0.0
+        started = time.monotonic()
+        if consuming:
+            self.nmi.pause()
+            with self._ring_pad_lock:
+                if not current():
+                    return 0.0
+                self._clock_paused_at = started
+            self._output_stopped.set()
+        while current() and not self._output_running.wait(timeout=0.05):
+            pass
+        if not consuming or not current():
+            return 0.0
+        # Read ahead of the arm, which goes on to verify a consumer that is
+        # already playing.
+        stood_still = time.monotonic() - started
+        self.nmi.resume()
+        with self._ring_pad_lock:
+            if not current():
+                return 0.0
+            if self._ring_landed_at is not None:
+                self._ring_landed_at += stood_still
+            self._clock_paused_at = None
+            self._restart_landing_pace_locked()
+        self.servo.note_consumer_restart()
+        return stood_still
 
     def _resync_after_stall(
         self, lag: float, generation: int, w_head: int
@@ -1703,6 +1753,9 @@ class AudioStreamer:
         of a 44.1 kHz WAV at 12 kHz)."""
         return QUEUE_PUT_TIMEOUT_S + (n + 2 * self.chunk_size) / self.effective_rate
 
+    def _consumer_due(self) -> bool:
+        return self._start_hold.is_set() and self._output_running.is_set()
+
     def _tell_if_held_full(self) -> None:
         held = self._worker_parked and not self._start_hold.is_set()
         if held and self._on_held_full is not None:
@@ -1756,7 +1809,7 @@ class AudioStreamer:
             # cap once the queue drains. Without it the condition never clears
             # however empty the queue gets, and the caller returns 0 forever.
             while self._queued_samples and self._queued_samples + n > cap and self.running:
-                if not self._start_hold.is_set():
+                if not self._consumer_due():
                     deadline = time.monotonic() + self._backpressure_wait_s(n)
                 if time.monotonic() >= deadline:
                     return 0
@@ -1788,7 +1841,7 @@ class AudioStreamer:
                     return n
                 except queue.Full:
                     pass
-            if not self._start_hold.is_set():
+            if not self._consumer_due():
                 put_deadline = time.monotonic() + QUEUE_PUT_TIMEOUT_S
             if not block_on_full or time.monotonic() >= put_deadline:
                 break
@@ -1802,7 +1855,7 @@ class AudioStreamer:
     def _mic_callback(self, indata: np.ndarray, frames: int, time_info: Any, status: Any) -> None:
         # Ahead of the running check, which stop()'s bump precedes.
         epoch = self._flush_epoch
-        if status or not self.running:
+        if status or not self.running or self._output_paused:
             return
         mono = downmix_to_mono(indata)
         mono = mono * self.sensitivity
@@ -1823,7 +1876,7 @@ class AudioStreamer:
         match-rate. The REUWRITE is bus-clean — no SID perturbation per
         callback — so we can do it directly from the sounddevice thread
         without a worker hop."""
-        if status or not self.running:
+        if status or not self.running or self._output_paused:
             return
         mono = downmix_to_mono(indata)
         mono = mono * self.sensitivity
@@ -2094,6 +2147,7 @@ class AudioStreamer:
             except PumpInstallError:
                 self._park_tracked_pump(dispatcher_owns_irq, entry_may_be_up=stage == "entry")
                 raise
+        self._pump_body_opcode = body[0]
         if dispatcher_owns_irq:
             # Not left owed to _arm_installed_pump: the entry's confirmed unmask
             # already held, and a second one lost there would unwind the pump.
@@ -2969,6 +3023,7 @@ class AudioStreamer:
                 self._abandon_pump_bring_up(e)
                 raise
         else:
+            self._pump_body_opcode = None
             # The governor handler is the skip-when-ahead prefix + the pump body.
             if self.reu_pump_governor:
                 handler = patch_chunk_size(
@@ -3060,6 +3115,74 @@ class AudioStreamer:
                 raise
             finally:
                 self._pending_arm = None
+
+    @property
+    def _output_paused(self) -> bool:
+        return self._pump_paused_at is not None or not self._output_running.is_set()
+
+    def pause_output(self) -> None:
+        """Stop the sound and the playback clock where they are, until
+        :meth:`resume_output`; ``push_samples`` blocks meanwhile. A no-op
+        once paused. A live input's sound is dropped until the resume, so it
+        comes back no later than it was. Call :meth:`release_hold` first on a
+        held start."""
+        if not self.running or self._listen_mode or self._output_paused:
+            return
+        if self._reu_pump_armed:
+            self._pause_pump()
+            return
+        self._output_stopped.clear()
+        self._output_running.clear()
+        if self.nmi.started and not self._output_stopped.wait(PAUSE_PARK_TIMEOUT_S):
+            log.warning("audio: the DAC worker has not paused after %.0f s", PAUSE_PARK_TIMEOUT_S)
+
+    def resume_output(self) -> None:
+        """Play on from the sample :meth:`pause_output` stopped at. Raises
+        PumpInstallError when the REU pump cannot be started again."""
+        if self._pump_paused_at is not None:
+            self._resume_pump()
+        self._output_running.set()
+
+    def _pause_pump(self) -> None:
+        """Stop the consumer and then its pump, whose trackers (or REC
+        registers) keep their place. The kernal's IRQ stays up throughout:
+        the keyboard scan is what sees the key that resumes."""
+        if self._mic_lead is not None:
+            self._mic_lead.paused = True
+        self.nmi.pause()
+        self._pump_paused_at = time.monotonic()
+        if self._pump_body_opcode is not None:
+            self._write_pump_body_opcode(RTS_OPCODE)
+            return
+        self._require_confirmed("pump pause", lambda: self._write_irq_vector(KERNAL.IRQ_HANDLER))
+        self._restore_cia1_latch()
+
+    def _resume_pump(self) -> None:
+        assert self._pump_paused_at is not None
+        opcode = self._pump_body_opcode
+        if opcode is None:
+            self._write_cia1_timer_a_latch(self._reu_cia1_latch_nominal)
+        # Back to back: an ungoverned pump keeps whatever head start either
+        # one gets, and it adds up over the pauses of a scene.
+        self.nmi.arm_once(self.nmi.latch)
+        if opcode is None:
+            self._require_confirmed(
+                "pump resume", lambda: self._write_irq_vector(REU_PUMP_HANDLER_ADDR)
+            )
+        else:
+            self._write_pump_body_opcode(opcode)
+        self._reu_pump_start_time += time.monotonic() - self._pump_paused_at
+        self._pump_paused_at = None
+        self.nmi.resume()
+        if self._mic_lead is not None:
+            self._mic_lead.paused = False
+
+    def _write_pump_body_opcode(self, opcode: int) -> None:
+        """One byte, so the 6510 never fetches a torn instruction."""
+        self._require_confirmed(
+            "pump body opcode",
+            lambda: self.api.write_memory(f"{REU_PUMP_BODY_SUBROUTINE_ADDR:04X}", f"{opcode:02X}"),
+        )
 
     def _disarm_reu_pump(self) -> None:
         """Restore IRQ vector to kernal default and CIA #1 Timer A to ~60 Hz.
@@ -3218,7 +3341,8 @@ class AudioStreamer:
         """Seconds since the REU pump armed; 0 while its start is held."""
         if self._pending_arm is not None:
             return 0.0
-        return max(0.0, time.monotonic() - self._reu_pump_start_time)
+        now = time.monotonic() if self._pump_paused_at is None else self._pump_paused_at
+        return max(0.0, now - self._reu_pump_start_time)
 
     @property
     def content_lag_seconds(self) -> float:
@@ -3321,7 +3445,8 @@ class AudioStreamer:
         past what landed."""
         if self._ring_landed_at is None:
             return 0
-        elapsed = max(0.0, time.monotonic() - self._ring_landed_at)
+        now = time.monotonic() if self._clock_paused_at is None else self._clock_paused_at
+        elapsed = max(0.0, now - self._ring_landed_at)
         # Whole bytes: the pad record is in whole bytes, so a span of nothing
         # but pad then nets exactly 0. In fractional bytes it netted a few ULPs
         # over, and the clock read content landed behind the pad as heard.
@@ -3486,6 +3611,7 @@ class AudioStreamer:
         self._ring_pads.clear()
         self._position_floor = 0.0
         self._ring_landed_at = None
+        self._clock_paused_at = None
         self._landings.clear()
         self._landing_pace = 0.0
         self._landing_pace_before_last = 0.0
@@ -3651,6 +3777,8 @@ class AudioStreamer:
         with self._ring_pad_lock:
             self._worker_generation += 1
         self._start_hold.set()
+        self._output_running.set()
+        self._pump_paused_at = None
         self._pending_arm = None
         # A listen-only session never touched the NMI/DAC/SID, so writing $D418
         # or the NMI vectors here would be spurious U64 traffic.

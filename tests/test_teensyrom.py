@@ -1868,8 +1868,8 @@ class BackendTest(unittest.TestCase):
 
     def test_pause_idle_clears_screen_keeping_display_on(self):
         # A pause on TR must not reset — a reset lands at the TeensyROM menu, freezing
-        # $028D and stranding the resume-hold — and must not turn the VIC display off:
-        # DEN=0 wedges the cycle-clean DMA on firmware before v0.9 until a
+        # $028D and stranding the C= press that resumes — and must not turn the VIC
+        # display off: DEN=0 wedges the cycle-clean DMA on firmware before v0.9 until a
         # power-cycle. So it clears screen RAM with DEN on: WriteC64Mem to $0400, and no
         # ResetC64, no $D011, no $00CC (the running clear loop holds the cursor off).
         b, t = self._backend(read=True)

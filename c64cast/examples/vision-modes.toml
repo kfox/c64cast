@@ -11,7 +11,7 @@
 # Gestures:
 #   swipe (fast horizontal)         -> next video mode
 #   hold open hand ~0.35s           -> cycle the style/palette within this mode
-#   pinch (thumb+index)             -> pause; pinch-and-hold ~3s -> resume
+#   pinch (thumb+index)             -> pause; pinch-and-hold ~1s -> resume
 #
 # Camera: device = -1 is the system default. If that's not your webcam (e.g. you
 # have a capture card on a lower index), override on the CLI:

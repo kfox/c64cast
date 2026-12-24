@@ -99,6 +99,9 @@ class ScrollingTextOverlay(Overlay):
         scroll_t = travel_cells / max(self.speed, 0.1)
         return m.pre_delay_s + scroll_t
 
+    def unfreeze(self, held_s: float) -> None:
+        self.start_time += held_s
+
     def setup(self, api, scene):
         self.start_time = time.time()
 

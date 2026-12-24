@@ -1095,8 +1095,8 @@ so the next scene starts clean. After a `.crt` that reset is a
   on Commodore / CTRL / SHIFT: a launched program uses that byte for its own
   ends, and a C= bit it set would pause the playlist, which stops the idle
   timeout and `max_duration_s` for good. A pause from MIDI or the web
-  console still resumes on a 3 s C= hold, since the pause resets the machine
-  to the kernal. The modifiers do not count as "player active" either.
+  console still resumes on a C= press, since that pause resets the machine
+  to the kernal. <kbd>SPACE</kbd> does not pause there either. The modifiers do not count as "player active" either.
   `input_source`
   picks what *does* count: `cia` ($DC00/$DC01 joystick bits, default),
   `kernal` ($00C5 last-key + $00C6 buffer length), `auto` (both), or `none`.
