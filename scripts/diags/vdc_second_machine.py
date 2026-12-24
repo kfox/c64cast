@@ -428,9 +428,8 @@ class Probe:
 def read_stable(port: vdc.VdcPorthole, addr: int, n: int) -> tuple[bytes | None, bool]:
     """Read VRAM until two passes agree.
 
-    A single porthole read burst comes back with a corrupted byte about one
-    pass in twenty, so a lone readback cannot tell a VRAM error from a read
-    error — and this whole tool is a hunt for VRAM errors."""
+    A lone readback cannot tell a VRAM error from a read error, and this
+    whole tool is a hunt for VRAM errors."""
     seen: list[bytes] = []
     for _ in range(4):
         got = port.read_ram(addr, n)

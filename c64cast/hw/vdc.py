@@ -323,11 +323,7 @@ class VdcPorthole:
         self.write_reg(R.UPDATE_LO, vram_addr & 0xFF)
 
     def read_ram(self, vram_addr: int, length: int) -> bytes | None:
-        """Read ``length`` bytes from VRAM. Two porthole round trips per byte.
-
-        Rarely, a long burst comes back with a single corrupted byte (~1 pass in
-        20 at 300 bytes). A caller that must trust the bytes should re-read and
-        compare rather than chunk the read, which does not help."""
+        """Read ``length`` bytes from VRAM. Two porthole round trips per byte."""
         self.set_update_addr(vram_addr)
         self._write(D600_ADDR_STATUS, bytes([R.DATA]))
         out = bytearray()

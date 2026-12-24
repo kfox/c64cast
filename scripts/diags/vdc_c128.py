@@ -3,7 +3,7 @@
 blit path — the thing that makes a VDC display target viable.
 
 Everything up to now drove the VDC from the host, a status poll and a data access
-per byte, at under 5.5 KB/s (the rate without the poll). This launches
+per byte, at about 2.4 KB/s. This launches
 ``hw/vdc_rom.py``'s cartridge instead: the C128 boots into **native 128 mode**,
 the resident 8502 loop takes over, and the host's job becomes a bulk DMA into
 C128 RAM plus a one-byte command. The 8502 does the porthole work locally.
@@ -133,6 +133,9 @@ def issue(
 #: takes the same ~230 ms either way, so the only thing a shorter gap buys is
 #: timing resolution, and 50 ms against 230 is resolution enough.
 POLL_INTERVAL: Final = 0.050
+
+#: Stage 2 of vdc_probe.py, over serial to an 8563 R9.
+HOST_DRIVEN_BPS: Final = 2400
 
 
 def probe_wedge(client: TRClient) -> None:
@@ -338,10 +341,12 @@ def stage_blit_rate(client: TRClient, port: vdc.VdcPorthole, payload: bytes) -> 
     )
     dt = wait_done(client, before)
     print(f"    {nbytes / dt:9.0f} B/s   ({dt * 1000:.0f} ms +/- {POLL_INTERVAL * 1000:.0f} ms)")
-    print(f"    -> versus 5500 B/s host-driven without the ready poll: {(nbytes / dt) / 5500:.0f}x")
+    print(
+        f"    -> versus {HOST_DRIVEN_BPS} B/s host-driven: {(nbytes / dt) / HOST_DRIVEN_BPS:.0f}x"
+    )
 
     # A blit timed but not read back can clock a corrupt frame as a fast one.
-    # Read the whole region twice (a single read is ~1-in-20 lossy) and count
+    # Read the whole region twice (a read error must not count as a blit error) and count
     # only the bytes that stably disagree.
     try:
         bad, got = _stable_diff(client, vdc.BITMAP_BASE, payload)
@@ -368,9 +373,8 @@ def stage_blit_rate(client: TRClient, port: vdc.VdcPorthole, payload: bytes) -> 
 
 def _truth_read(port: vdc.VdcPorthole, base: int, nbytes: int) -> tuple[bytes, set[int]]:
     """Read VRAM twice and return the bytes both reads agree on, plus the
-    offsets where they disagreed. ``read_ram`` is ~1-in-20 lossy per its own
-    docstring, so a single read cannot be trusted for a decay hunt — a
-    disagreement is read-path noise and gets excluded from the comparison."""
+    offsets where they disagreed. A disagreement is read-path noise, so a decay
+    hunt excludes it from the comparison."""
     a = port.read_ram(base, nbytes)
     b = port.read_ram(base, nbytes)
     if a is None or b is None:
