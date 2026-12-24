@@ -1270,7 +1270,11 @@ class SidFileAudioSource:
 
             try:
                 self._features = SidFeatureStream(
-                    self.sid_bytes, song=self.song, system=self.system
+                    self.sid_bytes,
+                    song=self.song,
+                    system=self.system,
+                    vsync_play_hz=self._api.sid_vsync_play_rate_hz(),
+                    started_at=self._api.sid_audio_start_time(),
                 )
                 self._features.start()
             except Exception:

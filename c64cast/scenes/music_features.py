@@ -69,12 +69,19 @@ class SidFeatureStream:
         *,
         system: str = "NTSC",
         reg_poll_hz: float | None = None,
+        vsync_play_hz: float | None = None,
+        started_at: float | None = None,
     ) -> None:
+        """`vsync_play_hz` is the rate the machine calls a vsync-timed PLAY at,
+        and `started_at` the `time.time()` its first note sounded: what the chip
+        does, where the caller knows it. Without them the stream assumes the
+        nominal frame rate of `system` and a start at `start()`."""
         self._sid_bytes = sid_bytes
         self._song = song
         self._system = system
         self._clock = cpu_clock(system)
-        self._video_hz = 50.0 if system.upper() == "PAL" else 60.0
+        self._video_hz = vsync_play_hz or (50.0 if system.upper() == "PAL" else 60.0)
+        self._started_at = started_at
         self._user_reg_poll_hz = reg_poll_hz
 
         self._lock = threading.Lock()
@@ -167,7 +174,7 @@ class SidFeatureStream:
         self._onset = 0.0
         self._tempo.reset()
         self._prev_gate = [False] * SID.N_VOICES
-        self._sid_start_time = time.time()
+        self._sid_start_time = time.time() if self._started_at is None else self._started_at
         self._ticks_done = 0
         self._catchup_warned = False
 
