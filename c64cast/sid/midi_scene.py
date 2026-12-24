@@ -42,6 +42,7 @@ from c64cast.hw.c64 import CIA2, D018_HIRES_PAGE_A, SID, VIC_BANK_0, cpu_clock
 from c64cast.scenes.scenes import Scene
 from c64cast.video.palette import C64_COLORS
 
+from .sid_silence import silenced_run
 from .sidemu import SID_REG_COUNT, SIDEmulator, primary_waveform
 from .voice_scope import (
     IDLE_VOICE_COLOR,
@@ -336,7 +337,11 @@ class MidiScene(VoiceScopeRenderer, Scene):
         # Fed from the register shadow below rather than a py65 host emulator.
         self.emulator = SIDEmulator(system=system)
         self._reg_lock = threading.Lock()
-        self._sid_shadow = bytearray(SID_REG_COUNT)  # mirrors $D400-$D418
+        # The registers as played; the chip holds `silenced_run` of them while
+        # `_silent`. `_sid_lock` keeps a write and a freeze from interleaving.
+        self._sid_shadow = bytearray(SID_REG_COUNT)
+        self._sid_lock = threading.Lock()
+        self._silent = False
         self._video_hz = 50.0 if system.upper() == "PAL" else 60.0
         self._poll_dt = 1.0 / self._video_hz
         self._poll: PollThread | None = None
@@ -614,21 +619,24 @@ class MidiScene(VoiceScopeRenderer, Scene):
             self._voice_bend[idx] = bend_semitones
             if v.on and v.note is not None:
                 freq = _note_to_sid_freq(v.note + bend_semitones, self.system)
-                base = SID.voice_base(idx)
-                self.api.write_regs(
-                    f"{base + SID.OFF_FREQ_LO:04X}",
-                    freq & 0xFF,
-                    (freq >> 8) & 0xFF,
+                self._write_sid(
+                    SID.voice_base(idx) + SID.OFF_FREQ_LO, freq & 0xFF, (freq >> 8) & 0xFF
                 )
-                self._poke_shadow(base + SID.OFF_FREQ_LO, freq & 0xFF)
-                self._poke_shadow(base + SID.OFF_FREQ_HI, (freq >> 8) & 0xFF)
                 touched = True
         if touched:
             self._feed_emulator()
 
-    def _poke_shadow(self, addr: int, value: int) -> None:
-        """Mirror one $D400-$D418 register write into the 25-byte shadow."""
-        self._sid_shadow[addr - SID.BASE] = value & 0xFF
+    def _write_sid(self, addr: int, *values: int) -> None:
+        """Write consecutive SID registers and mirror them into the shadow. The
+        one way to the chip, so that a freeze silences all of it."""
+        offset = addr - SID.BASE
+        with self._sid_lock:
+            self._sid_shadow[offset : offset + len(values)] = bytes(values)
+            heard = silenced_run(offset, values) if self._silent else bytes(values)
+            if len(heard) == 1:
+                self.api.write_memory(f"{addr:04X}", heard.hex().upper())
+            else:
+                self.api.write_regs(f"{addr:04X}", *heard)
 
     def _feed_emulator(self, retrigger: tuple[bool, ...] | None = None) -> None:
         """Push the current register shadow into the host SID emulator so the
@@ -659,28 +667,20 @@ class MidiScene(VoiceScopeRenderer, Scene):
 
     def _write_mode_vol(self) -> None:
         mv = ((self._mode_bits() & 0xF) << 4) | (self.master_volume & 0xF)
-        self.api.write_memory(f"{SID.MODE_VOL:04X}", f"{mv:02X}")
-        self._poke_shadow(SID.MODE_VOL, mv)
+        self._write_sid(SID.MODE_VOL, mv)
 
     def _write_filter(self) -> None:
         fc = self.filter_cutoff
-        self.api.write_regs(f"{SID.FC_LO:04X}", fc & 0x07, (fc >> 3) & 0xFF)
-        self._poke_shadow(SID.FC_LO, fc & 0x07)
-        self._poke_shadow(SID.FC_HI, (fc >> 3) & 0xFF)
-        rf = self._res_filt_byte()
-        self.api.write_memory(f"{SID.RES_FILT:04X}", f"{rf:02X}")
-        self._poke_shadow(SID.RES_FILT, rf)
+        self._write_sid(SID.FC_LO, fc & 0x07, (fc >> 3) & 0xFF)
+        self._write_sid(SID.RES_FILT, self._res_filt_byte())
 
     def _write_pulse_width(self) -> None:
         for vidx in range(SID.N_VOICES):
-            base = SID.voice_base(vidx)
-            self.api.write_regs(
-                f"{base + SID.OFF_PW_LO:04X}",
+            self._write_sid(
+                SID.voice_base(vidx) + SID.OFF_PW_LO,
                 self.pulse_width & 0xFF,
                 (self.pulse_width >> 8) & 0x0F,
             )
-            self._poke_shadow(base + SID.OFF_PW_LO, self.pulse_width & 0xFF)
-            self._poke_shadow(base + SID.OFF_PW_HI, (self.pulse_width >> 8) & 0x0F)
 
     def _write_envelope_regs(self) -> None:
         """Push AD (attack/decay) + SR (per-voice sustain / release) to all
@@ -689,11 +689,8 @@ class MidiScene(VoiceScopeRenderer, Scene):
         r = self.adsr[3]
         ad = ((a & 0xF) << 4) | (d & 0xF)
         for vidx in range(SID.N_VOICES):
-            base = SID.voice_base(vidx)
             sr = ((self._voice_sustain(vidx) & 0xF) << 4) | (r & 0xF)
-            self.api.write_regs(f"{base + SID.OFF_AD:04X}", ad, sr)
-            self._poke_shadow(base + SID.OFF_AD, ad)
-            self._poke_shadow(base + SID.OFF_SR, sr)
+            self._write_sid(SID.voice_base(vidx) + SID.OFF_AD, ad, sr)
 
     def _program_voice(
         self, voice_idx: int, midi_note: int, gate: bool, velocity: int | None = None
@@ -724,14 +721,11 @@ class MidiScene(VoiceScopeRenderer, Scene):
         # silent. Clearing the gate first forces the edge.
         hard_restart = gate and bool(prev_ctrl & SID.GATE)
         if hard_restart:
-            self.api.write_memory(
-                f"{base + SID.OFF_CONTROL:04X}", f"{wave_bits & 0xFF:02X}"
-            )  # gate off
-        self.api.write_regs(f"{base:04X}", *regs)
+            self._write_sid(base + SID.OFF_CONTROL, wave_bits & 0xFF)  # gate off
+        self._write_sid(base, *regs)
 
         # The hard restart is invisible to update_registers' gate-edge detection
         # (the shadow's previous control byte was gated), so flag it explicitly.
-        self._sid_shadow[off : off + SID.BYTES_PER_VOICE] = bytes(regs)
         retrigger: tuple[bool, ...] | None = None
         if hard_restart:
             mask = [False] * SID.N_VOICES
@@ -760,22 +754,14 @@ class MidiScene(VoiceScopeRenderer, Scene):
         if release is not None:
             r = release
         for vidx in range(SID.N_VOICES):
-            base = SID.voice_base(vidx)
-            wave_bits = self.voice_wave_bits[vidx]
-            self.api.write_regs(
-                f"{base + SID.OFF_PW_LO:04X}",
+            self._write_sid(
+                SID.voice_base(vidx) + SID.OFF_PW_LO,
                 self.pulse_width & 0xFF,
                 (self.pulse_width >> 8) & 0x0F,
-                wave_bits,  # gate off
+                self.voice_wave_bits[vidx],  # gate off
                 ((a & 0xF) << 4) | (d & 0xF),
                 ((s & 0xF) << 4) | (r & 0xF),
             )
-            off = vidx * SID.BYTES_PER_VOICE
-            self._poke_shadow(base + SID.OFF_PW_LO, self.pulse_width & 0xFF)
-            self._poke_shadow(base + SID.OFF_PW_HI, (self.pulse_width >> 8) & 0x0F)
-            self._sid_shadow[off + SID.OFF_CONTROL] = wave_bits
-            self._sid_shadow[off + SID.OFF_AD] = ((a & 0xF) << 4) | (d & 0xF)
-            self._sid_shadow[off + SID.OFF_SR] = ((s & 0xF) << 4) | (r & 0xF)
         self._feed_emulator()
 
     def _build_title_line(self) -> str:
@@ -809,9 +795,7 @@ class MidiScene(VoiceScopeRenderer, Scene):
         if v.on and v.note is not None:
             self._program_voice(idx, v.note, gate=True, velocity=v.velocity)
         else:
-            base = SID.voice_base(idx)
-            self.api.write_memory(f"{base + SID.OFF_CONTROL:04X}", f"{bits & 0xFF:02X}")
-            self._sid_shadow[idx * SID.BYTES_PER_VOICE + SID.OFF_CONTROL] = bits & 0xFF
+            self._write_sid(SID.voice_base(idx) + SID.OFF_CONTROL, bits & 0xFF)
             self._feed_emulator()
 
     def _waveform_label(self) -> str:
@@ -871,6 +855,7 @@ class MidiScene(VoiceScopeRenderer, Scene):
         # A looping playlist sets this instance up again, and the note-offs
         # sent while it was torn down never reached a reader.
         self._reset_performance()
+        self._silent = False
         self._drain_envelopes()
         self._preprogram_voices()
         self._program_global_sid()
@@ -922,6 +907,21 @@ class MidiScene(VoiceScopeRenderer, Scene):
             self._paint_info_rows()
         self._render_hires()
         return True
+
+    def freeze(self) -> bool:
+        """Cut the sound and leave everything else running. The reader keeps
+        playing the port into the shadow, so nothing queues up, and what is
+        held when the pause ends is what sounds."""
+        with self._sid_lock:
+            self._silent = True
+            self.api.write_regs(f"{SID.BASE:04X}", *silenced_run(0, self._sid_shadow))
+        return True
+
+    def unfreeze(self, held_s: float) -> None:
+        self.start_time += held_s
+        with self._sid_lock:
+            self._silent = False
+            self.api.write_regs(f"{SID.BASE:04X}", *self._sid_shadow)
 
     def _close_port(self) -> None:
         port, self._midi_port = self._midi_port, None

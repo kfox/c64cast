@@ -802,6 +802,12 @@ voices. With `multitimbral`, `midi_voice_channels` routes channels to fixed
 voices, each monophonic with last-note priority, and notes on unmapped channels
 are ignored.
 
+Pausing the show silences the voices and holds the picture, while the scene
+goes on following the keyboard. What is held when you resume is what sounds: a
+note held right through the pause carries on, one you let go of stays silent,
+and a program change or a controller you moved in the meantime has taken
+effect.
+
 ## Listening Back
 
 Sound also comes *in*. With `reactive = true`, a generative scene reads a small
