@@ -28,6 +28,7 @@ from c64cast.sid.sid_hold import SidHold
 from c64cast.sid.sid_host_emu import (
     HostEmuBudget,
     SidHostEmu,
+    backlog_outlasts_grace,
     describe_pass_cost,
     detect_play_rate_hz,
     init_truncation_notice,
@@ -243,15 +244,21 @@ class SidFeatureStream:
             seconds=self._poll_period * self._MAX_CATCHUP_PERIOD_FRACTION,
         )
         self._ticks_done += batch.passes
-        if batch.passes < n or batch.overran:
-            self._warn_catchup_behind(target - self._ticks_done)
+        backlog = target - self._ticks_done
+        if batch.overran or (
+            batch.passes < n
+            and backlog_outlasts_grace(
+                batch, backlog, tick_dt_s=self._poll_dt, period_s=self._poll_period
+            )
+        ):
+            self._warn_catchup_behind(backlog)
 
     def _warn_catchup_behind(self, shortfall: int) -> None:
         """Say once that this tune's PLAY is too expensive to emulate in real
         time. The features then track the audio loosely rather than exactly;
         the condition lasts the whole stream, so the log must not.
 
-        Fires on a short batch AND on a batch that ran every pass it was asked
+        Fires on a backlog too long to clear AND on a batch that ran every pass it was asked
         for but used its whole time bound doing it — with one pass requested,
         the pass count cannot tell those apart."""
         if self._catchup_warned:

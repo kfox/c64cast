@@ -1045,8 +1045,7 @@ class _SidPlayerMixin(BufferedWriteBackend):
         parsed = parse_psid_for_player(sid_bytes, song=song)
         # A relaunch without a teardown would otherwise start this tune at the
         # last one's rate: the TeensyROM's launch resets nothing.
-        self.restore_kernal_play_rate()
-        self._sid_timer_a_taken = True
+        self._lend_timer_a_to_tune()
         self._sid_parsed = parsed
         self._sid_play_rate = play_rate
         self._warn_if_payload_snooped(parsed)
@@ -1087,10 +1086,14 @@ class _SidPlayerMixin(BufferedWriteBackend):
         reaches a deferred state."""
         return
 
-    def _start_sid_clock(self, settle_s: float = 0.2) -> None:
+    def _lend_timer_a_to_tune(self) -> None:
+        self.restore_kernal_play_rate()
+        self._sid_timer_a_taken = True
+
+    def _start_sid_clock(self, settle_s: float = 0.2, song: int | None = None) -> None:
         """Note when the tune started, and settle the rate its PLAY runs at."""
         started = time.time()
-        self._tune_play_divider(settle_s=settle_s)
+        self._tune_play_divider(settle_s=settle_s, song=song)
         # PLAY ran at the KERNAL's rate until now. Whatever follows the tune
         # counts at the settled rate from the start, so the start moves instead.
         system = self.profile.system
@@ -1124,8 +1127,10 @@ class _SidPlayerMixin(BufferedWriteBackend):
              subtune uses the right $01 value. The player MC isn't rebuilt on a
              cue, so a subtune that needs a different bank than the start song
              would otherwise keep the start song's bank and play silent.
-          3. Atomically DMA-swap $0314/$0315 to point at the stub.
-          4. The next kernal IRQ runs the stub: JSR init(new song), restore
+          3. Give CIA #1 Timer A back to the kernal's rate, so the last
+             subtune's is not read as this one's own.
+          4. Atomically DMA-swap $0314/$0315 to point at the stub.
+          5. The next kernal IRQ runs the stub: JSR init(new song), restore
              $D418=$0F, restore $0314/$0315 back to the regular PLAY handler,
              JMP $EA31. Subsequent IRQs resume PLAY on the new subtune.
         `song` is the 1-based subtune number.
@@ -1151,16 +1156,16 @@ class _SidPlayerMixin(BufferedWriteBackend):
             self.write_memory(
                 f"{layout.player_base + _SID_PATCH_PLAYBANK:04X}", f"{bank & 0xFF:02X}"
             )
+        self._lend_timer_a_to_tune()
         self.write_regs(
             f"{VECTORS.IRQ:04X}", layout.stub_base & 0xFF, (layout.stub_base >> 8) & 0xFF
         )
-        self._sid_audio_start = time.time()
         # The new subtune's INIT may reprogram CIA #1 Timer A. Longer settle
         # than run_sid_player's path: the cue takes effect on the NEXT kernal
         # IRQ, then the stub runs INIT, and only then is the post-INIT latch
         # observable. The PSID speed flag is per-subtune, so the play-rate
         # decision is re-made for `song`.
-        self._tune_play_divider(settle_s=0.08, song=song)
+        self._start_sid_clock(settle_s=0.08, song=song)
 
     # CIA #1 Timer A latch sampling for [_tune_play_divider]. $DC04/$DC05 are
     # write-only; a read returns the live down-count, so the latch is estimated

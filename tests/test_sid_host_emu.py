@@ -1136,6 +1136,22 @@ class CatchupBoundTest(unittest.TestCase):
         self.assertTrue(result.overran)
 
 
+class BacklogTest(unittest.TestCase):
+    def _outlasts(self, passes: int, backlog: int) -> bool:
+        from c64cast.sid.sid_host_emu import CatchupResult, backlog_outlasts_grace
+
+        return backlog_outlasts_grace(
+            CatchupResult(passes, overran=False), backlog, tick_dt_s=0.02, period_s=0.02
+        )
+
+    def test_a_batch_that_only_keeps_pace_never_clears_its_backlog(self):
+        self.assertTrue(self._outlasts(passes=1, backlog=1))
+
+    def test_a_backlog_is_lag_once_it_takes_a_second_to_clear(self):
+        self.assertFalse(self._outlasts(passes=2, backlog=49))
+        self.assertTrue(self._outlasts(passes=2, backlog=51))
+
+
 class SustainablePollPeriodTest(unittest.TestCase):
     """The bound that makes `run_catchup_passes`' bound bind: stretch the poll
     period until one measured PLAY pass fits inside its allowed fraction."""

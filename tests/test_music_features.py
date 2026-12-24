@@ -175,6 +175,25 @@ class CatchupBoundTest(unittest.TestCase):
         self.assertEqual(s._ticks_done, 2)
         self.assertIn("can't keep up", "\n".join(logs.output))
 
+    def test_the_late_start_of_a_multispeed_tune_is_not_reported_as_lag(self):
+        # The stream starts a third of a second behind the chip. 13 passes of a
+        # 208 Hz tune a wakeup clear that in 40 ms.
+        s = _PrimedStream.primed(self.sid)
+        s._host_emu = MagicMock()
+        s._host_emu.regs.return_value = _regs(gate=False)
+        s._host_emu.retriggers.return_value = (False, False, False)
+        s._reg_poll_hz = 208.0
+        s._poll_dt = s._poll_period = 1 / 208.0
+        s._sid_start_time = 1000.0
+        s._ticks_done = 0
+        with (
+            patch.object(music_features, "time", FrozenClock(1000.33)),
+            patch.object(sid_host_emu, "time", FrozenClock(0.0, "monotonic", 0.00019)),
+            self.assertNoLogs("c64cast.scenes.music_features", level="WARNING"),
+        ):
+            s._poll_loop()
+        self.assertEqual(s._ticks_done, 13)
+
     def test_a_full_batch_that_used_its_whole_bound_still_warns(self):
         # One tick was due, it ran, and it outlasted the whole batch bound on
         # its own — invisible in the pass count, which is why the bound needs

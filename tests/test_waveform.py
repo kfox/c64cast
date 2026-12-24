@@ -1263,6 +1263,7 @@ class WaveformSceneTest(unittest.TestCase):
         scene.teardown()
         self.assertIn("SILENCE", api.regs)
         self.assertIn("RESTORE_IRQ", api.regs)
+        self.assertIn("RESTORE_PLAY_RATE", api.regs)
 
     def test_teardown_leaves_d018_on_the_char_mode_default(self):
         # The scope ran in hires ($18). Teardown hands the next scene the
@@ -2427,6 +2428,20 @@ class WaveformPollCatchupTest(unittest.TestCase):
         self.assertEqual(scene._host_emu.tick_play.call_count, 1)
         self.assertEqual(scene._ticks_done, 1, "the batch ran every pass it was asked for")
         self.assertIn("can't keep up", "\n".join(logs.output))
+
+    def test_a_backlog_that_clears_at_once_is_not_reported_as_lag(self):
+        # The scope starts a third of a second behind the chip.
+        scene = self._scene()
+        scene._reg_poll_hz = 208.0
+        scene._poll_dt = scene._poll_period = 1 / 208.0
+        scene._sid_start_time = 1000.0
+        with (
+            patch.object(waveform, "time", FrozenClock(1000.33)),
+            patch.object(sid_host_emu, "time", FrozenClock(0.0, "monotonic", 0.00019)),
+            self.assertNoLogs("c64cast.sid.waveform", level="WARNING"),
+        ):
+            scene._poll_regs()
+        self.assertEqual(scene._ticks_done, 13)
 
     def test_the_catchup_warning_is_reached_again_for_the_next_subtune(self):
         """The warning is one-shot per *tune*, not per scene. A SHIFT cycle

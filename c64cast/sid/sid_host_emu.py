@@ -1097,6 +1097,22 @@ class CatchupResult(NamedTuple):
     overran: bool
 
 
+# How long a poll thread may take to work off a backlog before it is lag worth
+# reporting. Every tune starts one: the chip plays before the thread is up.
+CATCHUP_GRACE_S = 1.0
+
+
+def backlog_outlasts_grace(
+    batch: CatchupResult, backlog: int, *, tick_dt_s: float, period_s: float
+) -> bool:
+    """Whether `backlog` ticks still owed after `batch` would take more than
+    CATCHUP_GRACE_S to clear, at one such batch every `period_s`."""
+    gained_s = batch.passes * tick_dt_s - period_s
+    if gained_s <= 0:
+        return True
+    return backlog * tick_dt_s / gained_s * period_s > CATCHUP_GRACE_S
+
+
 def run_catchup_passes(
     emu: SidHostEmu, on_tick: Callable[[], None], *, ticks: int, seconds: float
 ) -> CatchupResult:
@@ -1112,7 +1128,8 @@ def run_catchup_passes(
     honors a CIA #1 Timer A latch up to 8x the video rate, written from PLAY),
     so without a time bound the thread could never catch up and simply pegged a
     core for the scene's whole duration. A caller that gets back fewer passes
-    than it asked for is running behind the audio and should say so once.
+    than it asked for is running behind the audio, and should say so once if
+    [backlog_outlasts_grace].
 
     One PLAY pass is indivisible here — the pass is not given a deadline of its
     own, because truncating it would leave the $D4xx shadow holding half a

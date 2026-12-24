@@ -1780,6 +1780,30 @@ class BackendTest(unittest.TestCase):
             b.run_sid_player(make_psid(clock="PAL"), play_rate="auto")
             self.assertEqual(machine.latch(), cia1_latch_for_rate(frame_rate("PAL"), "NTSC"))
 
+    def test_a_cued_subtune_does_not_inherit_the_timer_of_the_one_before(self):
+        sid = make_psid(clock="PAL", num_songs=2, speed=0b01)
+        with self._machine_that_never_resets(kernal_cia1_latch("NTSC") // 3) as machine:
+            b = machine.backend
+            b.run_sid_player(sid, song=1, play_rate="auto")
+            machine.init_latch = None
+            b.cue_song_reinit(2)
+            self.assertEqual(machine.latch(), cia1_latch_for_rate(frame_rate("PAL"), "NTSC"))
+            self.assertAlmostEqual(b.sid_vsync_play_rate_hz(), frame_rate("PAL"), places=1)
+
+    def test_a_cued_subtune_keeps_a_pinned_fast_rate(self):
+        # 150 Hz sits under the self-timed floor, so the latch left by the first
+        # subtune would read as the second one's own.
+        with self._machine_that_never_resets() as machine:
+            b = machine.backend
+            b.run_sid_player(make_psid(num_songs=2), song=1, play_rate=150.0)
+            machine.calls = 0.0
+            b.cue_song_reinit(2)
+            machine.now += 1.0
+            rate = b.sid_vsync_play_rate_hz()
+            self.assertAlmostEqual(rate, 150.0, delta=0.1)
+            counted = (machine.now - b.sid_audio_start_time()) * rate
+            self.assertAlmostEqual(counted, machine.calls + rate, places=1)
+
     def test_tune_play_divider_reads_cia1_on_tr(self):
         # A CIA #1 Timer A latch of $4000 (~61 Hz PLAY) → divider 2, patched at the
         # player MC. On read-free firmware the auto-tune degrades to N=1.

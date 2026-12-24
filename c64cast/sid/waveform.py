@@ -72,6 +72,7 @@ from .sid_host_emu import (
     _play_bank_for_footprints,
     _sid_payload_extent,
     analyze_placement,
+    backlog_outlasts_grace,
     describe_pass_cost,
     detect_play_rate_hz,
     detect_sid_addresses,
@@ -1876,8 +1877,14 @@ class WaveformScene(VoiceScopeRenderer, Scene):
             seconds=self._poll_period * self._MAX_CATCHUP_PERIOD_FRACTION,
         )
         self._ticks_done += batch.passes
-        if batch.passes < n or batch.overran:
-            self._warn_catchup_behind(target - self._ticks_done)
+        backlog = target - self._ticks_done
+        if batch.overran or (
+            batch.passes < n
+            and backlog_outlasts_grace(
+                batch, backlog, tick_dt_s=self._poll_dt, period_s=self._poll_period
+            )
+        ):
+            self._warn_catchup_behind(backlog)
 
     def _absorb_play_tick(self) -> None:
         """Fold the host emulator's post-PLAY state into every chip's scope
@@ -1901,7 +1908,7 @@ class WaveformScene(VoiceScopeRenderer, Scene):
         time. The scope falls behind the audio from here on; nothing else is
         wrong, so this is a one-shot warning rather than a per-wakeup log.
 
-        Fires on a short batch AND on a batch that overran its time bound while
+        Fires on a backlog too long to clear AND on a batch that overran its time bound while
         still running every pass it was asked for — with one pass requested,
         those look identical in the pass count, and only the second says a
         single indivisible PLAY outlasts the bound."""
