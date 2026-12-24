@@ -41,7 +41,7 @@ halves share one origin — which matters, because the token cookie is
 ## Shipping a change
 
 ```bash
-make web           # from the repo root: svelte-check, vite build, then npm test
+make web           # from the repo root: svelte-check, vite build, then npm test (fetches its Chromium once)
 git add web c64cast/web/dist
 ```
 
@@ -126,8 +126,9 @@ superseded: #461 did that by hand for #437, and #502 for #497.
 
 ```bash
 cd web
-npm test           # vitest, once (make web runs this too)
-npx vitest         # watch mode
+npm run test-browser   # once per Playwright version: downloads the Chromium the tests use
+npm test               # vitest, once (make web runs both)
+npx vitest             # watch mode
 ```
 
 Mostly pure logic pulled out of a component — `*.test.ts` beside the module it
@@ -136,6 +137,12 @@ tests, e.g. `src/lib/configListLogic.test.ts`, run without a DOM.
 across screens: what an upload or an unsaved edit survives. `src/Midi.test.ts`
 mounts the MIDI screen the same way. Their `@vitest-environment happy-dom`
 header is what gives them a DOM, so a new component test needs the same line.
+A `*.browser.test.ts` runs in headless Chromium instead, through Vitest's
+browser mode, for what a DOM in Node does not have: real pointer events and
+capture. `src/lib/components/holdButtons.browser.test.ts` presses the console's
+hold buttons that way, with the mouse steps `mouseCommands.ts` adds to Vitest's
+own. The browser is a download of its own because `.npmrc` turns install scripts
+off.
 `buildTarget.test.ts` is the one test whose subject is not logic a
 component imports: it holds `vite.config.ts` to stating a browser floor, under
 a name of its own for a reason its header gives.
