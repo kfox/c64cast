@@ -592,8 +592,9 @@ class RunSidPlayerTest(unittest.TestCase):
         cue_writes = self.dma_writes[n_setup_writes:]
         self.assertEqual(
             len(cue_writes),
-            4,
-            "cue must do 4 DMA writes: song patch + playBank restore + timer restore + vector swap",
+            5,
+            "cue must do 5 DMA writes: song patch + playBank restore + timer restore + "
+            "divider reset + vector swap",
         )
         addr1, payload1 = cue_writes[0]
         self.assertEqual(addr1, REINIT_STUB_ADDR + _REINIT_PATCH_SONG)
@@ -606,8 +607,10 @@ class RunSidPlayerTest(unittest.TestCase):
         addr3, payload3 = cue_writes[2]
         self.assertEqual(addr3, CIA1.TIMER_A_LO)
         self.assertEqual(payload3, kernal_cia1_latch("NTSC").to_bytes(2, "little"))
+        divider_write = (SID_PLAYER_MC_ADDR + SID_PLAYER_DIVIDER_OFFSET, b"\x01")
+        self.assertEqual(cue_writes[3], divider_write)
         # Last: 2-byte atomic vector swap to point at the stub.
-        addr4, payload4 = cue_writes[3]
+        addr4, payload4 = cue_writes[4]
         self.assertEqual(addr4, VECTORS.IRQ)
         self.assertEqual(payload4, bytes([REINIT_STUB_ADDR & 0xFF, (REINIT_STUB_ADDR >> 8) & 0xFF]))
 
@@ -742,10 +745,10 @@ class RunSidPlayerTest(unittest.TestCase):
 
         self.api.cue_song_reinit(3)
         cue_writes = self.dma_writes[n_setup:]
-        self.assertEqual(len(cue_writes), 4)
+        self.assertEqual(len(cue_writes), 5)
         addr1, _ = cue_writes[0]
         addr2, _ = cue_writes[1]
-        addr3, payload3 = cue_writes[3]
+        addr3, payload3 = cue_writes[4]
         self.assertEqual(addr1, relocated_stub + _REINIT_PATCH_SONG)
         self.assertEqual(addr2, relocated_player + _SID_PATCH_PLAYBANK)
         self.assertEqual(addr3, VECTORS.IRQ)

@@ -2443,6 +2443,21 @@ class WaveformPollCatchupTest(unittest.TestCase):
             scene._poll_regs()
         self.assertEqual(scene._ticks_done, 13)
 
+    def test_a_batch_that_loses_ground_to_its_own_run_time_is_reported_as_lag(self):
+        # 4 ticks are 10 ms of song, and the thread sleeps 8 ms after the 4 ms
+        # they take to run.
+        scene = self._scene()
+        scene._reg_poll_hz, scene._poll_dt, scene._poll_period = 400.0, 0.0025, 0.008
+        scene._sid_start_time = 1000.0
+        with (
+            patch.object(waveform, "time", FrozenClock(1000.025)),
+            patch.object(sid_host_emu, "time", FrozenClock(0.0, "monotonic", 0.0011)),
+            self.assertLogs("c64cast.sid.waveform", level="WARNING") as logs,
+        ):
+            scene._poll_regs()
+        self.assertEqual(scene._ticks_done, 4)
+        self.assertIn("can't keep up", "\n".join(logs.output))
+
     def test_the_catchup_warning_is_reached_again_for_the_next_subtune(self):
         """The warning is one-shot per *tune*, not per scene. A SHIFT cycle
         loads a subtune with its own INIT/PLAY pair, and the verdict has to be

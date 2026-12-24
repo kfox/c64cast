@@ -1141,15 +1141,15 @@ class BacklogTest(unittest.TestCase):
         from c64cast.sid.sid_host_emu import CatchupResult, backlog_outlasts_grace
 
         return backlog_outlasts_grace(
-            CatchupResult(passes, overran=False), backlog, tick_dt_s=0.02, period_s=0.02
+            CatchupResult(passes, overran=False), backlog, tick_dt_s=0.02, wakeup_s=0.03
         )
 
-    def test_a_batch_that_only_keeps_pace_never_clears_its_backlog(self):
+    def test_a_batch_that_gains_nothing_never_clears_its_backlog(self):
         self.assertTrue(self._outlasts(passes=1, backlog=1))
 
     def test_a_backlog_is_lag_once_it_takes_a_second_to_clear(self):
-        self.assertFalse(self._outlasts(passes=2, backlog=49))
-        self.assertTrue(self._outlasts(passes=2, backlog=51))
+        self.assertFalse(self._outlasts(passes=2, backlog=16))
+        self.assertTrue(self._outlasts(passes=2, backlog=17))
 
 
 class SustainablePollPeriodTest(unittest.TestCase):

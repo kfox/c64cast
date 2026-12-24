@@ -213,7 +213,9 @@ resets nothing. So `run_sid_player`, `cue_song_reinit` and both SID scenes'
 teardowns call `restore_kernal_play_rate()`, after any tune and not just a
 retuned one: a multispeed tune's own latch would otherwise be read as the next
 tune's or subtune's, whose tempo correction then stands down. No backend resets
-the machine on a cue.
+the machine on a cue, so the cue also puts the player's tick divider back to 1:
+a fast subtune's divider over the kernal's rate leaves SHIFT scanned as rarely as
+8 times a second if the rate then cannot be read.
 
 The REU audio pump reprograms the same timer, so `scene_factory` drops the
 tempo correction (with a log) when `[audio].use_reu_pump` is on rather than

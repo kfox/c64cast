@@ -194,6 +194,25 @@ class CatchupBoundTest(unittest.TestCase):
             s._poll_loop()
         self.assertEqual(s._ticks_done, 13)
 
+    def test_a_batch_that_loses_ground_to_its_own_run_time_is_reported_as_lag(self):
+        # 4 ticks are 10 ms of song, and the thread sleeps 8 ms after the 4 ms
+        # they take to run.
+        s = _PrimedStream.primed(self.sid)
+        s._host_emu = MagicMock()
+        s._host_emu.regs.return_value = _regs(gate=False)
+        s._host_emu.retriggers.return_value = (False, False, False)
+        s._reg_poll_hz, s._poll_dt, s._poll_period = 400.0, 0.0025, 0.008
+        s._sid_start_time = 1000.0
+        s._ticks_done = 0
+        with (
+            patch.object(music_features, "time", FrozenClock(1000.025)),
+            patch.object(sid_host_emu, "time", FrozenClock(0.0, "monotonic", 0.0011)),
+            self.assertLogs("c64cast.scenes.music_features", level="WARNING") as logs,
+        ):
+            s._poll_loop()
+        self.assertEqual(s._ticks_done, 4)
+        self.assertIn("can't keep up", "\n".join(logs.output))
+
     def test_a_full_batch_that_used_its_whole_bound_still_warns(self):
         # One tick was due, it ran, and it outlasted the whole batch bound on
         # its own — invisible in the pass count, which is why the bound needs

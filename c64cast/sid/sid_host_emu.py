@@ -1103,14 +1103,15 @@ CATCHUP_GRACE_S = 1.0
 
 
 def backlog_outlasts_grace(
-    batch: CatchupResult, backlog: int, *, tick_dt_s: float, period_s: float
+    batch: CatchupResult, backlog: int, *, tick_dt_s: float, wakeup_s: float
 ) -> bool:
     """Whether `backlog` ticks still owed after `batch` would take more than
-    CATCHUP_GRACE_S to clear, at one such batch every `period_s`."""
-    gained_s = batch.passes * tick_dt_s - period_s
+    CATCHUP_GRACE_S to clear, at one such batch every `wakeup_s`: the batch's
+    own run time plus the period the thread sleeps after it."""
+    gained_s = batch.passes * tick_dt_s - wakeup_s
     if gained_s <= 0:
         return True
-    return backlog * tick_dt_s / gained_s * period_s > CATCHUP_GRACE_S
+    return backlog * tick_dt_s / gained_s * wakeup_s > CATCHUP_GRACE_S
 
 
 def run_catchup_passes(

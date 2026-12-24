@@ -1127,8 +1127,9 @@ class _SidPlayerMixin(BufferedWriteBackend):
              subtune uses the right $01 value. The player MC isn't rebuilt on a
              cue, so a subtune that needs a different bank than the start song
              would otherwise keep the start song's bank and play silent.
-          3. Give CIA #1 Timer A back to the kernal's rate, so the last
-             subtune's is not read as this one's own.
+          3. Give CIA #1 Timer A back to the kernal's rate, with the tick
+             divider of 1 that goes with it, so the last subtune's rate is not
+             read as this one's own.
           4. Atomically DMA-swap $0314/$0315 to point at the stub.
           5. The next kernal IRQ runs the stub: JSR init(new song), restore
              $D418=$0F, restore $0314/$0315 back to the regular PLAY handler,
@@ -1157,6 +1158,7 @@ class _SidPlayerMixin(BufferedWriteBackend):
                 f"{layout.player_base + _SID_PATCH_PLAYBANK:04X}", f"{bank & 0xFF:02X}"
             )
         self._lend_timer_a_to_tune()
+        self.write_memory(f"{layout.divider_addr:04X}", "01")
         self.write_regs(
             f"{VECTORS.IRQ:04X}", layout.stub_base & 0xFF, (layout.stub_base >> 8) & 0xFF
         )

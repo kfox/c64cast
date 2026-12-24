@@ -237,18 +237,19 @@ class SidFeatureStream:
             return  # ahead of / on schedule — let wall-clock catch up
         n = min(n, self._MAX_CATCHUP_TICKS)
         emu = self._host_emu
+        batch_s = self._poll_period * self._MAX_CATCHUP_PERIOD_FRACTION
         batch = run_catchup_passes(
             emu,
             lambda: self._process_tick(emu.regs(), emu.retriggers()),
             ticks=n,
-            seconds=self._poll_period * self._MAX_CATCHUP_PERIOD_FRACTION,
+            seconds=batch_s,
         )
         self._ticks_done += batch.passes
         backlog = target - self._ticks_done
         if batch.overran or (
             batch.passes < n
             and backlog_outlasts_grace(
-                batch, backlog, tick_dt_s=self._poll_dt, period_s=self._poll_period
+                batch, backlog, tick_dt_s=self._poll_dt, wakeup_s=self._poll_period + batch_s
             )
         ):
             self._warn_catchup_behind(backlog)

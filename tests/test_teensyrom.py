@@ -1736,6 +1736,7 @@ class BackendTest(unittest.TestCase):
         ram[timer] = kernal_cia1_latch("NTSC").to_bytes(2, "little")
         machine = SimpleNamespace(backend=b, now=100.0, calls=0.0, init_latch=init_latch)
         machine.latch = lambda: int.from_bytes(ram[timer], "little")
+        machine.ram = ram
 
         def emit(addr, payload):
             ram[addr : addr + len(payload)] = payload
@@ -1803,6 +1804,19 @@ class BackendTest(unittest.TestCase):
             self.assertAlmostEqual(rate, 150.0, delta=0.1)
             counted = (machine.now - b.sid_audio_start_time()) * rate
             self.assertAlmostEqual(counted, machine.calls + rate, places=1)
+
+    def test_a_cue_whose_rate_cannot_be_read_scans_the_keyboard_every_tick(self):
+        # The fast subtune's divider over the kernal's own rate would leave
+        # SHIFT scanned about 12 times a second.
+        with self._machine_that_never_resets(kernal_cia1_latch("NTSC") // 3) as machine:
+            b = machine.backend
+            b.run_sid_player(make_psid(num_songs=2, speed=0b01), song=1, play_rate="auto")
+            divider = _DEFAULT_PLAYER_LAYOUT.divider_addr
+            self.assertGreater(machine.ram[divider], 1)
+            machine.init_latch = None
+            with mock.patch.object(b, "read_memory", return_value=None):
+                b.cue_song_reinit(2)
+            self.assertEqual(machine.ram[divider], 1)
 
     def test_tune_play_divider_reads_cia1_on_tr(self):
         # A CIA #1 Timer A latch of $4000 (~61 Hz PLAY) → divider 2, patched at the
