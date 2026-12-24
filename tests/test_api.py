@@ -30,6 +30,7 @@ from test_socket_dma import (
 
 from c64cast.hw import api
 from c64cast.hw.api import (
+    _DEFAULT_PLAYER_LAYOUT,
     _REINIT_PATCH_BANK,
     _REINIT_PATCH_INIT_HI,
     _REINIT_PATCH_INIT_LO,
@@ -2468,6 +2469,19 @@ class SidPlayRateTest(unittest.TestCase):
         self.api.profile = replace(self.api.profile, system="PAL")
         self.assertAlmostEqual(self.api.sid_vsync_play_rate_hz(), 60.0, places=1)
         self.assertNotAlmostEqual(self.api.sid_vsync_play_rate_hz(), frame_rate("PAL"), places=1)
+
+    def test_a_tune_left_on_the_jiffy_reports_the_jiffy_rate_not_the_sample(self):
+        # The sample is the most of 16 reads of a down-counter: about 6% short
+        # of the latch on average, so a rate read off it runs the scope fast.
+        self._load(clock=None)
+        self.api._sid_player_layout = _DEFAULT_PLAYER_LAYOUT
+        sample = int(kernal_cia1_latch("NTSC") * 0.94)
+        with (
+            patch.object(self.api, "read_memory", return_value=sample.to_bytes(2, "little")),
+            patch.object(api, "time", FakeTime(sleep=None)),
+        ):
+            self.api._tune_play_divider()
+        self.assertAlmostEqual(self.api.sid_vsync_play_rate_hz(), 60.0, places=1)
 
 
 def _latch_hex(latch: int) -> str:

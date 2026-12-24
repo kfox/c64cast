@@ -1304,11 +1304,9 @@ class _SidPlayerMixin(BufferedWriteBackend):
                 cia1_latch_for_rate(retuned, self.profile.system),
             )
             play_rate_hz = retuned
-        # What a vsync tune's PLAY now runs at, for the scope's clock. A
-        # CIA-timed tune's own rate is not this: the host emulator derives that
-        # from the latch its INIT wrote.
-        if self._sid_parsed is not None and self._sid_parsed.song_is_vsync(song):
-            self._sid_vsync_play_rate_hz = play_rate_hz
+        # Never the sampled rate: the sample falls short of the latch, by about
+        # 6% on average, and the scope's clock would run that much fast.
+        self._sid_vsync_play_rate_hz = retuned
         divider = max(1, int(play_rate_hz / self._DIVIDER_TARGET_KERNAL_HZ))
         if divider > self._DIVIDER_MAX:
             divider = self._DIVIDER_MAX
