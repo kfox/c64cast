@@ -382,6 +382,7 @@ class FakeAPI:
 
     def cue_song_reinit(self, song, *, play_bank=None):
         self.cue_song_reinits.append(song)
+        self._sid_audio_start = time.time()
         self.cue_song_reinit_play_banks.append(play_bank)
 
     def put_config_item(self, category, item, value, *, timeout=3.0):

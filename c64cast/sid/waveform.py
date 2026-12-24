@@ -1663,12 +1663,11 @@ class WaveformScene(VoiceScopeRenderer, Scene):
         persistent state so a scroll trail or echo history from the prior
         subtune doesn't ghost-merge into the new one (only the in-memory
         buffers — the U64 bitmap catches up on the next _render_hires());
-        re-anchor the host-emu clock (the re-INIT stub runs on the next
-        kernal IRQ, ~1 frame, so the new subtune's PLAY tick 0 lines up with
-        now; see _poll_regs); re-arm the one-shot catch-up warning, since the
-        new subtune's PLAY may be affordable where the old one's was not; and
-        rebuild + restart the poll thread at the
-        new subtune's PLAY rate (it may be vsync vs the old one's CIA
+        re-anchor the host-emu clock to when the backend cued the re-INIT (the
+        cue returns only once it has settled the PLAY rate, ~0.3 s later);
+        re-arm the one-shot catch-up warning, since the new subtune's PLAY may
+        be affordable where the old one's was not; and rebuild + restart the
+        poll thread at the new subtune's PLAY rate (it may be vsync vs the old one's CIA
         multispeed — _resolve_poll_rate builds a fresh PollThread; stop+start
         is the supported restart pattern)."""
         now = time.time()
@@ -1686,7 +1685,7 @@ class WaveformScene(VoiceScopeRenderer, Scene):
         if self._last_y is not None:
             for i in range(len(self._last_y)):
                 self._last_y[i] = None
-        self._sid_start_time = now
+        self._sid_start_time = self.api.sid_audio_start_time() or now
         self._ticks_done = 0
         self._catchup_warned = False
         # The new subtune may carry a different PSID speed flag, so the cue's

@@ -1150,6 +1150,7 @@ class _SidPlayerMixin(BufferedWriteBackend):
         self.write_regs(
             f"{VECTORS.IRQ:04X}", layout.stub_base & 0xFF, (layout.stub_base >> 8) & 0xFF
         )
+        self._sid_audio_start = time.time()
         # The new subtune's INIT may reprogram CIA #1 Timer A. Longer settle
         # than run_sid_player's path: the cue takes effect on the NEXT kernal
         # IRQ, then the stub runs INIT, and only then is the post-INIT latch

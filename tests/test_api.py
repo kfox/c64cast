@@ -606,6 +606,22 @@ class RunSidPlayerTest(unittest.TestCase):
         self.assertEqual(addr3, VECTORS.IRQ)
         self.assertEqual(payload3, bytes([REINIT_STUB_ADDR & 0xFF, (REINIT_STUB_ADDR >> 8) & 0xFF]))
 
+    def test_a_cued_subtune_starts_at_its_cue_not_after_the_rate_is_settled(self):
+        self.api.run_sid_player(
+            self._make_sid(load=0x2000, init=0x2003, play=0x2006, num_songs=8, start_song=1)
+        )
+        clock = [200.0]
+
+        def settle(**_kwargs):
+            clock[0] += 0.3
+
+        with (
+            patch.object(self.api, "_tune_play_divider", side_effect=settle),
+            patch.object(api, "time", FakeTime(time=lambda: clock[0])),
+        ):
+            self.api.cue_song_reinit(7)
+        self.assertEqual(self.api.sid_audio_start_time(), 200.0)
+
     def test_cue_song_reinit_play_bank_override_patches_player_mc(self):
         # A subtune reading RAM under BASIC ROM needs $36 on the player MC's playBank
         # operand, so PLAY of the new subtune banks BASIC out (Times of Lore 2-11).

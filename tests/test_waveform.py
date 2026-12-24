@@ -2027,6 +2027,18 @@ class WaveformSceneTest(unittest.TestCase):
         finally:
             scene.teardown()
 
+    def test_cycle_style_starts_the_scope_when_the_backend_cued_the_subtune(self):
+        api = FakeAPI()
+        scene = waveform.WaveformScene(api, None, file=self.sid_path, song=1, duration_s=10.0)
+        scene.setup()
+        try:
+            cued_at = 1000.0
+            with patch.object(api, "sid_audio_start_time", return_value=cued_at):
+                scene.cycle_style(api)
+            self.assertEqual(scene._sid_start_time, cued_at)
+        finally:
+            scene.teardown()
+
     def test_cycle_style_relookups_songlengths(self):
         # When duration_s wasn't explicit and a SongLengths DB is present,
         # the new song's duration must be re-resolved from the DB.
