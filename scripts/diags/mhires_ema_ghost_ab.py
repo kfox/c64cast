@@ -39,7 +39,7 @@ import numpy as np
 from c64cast.app.config import _ASPECT_MODE_CHOICES, ColorCfg
 from c64cast.video.modes import base as modes_base
 from c64cast.video.palette import ColorFit, ColorFitAccumulator
-from scripts.diags._offline_video import DEFAULT_ASPECT_MODE, OfflineMhires, iter_frames
+from scripts.diags._offline_video import DEFAULT_ASPECT_MODE, OfflineVideo, iter_frames
 
 OUT_DIR = os.path.join(os.path.dirname(__file__), "out")
 
@@ -50,8 +50,8 @@ def _timecode(s: float) -> str:
 
 def fixed_fit_renderer(
     fit: ColorFit | None, aspect_mode: str = DEFAULT_ASPECT_MODE
-) -> OfflineMhires:
-    return OfflineMhires(color=ColorCfg(auto_fit=False), fit=fit, aspect_mode=aspect_mode)
+) -> OfflineVideo:
+    return OfflineVideo(color=ColorCfg(auto_fit=False), fit=fit, aspect_mode=aspect_mode)
 
 
 def render_sequence(
