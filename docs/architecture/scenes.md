@@ -151,6 +151,7 @@ On a `True` return the caller, `TransportSession._dispatch`, sets `Playlist.stop
 
 **`transport_loop_slot(slot, *, save, clear)`** — the pad action:
 
+* The slots of a resolved page URL are kept under the page's own address (`VideoScene._loop_identity`), because the stream URL is signed afresh at each resolution.
 * `clear` deletes the slot from `self._loop_store`. A pure file op, with no transport touch.
 * `save` persists the **current** `_loop_a`/`_loop_b` into the slot, showing OSD `"NO LOOP"` when `_loop_a is None` and there is nothing to save.
 * A plain press **recalls** the slot, or the whole-file default (`a=0, b=None`) if empty, sets `_loop_state = "active"`, resumes if paused, and seeks to A.

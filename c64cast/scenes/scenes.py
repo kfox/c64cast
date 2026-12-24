@@ -1603,8 +1603,7 @@ class VideoScene(MediaFileMixin, Scene):
         self._audio_hold_lock = threading.Lock()
         self._hold_since = 0.0
         # The resolved URL's yt-dlp attribution (None for a local file). Set
-        # post-construction by scene_factory._build_video; read by
-        # recording_metadata._video_source, nowhere in playback itself.
+        # post-construction by scene_factory._build_video.
         self.source_info: ResolvedMedia | None = None
         # Where playback begins. AVFileSource seeks + rebases PTS to it; quick
         # playback derives it from a URL's t=/start= timestamp.
@@ -1696,6 +1695,12 @@ class VideoScene(MediaFileMixin, Scene):
     def _content_name_for(self, filepath: str) -> str:
         return self._url_title or super()._content_name_for(filepath)
 
+    def _loop_identity(self) -> str:
+        """What saved loops are kept under. A page's stream URL is signed
+        afresh each time it is resolved, so it would never find them again."""
+        page = self.source_info.webpage_url if self.source_info is not None else None
+        return page or self.filepath
+
     def setup(self) -> None:
         if self._prepared:
             self._prepared = False
@@ -1710,7 +1715,7 @@ class VideoScene(MediaFileMixin, Scene):
         self.transport.reset()
         self._reset_played_time()
         self._audio_held = False
-        self.transport.loop_store = make_loop_preset_store(self.filepath)
+        self.transport.loop_store = make_loop_preset_store(self._loop_identity())
         if not ensure_pyav():
             self.report_setup_failure(
                 log,

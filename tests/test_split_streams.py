@@ -20,6 +20,7 @@ import numpy as np
 from _fakes import mock_backend, quiet_logging
 
 from c64cast.app.config import ColorCfg
+from c64cast.app.quickcast import ResolvedMedia
 from c64cast.audio.sampler import UltimateAudioSampler
 from c64cast.scenes import scenes
 from c64cast.scenes.scenes import VideoScene
@@ -536,6 +537,23 @@ class RefusalTest(SplitStreamTest):
             scene.setup()
         self.assertIn("permission denied", scene.setup_failure or "")
         self.assertNotIn(SIGNATURE, "\n".join(logs.output))
+
+    def test_saved_loops_are_found_again_under_a_newly_signed_url(self):
+        data_dir = {"C64CAST_DATA_DIR": tempfile.mkdtemp()}
+        self.enterContext(mock.patch.dict(os.environ, data_dir))
+        stores = []
+        for signed in (self.video, self.video.replace(SIGNATURE, "RESIGNED")):
+            scene = VideoScene(mock_backend(), None, mock.MagicMock(), signed, setup_progress=False)
+            scene.source_info = ResolvedMedia(
+                signed, "video", webpage_url="https://www.youtube.com/watch?v=abc"
+            )
+            self.addCleanup(scene.teardown)
+            with mock.patch.object(scenes, "AVFileSource"):
+                scene.setup()
+            assert scene.transport.loop_store is not None
+            stores.append(scene.transport.loop_store)
+        stores[0].save(1, 2.0, 3.0)
+        self.assertEqual(stores[1].load(), {"1": {"a": 2.0, "b": 3.0}})
 
     def test_a_failed_peak_scan_logs_no_signature(self):
         src = self._source()
