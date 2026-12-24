@@ -14,7 +14,7 @@ import threading
 
 import numpy as np
 
-from c64cast.hw.c64 import SCREEN, VECTORS, VIC, VIC_BANK_0, VIC_BANK_2
+from c64cast.hw.c64 import REU, SCREEN, VECTORS, VIC, VIC_BANK_0, VIC_BANK_2
 
 from .flicker import fuse_indices
 from .modes_irq import (
@@ -29,10 +29,16 @@ from .modes_irq import (
     FLICKER_TRACKER_OFF_BANK,
     FLICKER_TRACKER_OFF_D018,
     FRAME_TRACKER_ADDR,
+    FRAME_TRACKER_LEN,
     HOSTDMA_SWAP_IRQ_HANDLER,
     HOSTDMA_SWAP_REPORTING_IRQ_HANDLER,
     HOSTDMA_TRACKER_OFF_BANK,
     HOSTDMA_TRACKER_OFF_BG0,
+    MHIRES_FRAME_TRACKER_LEN,
+    REU_VIDEO_SCREEN_BASE,
+    REU_VIDEO_TOP,
+    SwapFlavor,
+    bank_swap_flavors,
 )
 from .palette import C64_PALETTE_BGR
 
@@ -43,11 +49,28 @@ _HOSTDMA_HANDLERS = (
     *_DMCM_HANDLERS,
 )
 _FLICKER_HANDLERS = (FLICKER_SWAP_IRQ_HANDLER, FLICKER_SWAP_REPORTING_IRQ_HANDLER)
+_REC_REGS_LEN = REU.LENGTH_HI + 1 - REU.C64_ADDR_LO
 
 
 def _installed_is_one_of(ram: bytes, handlers: tuple[bytes, ...]) -> bool:
     at = BANK_SWAP_IRQ_HANDLER_ADDR
     return any(ram[at : at + len(handler)] == handler for handler in handlers)
+
+
+def _swap_handler_is_hooked(ram: bytes | bytearray) -> bool:
+    return ram[VECTORS.IRQ] | (ram[VECTORS.IRQ + 1] << 8) == BANK_SWAP_IRQ_HANDLER_ADDR
+
+
+def _reu_swap_flavor(ram: bytes | bytearray) -> SwapFlavor | None:
+    """Which REU bank-swap dispatcher is running, or None. Teardown unhooks
+    $0314 and leaves the handler's bytes behind, so both are checked."""
+    if not _swap_handler_is_hooked(ram):
+        return None
+    at = BANK_SWAP_IRQ_HANDLER_ADDR
+    for handler, flavor in bank_swap_flavors().items():
+        if ram[at : at + len(handler)] == handler:
+            return flavor
+    return None
 
 
 def _builtin_charset() -> bytes:
@@ -88,7 +111,8 @@ def _builtin_charset() -> bytes:
 
 
 class Framebuffer:
-    """Shadow + renderer. Register with `api.add_write_listener(fb.on_write)`."""
+    """Shadow + renderer. Register with `api.add_write_listener(fb.on_write)`
+    and `api.add_reu_write_listener(fb.on_reu_write)`."""
 
     def __init__(self, charset_path: str | None = None):
         self.ram = bytearray(0x10000)
@@ -101,6 +125,7 @@ class Framebuffer:
         self.ram[VIC.D021_BG0] = 6  # blue
         for i in range(SCREEN.N_CELLS):
             self.ram[SCREEN.COLOR_RAM + i] = 14
+        self._staged = bytearray(REU_VIDEO_TOP - REU_VIDEO_SCREEN_BASE)
         self._lock = threading.Lock()
 
         from c64cast.hw.char_rom import load_glyphs
@@ -117,6 +142,53 @@ class Framebuffer:
             end = 0x10000
         with self._lock:
             self.ram[address:end] = data
+            if address <= REU.COMMAND < end and self.ram[REU.COMMAND] == REU.CMD_FETCH_EXEC:
+                self._fetch(bytes(self.ram[REU.C64_ADDR_LO : REU.LENGTH_HI + 1]))
+            if address <= FRAME_TRACKER_ADDR < end:
+                self._follow_staged_frame()
+
+    def on_reu_write(self, reu_offset: int, data: bytes) -> None:
+        """Shadow a REU write to the video staging area. Audio streams through
+        the rest of the REU."""
+        start = max(reu_offset, REU_VIDEO_SCREEN_BASE)
+        end = min(reu_offset + len(data), REU_VIDEO_TOP)
+        if start >= end:
+            return
+        with self._lock:
+            self._staged[start - REU_VIDEO_SCREEN_BASE : end - REU_VIDEO_SCREEN_BASE] = data[
+                start - reu_offset : end - reu_offset
+            ]
+
+    def _fetch(self, regs: bytes) -> None:
+        """The REU's copy into C64 memory for one set of $DF02-$DF08 bytes."""
+        dest = int.from_bytes(regs[0:2], "little")
+        length = int.from_bytes(regs[5:7], "little")
+        start = int.from_bytes(regs[2:5], "little") - REU_VIDEO_SCREEN_BASE
+        if start >= 0 and start + length <= len(self._staged):
+            self.ram[dest : dest + length] = self._staged[start : start + length]
+
+    def _follow_staged_frame(self) -> None:
+        """Do what the C64's bank-swap IRQ does with a frame the host has just
+        armed, except that the frame always goes to bank 0: which bank is on
+        show is the IRQ's business and never crosses the wire."""
+        flavor = _reu_swap_flavor(self.ram)
+        if flavor is None:
+            return
+        length = MHIRES_FRAME_TRACKER_LEN if flavor.mhires else FRAME_TRACKER_LEN
+        tracker = bytes(self.ram[FRAME_TRACKER_ADDR : FRAME_TRACKER_ADDR + length])
+        if not tracker[-1]:
+            return
+        bitmap, screen, color = (
+            tracker[i * _REC_REGS_LEN : (i + 1) * _REC_REGS_LEN] for i in range(3)
+        )
+        self._fetch(bitmap)
+        self._fetch(screen)
+        if flavor.mhires:
+            self._fetch(color)
+            bg0, bg1_bg2 = tracker[-3:-1]
+            self.ram[VIC.D021_BG0] = bg0
+            self.ram[VIC.D022_BG1] = bg1_bg2 & 0x0F
+            self.ram[VIC.D023_BG2] = bg1_bg2 >> 4
 
     def render(self) -> np.ndarray:
         """Produce a (200, 320, 3) uint8 BGR image of the current screen."""
@@ -148,12 +220,8 @@ class Framebuffer:
         so the tracker is the best host-observable proxy for "current bank."
 
         Bank 0 whenever no host-DMA bank-swapping handler is installed: plain
-        single-buffer (always bank 0), or a REU-staged mode, whose bitmap and
-        screen bytes never reach the shadow at all (REUWRITE bypasses
-        add_write_listener — see caveats.md), so which bank they'd land in
-        doesn't matter here."""
-        vector = ram[VECTORS.IRQ] | (ram[VECTORS.IRQ + 1] << 8)
-        if vector != BANK_SWAP_IRQ_HANDLER_ADDR:
+        single-buffer, or a REU-staged mode (`_follow_staged_frame`)."""
+        if not _swap_handler_is_hooked(ram):
             return VIC_BANK_0.BASE
         if _installed_is_one_of(ram, _HOSTDMA_HANDLERS):
             bank_byte = ram[FRAME_TRACKER_ADDR + HOSTDMA_TRACKER_OFF_BANK]
@@ -318,8 +386,7 @@ class Framebuffer:
         """$D021-$D023, from the tracker where a host-DMA page flip writes them
         on the C64 (see `_vic_bank_base`)."""
         bg0, bg1, bg2 = VIC.D021_BG0, VIC.D022_BG1, VIC.D023_BG2
-        vector = ram[VECTORS.IRQ] | (ram[VECTORS.IRQ + 1] << 8)
-        if vector == BANK_SWAP_IRQ_HANDLER_ADDR:
+        if _swap_handler_is_hooked(ram):
             if _installed_is_one_of(ram, (*_HOSTDMA_HANDLERS, *_FLICKER_HANDLERS)):
                 bg0 = FRAME_TRACKER_ADDR + HOSTDMA_TRACKER_OFF_BG0
             if _installed_is_one_of(ram, _DMCM_HANDLERS):

@@ -566,6 +566,7 @@ def _build_preview_and_recording(
 
         framebuffer = _FB(charset_path=cfg.preview.charset_path)
         api.add_write_listener(framebuffer.on_write)
+        api.add_reu_write_listener(framebuffer.on_reu_write)
     if cfg.preview.enabled:
         assert framebuffer is not None
         from c64cast.video.preview import PreviewWindow as _PW

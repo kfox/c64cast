@@ -608,6 +608,9 @@ class C64Backend(ABC):
     @abstractmethod
     def remove_write_listener(self, callback: WriteListener) -> None: ...
 
+    @abstractmethod
+    def add_reu_write_listener(self, callback: WriteListener) -> None: ...
+
     @property
     @abstractmethod
     def stats(self) -> dict[str, int]: ...
@@ -921,6 +924,7 @@ class BufferedWriteBackend(C64Backend):
             "bytes": 0,
         }
         self._listeners: list[WriteListener] = []
+        self._reu_listeners: list[WriteListener] = []
         self._consecutive_errors = 0
         self._failure_lock = threading.Lock()
         # Failed `_emit`s per issuing thread; weak, so a finished thread's
@@ -1019,8 +1023,19 @@ class BufferedWriteBackend(C64Backend):
         with contextlib.suppress(ValueError):
             self._listeners.remove(callback)
 
+    def add_reu_write_listener(self, callback: WriteListener) -> None:
+        """`add_write_listener` for `reu_write`: the callback gets the REU
+        offset its caller named, and only once the link has taken the write."""
+        self._reu_listeners.append(callback)
+
+    def _notify_reu(self, reu_offset: int, data: bytes) -> None:
+        self._call_listeners(self._reu_listeners, reu_offset, data)
+
     def _notify(self, address: int, data: bytes) -> None:
-        for cb in self._listeners:
+        self._call_listeners(self._listeners, address, data)
+
+    def _call_listeners(self, listeners: list[WriteListener], address: int, data: bytes) -> None:
+        for cb in listeners:
             try:
                 cb(address, data)
             except Exception:

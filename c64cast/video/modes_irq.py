@@ -18,6 +18,7 @@ See docs/architecture/video-color.md#modes_irqpy--c64-side-irq-handlers--reu-pus
 
 from __future__ import annotations
 
+import itertools
 import logging
 import math
 import time
@@ -1578,6 +1579,29 @@ def mask_irq_sources(api: C64Backend, *, drain_reu_copy: bool = False) -> None:
     api.write_memory("D01A", "00")
     if drain_reu_copy:
         wait_out_reu_copy()
+
+
+class SwapFlavor(NamedTuple):
+    mhires: bool
+
+
+@cache
+def bank_swap_flavors() -> dict[bytes, SwapFlavor]:
+    """Every REU bank-swap dispatcher any link installs, for the software
+    mirror to recognize the one it sees written."""
+    links = (
+        (BANK_SWAP_CHUNK_SIZE, False),
+        (BANK_SWAP_CHUNK_SIZE_SHORT, False),
+        (BANK_SWAP_CHUNK_SIZE_SHORT, True),
+    )
+    found = {}
+    for (chunk_bytes, verify), pump in itertools.product(links, (False, True)):
+        dmcm = _dmcm_dispatcher(pump=pump, chunk_bytes=chunk_bytes, verify=verify)
+        found[dmcm] = SwapFlavor(mhires=True)
+        for mhires in (False, True):
+            code = _dispatcher(mhires=mhires, pump=pump, chunk_bytes=chunk_bytes, verify=verify)
+            found[code] = SwapFlavor(mhires)
+    return found
 
 
 def install_bank_swap_irq(

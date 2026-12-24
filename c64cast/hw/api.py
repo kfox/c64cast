@@ -2429,6 +2429,7 @@ class Ultimate64API(_SidPlayerMixin, _StubRunnerBackend):
         existing audio/video REU paths still reach `self.socket_dma.reuwrite`
         directly, this is the backend-agnostic entry point."""
         self.socket_dma.reuwrite(reu_offset, data)
+        self._notify_reu(reu_offset, data)
 
     def open_video_stream(self) -> VicStreamReceiver:
         """A stopped receiver for this machine's own VIC output.

@@ -679,6 +679,7 @@ class TeensyROMBackend(_SidPlayerMixin, _StubRunnerBackend):
                 pos = (pos + n) & mask
         except (OSError, TRError) as e:
             raise TRReuWriteError(str(e)) from e
+        self._notify_reu(reu_offset, data)
 
     def run_basic_clear_loop(self, timeout: float = 5.0) -> None:
         """Bring the C64 to a clean, streamable idle state.

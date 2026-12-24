@@ -688,24 +688,9 @@ that costs you:
   program draws for itself aren't modeled.
 * **Launcher scenes show nothing.** A `.prg`/`.crt` renders on the C64 with no
   host-side pixel writes at all, so the window (and the recording) stay blank.
-* **REU-staged bitmap scenes show black.** With `[video].use_reu_staged`
-  active (the default on a REU-enabled U64 for hires/mhires/dmcm), frames go out
-  via `REUWRITE` and a C64-side IRQ DMAs them into the off-screen VIC bank.
-  Those writes never reach `add_write_listener`, so the shadow never sees the
-  pixels. `[video].use_reu_staged = false` routes them back through host DMA
-  and the preview fills in — verified on hardware.
-
-  The host-DMA `double_buffer` page flip (and `flicker_tolerance`'s own
-  bank-swapping double buffer) writes both banks over the observable path, so
-  the pixels ARE in the shadow — but the swap that decides which bank is
-  *live* is a C64-side `STA $DD00` inside the raster IRQ, which the host never
-  issues and so never reaches `add_write_listener` either. `render()` follows
-  the frame tracker's own pending-bank byte instead (see
-  `Framebuffer._vic_bank_base`) — the same byte the IRQ itself reads to decide
-  what to commit at the next safe vblank — rather than the (permanently stale)
-  shadowed `$DD00`. That is exact whenever the real swap has already
-  committed by the time something calls `render()`, which the raster gate
-  bounds to at most one field of lag (see `modes_irq.py`).
+* **It shows a frame once the C64 has been told about it**, not once the VIC has
+  drawn it. A page flip and an REU copy both finish on the C64, in an IRQ the
+  host cannot see, so the window leads the monitor by up to a few fields.
 * **Text needs a real CHARGEN dump** — see below.
 * **It is not visual verification.** Proving what the VIC actually put on
   HDMI needs a capture device (the `hw-visual-verify` skill), not this.

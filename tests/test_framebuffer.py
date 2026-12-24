@@ -14,6 +14,7 @@ from _fakes import FakeAPI
 from c64cast.video.modes.dmcm import DMCMDisplayMode
 from c64cast.video.modes.hires import HiresDisplayMode
 from c64cast.video.modes.mhires import MultiHiresDisplayMode
+from c64cast.video.modes.petscii import PETSCIIDisplayMode
 from scripts.diags.render_offline import RenderBackend
 
 
@@ -33,7 +34,7 @@ def _replay(api, fb):
 
 class FrameDeliveryTest(unittest.TestCase):
     """Preview and recording show the same picture however a frame reaches
-    the C64: written in place or page-flipped."""
+    the C64: written in place, page-flipped, or staged through the REU."""
 
     def _shown(self, make, frames):
         from c64cast.video.framebuffer import Framebuffer
@@ -41,6 +42,7 @@ class FrameDeliveryTest(unittest.TestCase):
         api = RenderBackend()
         fb = Framebuffer()
         api.add_write_listener(fb.on_write)
+        api.add_reu_write_listener(fb.on_reu_write)
         mode = make()
         mode.setup(api)
         for frame in frames:
@@ -61,10 +63,30 @@ class FrameDeliveryTest(unittest.TestCase):
             self._shown(lambda: make(**{delivery: True}), self._frames()), in_place
         )
 
+    def test_a_staged_scene_shows_what_writing_in_place_shows(self):
+        for mode in (
+            HiresDisplayMode,
+            MultiHiresDisplayMode,
+            DMCMDisplayMode,
+            PETSCIIDisplayMode,
+        ):
+            with self.subTest(mode=mode.__name__):
+                self._assert_same_picture(mode, "use_reu_staged")
+
     def test_a_page_flipped_scene_shows_what_writing_in_place_shows(self):
         for mode in (HiresDisplayMode, MultiHiresDisplayMode, DMCMDisplayMode):
             with self.subTest(mode=mode.__name__):
                 self._assert_same_picture(mode, "double_buffer")
+
+    def test_audio_streaming_through_the_reu_leaves_the_picture_alone(self):
+        from c64cast.video.framebuffer import Framebuffer
+        from c64cast.video.modes_irq import REU_VIDEO_SCREEN_BASE, REU_VIDEO_TOP
+
+        fb = Framebuffer()
+        blank = bytes(fb._staged)
+        for offset in (0, REU_VIDEO_SCREEN_BASE - 64, REU_VIDEO_TOP):
+            fb.on_reu_write(offset, b"\xaa" * 64)
+        self.assertEqual(bytes(fb._staged), blank)
 
 
 class FramebufferTest(unittest.TestCase):
