@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import os
+import string
 
 import numpy as np
 
@@ -46,13 +47,19 @@ def _placeholder_art(missing_path: str) -> list[str]:
     return [top, body1, body2, body3, top]
 
 
+def _is_blank(line: str) -> bool:
+    # A bare strip() also drops U+0085 and U+00A0, which art files use as raw
+    # screen codes (U+00A0 is the solid block).
+    return not line.strip(string.whitespace)
+
+
 def _load_art(path: str) -> list[str]:
     with open(paths.expand_user(path), encoding="utf-8", errors="replace") as f:
         raw = f.read().rstrip("\n")
     lines = raw.split("\n")
-    while lines and not lines[0].strip():
+    while lines and _is_blank(lines[0]):
         lines.pop(0)
-    while lines and not lines[-1].strip():
+    while lines and _is_blank(lines[-1]):
         lines.pop()
     if not lines:
         raise ValueError("logo: file is empty after stripping blank rows")

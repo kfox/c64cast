@@ -1171,6 +1171,15 @@ class LogoTest(unittest.TestCase):
         ov.compose(buffers, scene=MagicMock(), t=0.0)
         self.assertEqual(bytes(buffers["screen"][0:4]), bytes([0xA0, 0xAE, 0x01, 0x27]))
 
+    def test_rows_of_only_solid_blocks_are_kept(self):
+        from c64cast.scenes.overlays.logo import LogoOverlay
+
+        path = os.path.join(tempfile.mkdtemp(), "art.txt")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(" \t\n\u00a0\u00a0\nAB\n\u0085\u00a0\n  \n")
+        ov = LogoOverlay(file=path, corner="top-left")
+        self.assertEqual(ov.lines, ["\u00a0\u00a0", "AB", "\u0085\u00a0"])
+
     def test_missing_file_uses_placeholder(self):
         # Documented behavior: missing file → placeholder render so the
         # example config can ship with a hint path that still works.
