@@ -47,6 +47,11 @@ class ProbeTest(unittest.TestCase):
         vdc.probe_ram_size_kib(porthole(fake))
         self.assertEqual(fake.ram[0x3FFF], 0x5A)
 
+    def test_ram_size_64k_when_0xbfff_already_holds_the_inverse_of_0x3fff(self):
+        fake = FakeVdc(ram_kib=64)
+        fake.ram[0x3FFF], fake.ram[0xBFFF] = 0x00, 0xFF
+        self.assertEqual(vdc.probe_ram_size_kib(porthole(fake)), 64)
+
 
 class PortholeRamTest(unittest.TestCase):
     def test_write_then_read_ram_round_trips(self):
@@ -54,6 +59,11 @@ class PortholeRamTest(unittest.TestCase):
         port = porthole(fake)
         port.write_ram(0x1000, bytes(range(32)))
         self.assertEqual(port.read_ram(0x1000, 32), bytes(range(32)))
+
+    def test_write_ram_waits_for_the_chip_to_store_each_byte(self):
+        port = porthole(FakeVdc(busy_accesses=3))
+        port.write_ram(0x1000, bytes(range(1, 33)))
+        self.assertEqual(port.read_ram(0x1000, 32), bytes(range(1, 33)))
 
     def test_block_fill_uses_hardware_and_is_cheap(self):
         fake = FakeVdc()

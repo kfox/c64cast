@@ -127,7 +127,7 @@ H_SCROLL_NEUTRAL: Final = 4
 # Time the VDC needs per byte of a block op, measured on an 8563 R8/R9: a
 # 255-byte chunk is clean at 4 ms between R30 writes and drops chunks at 2 ms.
 BLOCK_BYTE_TIME_S: Final = 1.6e-5
-BLOCK_POLL_LIMIT: Final = 40
+READY_POLL_LIMIT: Final = 40
 H_SCROLL_BITMAP_BIT: Final = 0x80  # R25 bit 7: bitmap (graphics) mode
 H_SCROLL_ATTR_BIT: Final = 0x40  # R25 bit 6: per-cell attributes enabled
 CHARSET_64K_BITS: Final = 0x18  # R28: OR in to address the full 64 KiB
@@ -264,11 +264,12 @@ class VdcPorthole:
     def __init__(self, write: WriteFn, read: ReadFn, *, block_wait: bool = True) -> None:
         self._write = write
         self._read = read
-        # An R30 write issued while the VDC is still executing the previous one
-        # is DROPPED, and reprogramming R18/R19 mid-op diverts the rest of it.
+        # An R30 write during a block op changes that op's length instead of
+        # starting another, and reprogramming R18/R19 diverts the rest of it.
         # Measured on an 8563 R8/R9: filling 8000 bytes as 32 chunks corrupts
         # 6348 bytes back-to-back and 0 with 4 ms between chunks, and the
-        # failures are always the trailing chunks. Tests pass block_wait=False.
+        # failures are always the trailing chunks. Tests pass block_wait=False
+        # to skip the sleep.
         self._block_wait = block_wait
         # R24 carries the vertical smooth scroll (bits 0-4) and reverse-screen
         # (bit 6) alongside the block-op mode bit, and porthole reads are
@@ -278,15 +279,33 @@ class VdcPorthole:
 
     # ---- register access ------------------------------------------------
 
+    def _await_ready(self) -> None:
+        """Poll until the last operation is done. On an 8563 R9, an access
+        before that can merge with a pending R31 write, cancel it, or move it to
+        another page. Gives up after a bounded number of polls rather than
+        hanging on a link that has stopped answering."""
+        for _ in range(READY_POLL_LIMIT):
+            status = self.read_status()
+            if status is None or status & STATUS_READY:
+                return
+
+    def _write_data(self, value: int) -> None:
+        self._await_ready()
+        self._write(D601_DATA, bytes([value & 0xFF]))
+
+    def _read_data(self) -> bytes | None:
+        self._await_ready()
+        return self._read(D601_DATA, 1)
+
     def write_reg(self, reg: int, value: int) -> None:
         if reg == R.V_SCROLL_CTRL:
             self._v_scroll_ctrl = value & ~V_SCROLL_COPY_BIT & 0xFF
         self._write(D600_ADDR_STATUS, bytes([reg & 0xFF]))
-        self._write(D601_DATA, bytes([value & 0xFF]))
+        self._write_data(value)
 
     def read_reg(self, reg: int) -> int | None:
         self._write(D600_ADDR_STATUS, bytes([reg & 0xFF]))
-        got = self._read(D601_DATA, 1)
+        got = self._read_data()
         return None if not got else got[0]
 
     def read_status(self) -> int | None:
@@ -304,7 +323,7 @@ class VdcPorthole:
         self.write_reg(R.UPDATE_LO, vram_addr & 0xFF)
 
     def read_ram(self, vram_addr: int, length: int) -> bytes | None:
-        """Read ``length`` bytes from VRAM. One porthole round-trip per byte.
+        """Read ``length`` bytes from VRAM. Two porthole round trips per byte.
 
         Rarely, a long burst comes back with a single corrupted byte (~1 pass in
         20 at 300 bytes). A caller that must trust the bytes should re-read and
@@ -313,20 +332,20 @@ class VdcPorthole:
         self._write(D600_ADDR_STATUS, bytes([R.DATA]))
         out = bytearray()
         for _ in range(length):
-            got = self._read(D601_DATA, 1)
+            got = self._read_data()
             if got is None:
                 return None
             out += got
         return bytes(out)
 
     def write_ram(self, vram_addr: int, data: bytes) -> None:
-        """Write ``data`` to VRAM. One porthole write per byte (``$D600`` stays
-        selected on R31, so it is a single ``write_memory`` of one byte to
-        ``$D601`` each). Slow by construction — ~24 KiB is seconds."""
+        """Write ``data`` to VRAM. One status read and one porthole write per
+        byte (``$D600`` stays selected on R31). Slow by construction — ~24 KiB
+        is seconds."""
         self.set_update_addr(vram_addr)
         self._write(D600_ADDR_STATUS, bytes([R.DATA]))
         for b in data:
-            self._write(D601_DATA, bytes([b]))
+            self._write_data(b)
 
     def block_fill(self, vram_addr: int, value: int, count: int) -> None:
         """Fill ``count`` VRAM bytes with ``value`` using the VDC's hardware
@@ -357,7 +376,7 @@ class VdcPorthole:
         exactly K operations, so a large count goes out 255 at a time.
 
         Each chunk is waited out before the next goes out. A write landing while
-        the VDC is still running the previous one is silently dropped, so
+        the VDC is still running the previous one resizes that op, so
         back-to-back chunks lose the tail of a large op rather than failing."""
         while count > 0:
             chunk = min(count, 255)
@@ -370,15 +389,11 @@ class VdcPorthole:
 
         Sleep the expected duration first, then confirm with the status bit: a
         poll costs a read round trip, so paying only one of them beats spinning
-        from zero. Gives up after a bounded number of polls rather than hanging
-        on a link that has stopped answering."""
+        from zero."""
         if not self._block_wait:
             return
         time.sleep(nbytes * BLOCK_BYTE_TIME_S)
-        for _ in range(BLOCK_POLL_LIMIT):
-            status = self.read_status()
-            if status is None or status & STATUS_READY:
-                return
+        self._await_ready()
 
     def page_flip(self, display_addr: int, attr_addr: int) -> None:
         """Point the VDC at a different bitmap + attribute buffer (4 register
@@ -430,13 +445,14 @@ def probe_ram_size_kib(port: VdcPorthole) -> int | None:
     """16 or 64 (KiB), or ``None`` if a porthole read failed.
 
     The ``vdclib.a`` trick: on 16 KiB hardware the upper and lower halves of the
-    address space alias the same chips, so writing an inverted value at
-    ``$3FFF`` shows up when you read ``$BFFF``. Non-destructive — the original
-    byte at ``$3FFF`` is restored."""
-    original = port.read_ram(0x3FFF, 1)
-    if original is None:
+    address space alias the same chips, so a value written at ``$3FFF`` shows up
+    when you read ``$BFFF``. The value is the inverse of what ``$BFFF`` holds, so
+    it cannot already be there. Non-destructive — the original byte at ``$3FFF``
+    is restored."""
+    original, far = port.read_ram(0x3FFF, 1), port.read_ram(0xBFFF, 1)
+    if original is None or far is None:
         return None
-    probe = original[0] ^ 0xFF
+    probe = far[0] ^ 0xFF
     port.write_ram(0x3FFF, bytes([probe]))
     echo = port.read_ram(0xBFFF, 1)
     port.write_ram(0x3FFF, original)  # restore regardless
