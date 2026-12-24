@@ -1199,7 +1199,7 @@ class LogoTest(unittest.TestCase):
 
         path = os.path.join(tempfile.mkdtemp(), "art.txt")
         with open(path, "w", encoding="utf-8") as f:
-            f.write("A B\n")
+            f.write("A B\nC\n")
         for bg_color in ("none", "None"):
             with self.subTest(bg_color=bg_color):
                 ov = LogoOverlay(file=path, corner="top-left", bg_color=bg_color)
@@ -1207,6 +1207,7 @@ class LogoTest(unittest.TestCase):
                 buffers["screen"][:] = 0x51
                 ov.compose(buffers, scene=MagicMock(), t=0.0)
                 self.assertEqual(bytes(buffers["screen"][0:4]), bytes([0x01, 0x51, 0x02, 0x51]))
+                self.assertEqual(bytes(buffers["screen"][40:44]), bytes([0x03, 0x51, 0x51, 0x51]))
 
                 bitmap = np.full(8000, 0x55, dtype=np.uint8)
                 screen = np.full(1000, 0x23, dtype=np.uint8)

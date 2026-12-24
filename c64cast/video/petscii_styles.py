@@ -225,7 +225,8 @@ class RandomGlyphStyle(PetsciiStyle):
             self.reset()
         assert self._screen is not None
         color = _quantize_color(img, channel_boost, hue_corrections, perceptual)
-        return self._screen, color
+        # Overlays paint into the returned buffer.
+        return self._screen.copy(), color
 
 
 class LetterRainStyle(PetsciiStyle):
