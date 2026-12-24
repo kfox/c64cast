@@ -300,8 +300,8 @@ Every name c64cast answers to — 478 of them — and the pages that discuss eac
 <!-- table: index -->
 | Term | See |
 |---|---|
-| `kawari160` | [The Nine Display Modes (3)](04-display-pipeline.md#the-nine-display-modes), [Measured Frame Rates (5)](06-under-the-hood.md#measured-frame-rates), [`blank` (B)](21-appendix-b-scene-types.md#blank) |
-| `kawari320` | [The Nine Display Modes (3)](04-display-pipeline.md#the-nine-display-modes), [Measured Frame Rates (5)](06-under-the-hood.md#measured-frame-rates), [`blank` (B)](21-appendix-b-scene-types.md#blank) |
+| `kawari160` | [The Nine Display Modes (3)](04-display-pipeline.md#the-nine-display-modes), [Measured Frame Rates (5)](06-under-the-hood.md#measured-frame-rates), [The Preview Window (6)](07-inputs-and-outputs.md#the-preview-window) |
+| `kawari320` | [The Nine Display Modes (3)](04-display-pipeline.md#the-nine-display-modes), [Measured Frame Rates (5)](06-under-the-hood.md#measured-frame-rates), [The Preview Window (6)](07-inputs-and-outputs.md#the-preview-window) |
 
 ## L
 

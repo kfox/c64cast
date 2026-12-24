@@ -693,6 +693,8 @@ that costs you:
   program draws for itself aren't modeled.
 * **Launcher scenes show nothing.** A `.prg`/`.crt` renders on the C64 with no
   host-side pixel writes at all, so the window (and the recording) stay blank.
+* **Kawari scenes show nothing.** `kawari160` and `kawari320` draw into the
+  VIC-II Kawari's own video memory, which the mirror does not model.
 * **It shows a frame once the C64 has been told about it**, not once the VIC has
   drawn it. A page flip and an REU copy both finish on the C64, in an IRQ the
   host cannot see, so the window leads the monitor by up to a few fields.

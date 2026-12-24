@@ -516,11 +516,12 @@ def _build_input_controls(
 
 
 def _detach_framebuffer(api: C64Backend, framebuffer: Framebuffer | None) -> None:
-    """Stop shadowing DMA writes into ``framebuffer``. A no-op when there is
-    none, and idempotent, so both the build-failure path and teardown_stack
-    can call it."""
+    """Stop shadowing DMA and REU writes into ``framebuffer``. A no-op when
+    there is none, and idempotent, so both the build-failure path and
+    teardown_stack can call it."""
     if framebuffer is not None:
         api.remove_write_listener(framebuffer.on_write)
+        api.remove_reu_write_listener(framebuffer.on_reu_write)
 
 
 #: Bounds the `-2`, `-3`, … search, which costs a file creation per step.

@@ -120,7 +120,7 @@ class Framebuffer:
         self.ram[VIC.D021_BG0] = 6  # blue
         for i in range(SCREEN.N_CELLS):
             self.ram[SCREEN.COLOR_RAM + i] = 14
-        self._staged = bytearray(REU_VIDEO_TOP - REU_VIDEO_SCREEN_BASE)
+        self._staged = bytearray(REU_VIDEO_TOP + 1 - REU_VIDEO_SCREEN_BASE)
         self._lock = threading.Lock()
 
         from c64cast.hw.char_rom import load_glyphs
@@ -146,7 +146,7 @@ class Framebuffer:
         """Shadow a REU write to the video staging area. Audio streams through
         the rest of the REU."""
         start = max(reu_offset, REU_VIDEO_SCREEN_BASE)
-        end = min(reu_offset + len(data), REU_VIDEO_TOP)
+        end = min(reu_offset + len(data), REU_VIDEO_TOP + 1)
         if start >= end:
             return
         with self._lock:

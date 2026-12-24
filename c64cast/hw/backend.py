@@ -611,6 +611,9 @@ class C64Backend(ABC):
     @abstractmethod
     def add_reu_write_listener(self, callback: WriteListener) -> None: ...
 
+    @abstractmethod
+    def remove_reu_write_listener(self, callback: WriteListener) -> None: ...
+
     @property
     @abstractmethod
     def stats(self) -> dict[str, int]: ...
@@ -1027,6 +1030,10 @@ class BufferedWriteBackend(C64Backend):
         """`add_write_listener` for `reu_write`: the callback gets the REU
         offset its caller named, and only once the link has taken the write."""
         self._reu_listeners.append(callback)
+
+    def remove_reu_write_listener(self, callback: WriteListener) -> None:
+        with contextlib.suppress(ValueError):
+            self._reu_listeners.remove(callback)
 
     def _notify_reu(self, reu_offset: int, data: bytes) -> None:
         self._call_listeners(self._reu_listeners, reu_offset, data)

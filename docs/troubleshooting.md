@@ -270,8 +270,10 @@ relaunch Terminal. OpenCV's AVFoundation backend will then enumerate.
 
 Expected in a `launcher` scene: the preview is a host-side reconstruction of
 the writes c64cast sends, and a `.prg` or `.crt` draws on the Commodore with no
-host-side pixel writes at all, so there is nothing to reconstruct. It has no
-workaround. Any other scene should show its picture there.
+host-side pixel writes at all, so there is nothing to reconstruct. Expected in
+a `kawari160` or `kawari320` scene too, whose picture is in the VIC-II Kawari's
+own video memory. Neither has a workaround. Any other scene should show its
+picture there.
 
 The preview is not visual verification of what the VIC drew; that needs a
 capture device. Full list of blind spots:
