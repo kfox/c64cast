@@ -1764,7 +1764,10 @@ class AudioStreamer:
         return QUEUE_PUT_TIMEOUT_S + (n + 2 * self.chunk_size) / self.effective_rate
 
     def _consumer_due(self) -> bool:
-        return self._start_hold.is_set() and not self._output_paused
+        # A blob refused while a write waits for the link would leave the sound
+        # ahead of the picture by its length.
+        writing = self._reu_stream is not None and self._reu_stream.writing
+        return self._start_hold.is_set() and not self._output_paused and not writing
 
     def _tell_if_held_full(self) -> None:
         held = self._worker_parked and not self._start_hold.is_set()

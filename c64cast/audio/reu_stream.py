@@ -145,6 +145,7 @@ class ReuStream:
         self._armed = False
         self._closed = False
         self.paused = False
+        self.writing = False
         self._silent_since: float | None = None
         self._paused_at = 0.0
         # From a rewind until the lead is back: running dry then is the seek's.
@@ -289,7 +290,12 @@ class ReuStream:
         while data:
             offset = position % RING_BYTES
             n = min(len(data), RING_BYTES - offset, REU_UPLOAD_SLICE)
-            if not self._write_through_outage(REU_MIC_BASE + offset, data[:n]):
+            self.writing = True
+            try:
+                landed = self._write_through_outage(REU_MIC_BASE + offset, data[:n])
+            finally:
+                self.writing = False
+            if not landed:
                 return
             position += n
             data = data[n:]

@@ -432,6 +432,30 @@ class ReuStreamTest(unittest.TestCase):
         self.assertTrue(self.st.running)
         self.assertNotIn(SOUND, self.heard[self.heard.index(0x22) :])
 
+    def test_a_push_waits_out_a_link_outage(self):
+        self._start(30)
+        self.st._queued_samples = self.st._max_queued_samples
+        write = self.api.reu_write
+        back_at = self.now + 10.0
+        accepted: list[int] = []
+
+        def push_while_down(offset: int, data: bytes) -> None:
+            if not accepted:
+                accepted.append(self.st.push_samples(np.zeros(1024, dtype=np.int16)))
+            write(offset, data)
+
+        def sleep(seconds: float) -> None:
+            self.now += seconds
+            if self.now >= back_at:
+                self.st._queued_samples = 0
+
+        self.api.reu_write = push_while_down
+        with mock.patch.object(
+            audio_mod, "time", FakeTime(monotonic=lambda: self.now, sleep=sleep)
+        ):
+            self.stream._write(0, b"\x00")
+        self.assertEqual(accepted, [1024])
+
     def test_an_outage_does_not_hold_up_a_stop(self):
         self._start(30)
 

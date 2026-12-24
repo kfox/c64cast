@@ -728,7 +728,7 @@ With `[audio].use_reu_pump` on, a local file's soundtrack is staged in the REU w
 
 **A seek** calls `cut()`, which rewinds the head to the nearest position a write still reaches (`MIN_LEAD_BYTES`, about half a second) and silences what was queued past it. Running dry until the lead is back is the seek's doing and is not counted as an underrun.
 
-**A link that goes down** holds the producer at the write that failed (`_write_through_outage`) until it lands or the scene stops. Skipping the write would leave the ring's previous lap where silence was meant to be.
+**A link that goes down** holds the producer at the write that failed (`_write_through_outage`) until it lands or the scene stops, and a blocked `push_samples` waits with it. Skipping the write would leave the ring's previous lap where silence was meant to be.
 
 **If the pump never arms** the scene plays silent with its clock on the wall's, since a picture slaved to a clock that stands still would freeze.
 
