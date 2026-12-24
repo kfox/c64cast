@@ -17,10 +17,10 @@ fg_color = "white"
 ## Format
 
 - One row per line, max 40 chars wide (anything longer is clipped).
-- Use printable ASCII for letters and digits; PETSCII screen-code bytes
-  for graphics characters (`\xa0` solid block, `\xae` top-left arc, etc.).
-- Trailing whitespace is treated as transparent.
+- Save the file as UTF-8. Use printable ASCII for letters and digits, and the
+  characters U+0080 to U+00FF as raw screen codes for graphics (U+00A0 solid
+  block, U+00AE top-left arc, etc.).
 
 The overlay uses the helper `overlays/__init__.py:art_to_screen()` to
-translate ASCII bytes to screen codes, then writes the result via the
+translate characters to screen codes, then writes the result via the
 delta-cache so static logos generate ~0 traffic after the initial paint.

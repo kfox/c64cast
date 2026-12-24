@@ -1,12 +1,10 @@
 """Logo overlay — paint a multi-line PETSCII art block in a screen corner
 (or at an explicit row/col).
 
-The art file is plain ASCII; each line becomes a row, each character
-becomes a screen code via the standard ASCII → screen-code conversion.
-Trailing whitespace is stripped per line and blank leading/trailing rows
-are dropped, but interior spaces are preserved so multi-column art aligns
-the way the author drew it. Lines wider than 40 chars are truncated, with
-a warning.
+The art file is UTF-8 text; each line becomes a row, each character becomes
+a screen code via `art_to_screen`. Blank leading/trailing rows are dropped,
+but spaces within a row are preserved so multi-column art aligns the way the
+author drew it. Lines wider than 40 chars are truncated, with a warning.
 """
 
 from __future__ import annotations
