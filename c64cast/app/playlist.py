@@ -58,6 +58,9 @@ SETUP_LOSSY_TRIES = 3
 # How many files of a one-scene show to try before giving up on starting it.
 SINGLE_SCENE_START_TRIES = 8
 
+# How soon a held pause sees a resume, a skip or a stop.
+PAUSE_POLL_S = 0.05
+
 
 class RenderLinkOutage:
     """Log for a render-path link outage: a WARNING when frames start failing
@@ -1510,6 +1513,10 @@ class Playlist:
                     next_deadline = time.time()
                     if self.stop_event.is_set():
                         break
+                else:
+                    # A resume asked for while playing would end the next pause
+                    # as it began.
+                    self.resume_event.clear()
                 if self.reload_event.is_set():
                     self._apply_reload()
                     next_deadline = time.time()
@@ -1639,6 +1646,58 @@ class Playlist:
             self.log.debug("cycle ignored: %r has no cyclable styles", self.current.name)
 
     def _handle_pause(self) -> None:
+        """Hold the current scene in place until the pause ends, or, for a
+        scene that cannot be held, tear it down and idle the machine."""
+        scene = self.current
+        if scene is not None and self._freeze(scene):
+            self._hold_frozen(scene)
+        else:
+            self._pause_torn_down()
+
+    def _freeze(self, scene: Scene) -> bool:
+        """Whether `scene` is held. One whose freeze raised is: the pause was
+        asked for, and `unfreeze` puts back whatever part of it took."""
+        try:
+            return scene.freeze()
+        except Exception:
+            self.log.exception("freezing %r failed; holding it as it is", scene.name)
+            return True
+
+    def _pause_ended(self) -> bool:
+        """A skip, a jump (which sets the skip event), a reload and a broadcast
+        all end a pause, besides a resume and a stop."""
+        interrupt = self.broadcast_interrupt
+        return (
+            self.stop_event.is_set()
+            or self.resume_event.is_set()
+            or self.skip_event.is_set()
+            or self.reload_event.is_set()
+            or (interrupt is not None and interrupt.is_set())
+        )
+
+    def _hold_frozen(self, scene: Scene) -> None:
+        self.log.info("paused %r", scene.name)
+        frozen_at = time.time()
+        self.transport.end_toggled_holds()
+        while not self._pause_ended():
+            self.stop_event.wait(timeout=PAUSE_POLL_S)
+        interrupt = self.broadcast_interrupt
+        dropped_next = (
+            self.stop_event.is_set()
+            or self.reload_event.is_set()
+            or (interrupt is not None and interrupt.is_set())
+        )
+        if not dropped_next:
+            self.log.info("resuming %r", scene.name)
+            try:
+                scene.unfreeze(time.time() - frozen_at)
+            except Exception:
+                self.log.exception("unfreezing %r failed; ending it", scene.name)
+                scene.is_done = True
+        self.pause_event.clear()
+        self.resume_event.clear()
+
+    def _pause_torn_down(self) -> None:
         """Tear down the current scene, idle the machine, and wait until either
         the resume signal fires (C= held N seconds) or stop fires.
 
@@ -1647,10 +1706,6 @@ class Playlist:
         self.log.info("paused — hold Commodore key to resume")
         self.drop_current()
         self._release_leaked_irq_if_owed()
-        # Before idling, not after: the poller can set `resume_event` the moment
-        # it sees a 3 s C= hold, which can land *during* a slow `pause_idle`, and
-        # clearing afterwards would wipe a legitimate resume and strand the pause.
-        self.resume_event.clear()
         try:
             # Leaves the kernal keyboard scan alive so $028D keeps updating for the
             # resume-hold detection. Backend-specific: the Ultimate resets to the

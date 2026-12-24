@@ -236,6 +236,11 @@ class AudioSource(Protocol):
     def teardown(self) -> None: ...
     def position_seconds(self) -> float | None: ...
     def features(self) -> MusicModulation | None: ...
+    def freeze(self) -> bool:
+        """`Scene.freeze`, for the sound of a `SourceScene`."""
+        ...
+
+    def unfreeze(self, held_s: float) -> None: ...
 
 
 class NullAudioSource:
@@ -250,6 +255,12 @@ class NullAudioSource:
 
     def teardown(self) -> None:
         return None
+
+    def freeze(self) -> bool:
+        return True
+
+    def unfreeze(self, held_s: float) -> None:
+        pass
 
     def position_seconds(self) -> float | None:
         return None
@@ -374,6 +385,12 @@ class MicAudioSource:
             steps.append(("feature stream stop", features.stop))
         steps.append(("audio stop", self._audio.stop))
         run_teardown_steps(log, type(self).__name__, steps)
+
+    def freeze(self) -> bool:
+        return False
+
+    def unfreeze(self, held_s: float) -> None:
+        pass
 
     def position_seconds(self) -> float | None:
         return None
@@ -975,6 +992,12 @@ class AudioFileSource:
         elif self._thread is thread:
             self._thread = None
 
+    def freeze(self) -> bool:
+        return False
+
+    def unfreeze(self, held_s: float) -> None:
+        pass
+
     def position_seconds(self) -> float | None:
         # The consumer clock, for the protocol. The scene ends on `finished`.
         return self._audio.position_seconds()
@@ -1307,6 +1330,12 @@ class SidFileAudioSource:
             ("SID address config restore", self._sid_session.restore),
         ]
         run_teardown_steps(log, type(self).__name__, steps)
+
+    def freeze(self) -> bool:
+        return False
+
+    def unfreeze(self, held_s: float) -> None:
+        pass
 
     def position_seconds(self) -> float | None:
         return None

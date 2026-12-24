@@ -21,6 +21,7 @@ import threading
 import time
 import unittest
 from collections.abc import Callable
+from functools import partial
 from typing import Any
 from unittest import mock
 
@@ -31,6 +32,7 @@ from c64cast._midi import MIDI_AVAILABLE
 from c64cast.app import playlist_support
 from c64cast.app.playlist import SINGLE_SCENE_START_TRIES, Playlist
 from c64cast.control.transport import TransportEvent
+from c64cast.hw.backend import LinkError
 from c64cast.scenes.scenes import OsdState
 
 
@@ -60,8 +62,11 @@ class FakeScene:
         has_other_files=False,
         unplayable_setups=0,
         raising_setups=0,
+        freezes=False,
     ):
         self.name = name
+        self.freezes = freezes
+        self.held: list[float] = []
         self.is_done = False
         self.duration_s = 30.0
         self.setup_count = 0
@@ -83,6 +88,12 @@ class FakeScene:
         # A real Scene always has one (scenes.py), and `safe_setup` re-stamps
         # the run's performance-mode gate onto it every lap.
         self.osd = OsdState()
+
+    def freeze(self):
+        return self.freezes
+
+    def unfreeze(self, held_s):
+        self.held.append(held_s)
 
     def prepare_next(self):
         self.prepare_next_count += 1
@@ -2105,6 +2116,102 @@ class PauseResumeTest(unittest.TestCase):
             api.calls,
             ["pause_idle", "reset", "run_basic_clear_loop", "disable_case_switch"],
         )
+
+
+class FreezeInPlaceTest(unittest.TestCase):
+    """A pause holds a scene that can be held, instead of tearing it down."""
+
+    def _paused(self, *steps: Callable[[Playlist], None]) -> tuple[Playlist, Any, FakeApi]:
+        api = FakeApi()
+        stop_event = ScriptedStopEvent()
+        scene: Any = FakeScene("held", frames_until_done=10_000, freezes=True)
+        pl = Playlist(
+            [scene, FakeScene("next")],
+            api,
+            target_fps=60.0,
+            heartbeat_interval=0.0,
+            stop_event=stop_event,
+        )
+        pl.current = scene
+        pl.pause_event.set()
+        stop_event.steps = [partial(step, pl) for step in steps]
+        arm_deadline(self, 2.0, stop_event.set)
+        return pl, scene, api
+
+    def test_a_resume_carries_on_with_the_same_scene(self):
+        pl, scene, api = self._paused(lambda pl: None, lambda pl: pl.resume_event.set())
+        pl._handle_pause()
+        self.assertIs(pl.current, scene)
+        self.assertEqual(scene.teardown_count, 0)
+        self.assertEqual(len(scene.held), 1)
+        self.assertEqual(api.calls, [])
+        self.assertFalse(pl.pause_event.is_set())
+        self.assertFalse(pl.resume_event.is_set())
+
+    def test_a_skip_or_a_jump_ends_the_pause(self):
+        requests: list[Callable[[Playlist], None]] = [
+            lambda pl: pl.skip_event.set(),
+            lambda pl: pl.request_jump(1),
+        ]
+        for request in requests:
+            with self.subTest(request=request):
+                pl, scene, _ = self._paused(request)
+                pl._handle_pause()
+                self.assertEqual(len(scene.held), 1)
+                self.assertTrue(pl.skip_event.is_set(), "the run loop still has to apply it")
+                self.assertFalse(pl.pause_event.is_set())
+
+    def test_what_drops_the_scene_does_not_let_it_sound_first(self):
+        def broadcast(pl: Playlist) -> None:
+            pl.broadcast_interrupt = threading.Event()
+            pl.broadcast_interrupt.set()
+
+        ends: list[Callable[[Playlist], None]] = [
+            lambda pl: pl.stop_event.set(),
+            lambda pl: pl.reload_event.set(),
+            broadcast,
+        ]
+        for end in ends:
+            with self.subTest(end=end):
+                pl, scene, _ = self._paused(end)
+                pl._handle_pause()
+                self.assertEqual(scene.held, [])
+
+    def test_a_freeze_the_link_failed_still_holds_the_scene(self):
+        pl, scene, api = self._paused(lambda pl: pl.resume_event.set())
+        scene.freeze = mock.Mock(side_effect=LinkError("down"))
+        with self.assertLogs("c64cast.app.playlist", level="ERROR"):
+            pl._handle_pause()
+        self.assertEqual(len(scene.held), 1)
+        self.assertEqual(api.calls, [])
+
+    def test_an_unfreeze_that_raises_ends_the_scene(self):
+        pl, scene, _ = self._paused(lambda pl: pl.resume_event.set())
+        scene.unfreeze = mock.Mock(side_effect=LinkError("down"))
+        with self.assertLogs("c64cast.app.playlist", level="ERROR"):
+            pl._handle_pause()
+        self.assertTrue(scene.is_done)
+
+    def test_a_resume_sent_while_playing_does_not_undo_the_next_pause(self):
+        pl, scene, _ = self._paused()
+        pl.pause_event.clear()
+        pl.resume_event.set()
+        holds: list[str] = []
+
+        def frame(current: Any, deadline: float) -> float:
+            pl.pause_event.set()
+            return deadline
+
+        def hold(held: Any) -> None:
+            holds.append("ended at once" if pl._pause_ended() else "held")
+            pl.stop_event.set()
+
+        with (
+            mock.patch.object(pl, "run_one_frame", frame),
+            mock.patch.object(pl, "_hold_frozen", hold),
+        ):
+            pl.run()
+        self.assertEqual(holds, ["held"])
 
 
 class ToggledScrubOnAReusedSceneTest(unittest.TestCase):
