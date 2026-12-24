@@ -1049,13 +1049,13 @@ class SidFileAudioSource:
     of [audio].enabled (like WaveformScene/MidiScene). `wants_audio_lock=True`
     so the SourceScene contends for the ensemble audio slot.
 
-    Music-reactive visuals: when `reactive` (default True), setup() also spins up
-    a host-side `SidFeatureStream` (a persistent SidHostEmu + poll thread that
-    runs the same tune in parallel) and `features()` exposes its live
-    `MusicModulation` snapshot, so a generative source can breathe with the tune.
-    This is entirely host-side — it adds no U64 traffic. `reactive=False` (or a
-    feature-stream startup failure) leaves features() returning None, so the
-    visuals fall back to their pure time-driven behavior.
+    setup() also spins up a host-side `SidFeatureStream` (a persistent
+    SidHostEmu + poll thread that runs the same tune in parallel, adding no U64
+    traffic). A pause needs its register shadow to put the sound back, and when
+    `reactive` (default True) `features()` exposes its live `MusicModulation`
+    snapshot, so a generative source can breathe with the tune. With
+    `reactive=False`, or a stream that failed to start, features() returns None
+    and the visuals keep their pure time-driven behavior.
     """
 
     wants_audio_lock = True
@@ -1107,9 +1107,11 @@ class SidFileAudioSource:
         self._features: SidFeatureStream | None = None
         # Model autoconfig + mixer originals, recorded by setup() so teardown
         # can restore them (sid_autoconfig.apply_sid_autoconfig).
+        from c64cast.sid.sid_hold import SidHold
         from c64cast.sid.sid_hw_config import SidHwSession
 
         self._sid_session = SidHwSession(api)
+        self._hold = SidHold(api)
         # At build time, so a misconfigured single scene raises there
         # (parity with WaveformScene.__init__).
         self._rotation = FileRotation()
@@ -1265,24 +1267,24 @@ class SidFileAudioSource:
 
         # A feature-stream startup failure degrades to non-reactive rather
         # than taking down playback.
-        if self._reactive:
-            from c64cast.scenes.music_features import SidFeatureStream
+        from c64cast.scenes.music_features import SidFeatureStream
 
-            try:
-                self._features = SidFeatureStream(
-                    self.sid_bytes,
-                    song=self.song,
-                    system=self.system,
-                    vsync_play_hz=self._api.sid_vsync_play_rate_hz(),
-                    started_at=self._api.sid_audio_start_time(),
-                )
-                self._features.start()
-            except Exception:
-                log.exception(
-                    "sid audio: feature stream failed to start — visuals will not "
-                    "react to the music (playback continues)"
-                )
-                self._features = None
+        try:
+            self._features = SidFeatureStream(
+                self.sid_bytes,
+                song=self.song,
+                system=self.system,
+                vsync_play_hz=self._api.sid_vsync_play_rate_hz(),
+                started_at=self._api.sid_audio_start_time(),
+            )
+            self._features.start()
+        except Exception:
+            log.exception(
+                "sid audio: feature stream failed to start — visuals will not "
+                "react to the music, and a pause will restart the tune "
+                "(playback continues)"
+            )
+            self._features = None
 
     def _apply_sid_mixer(self) -> None:
         """Pan the tune's SID chip(s) across the mixer's stereo field and
@@ -1351,13 +1353,16 @@ class SidFileAudioSource:
         run_teardown_steps(log, type(self).__name__, steps)
 
     def freeze(self) -> bool:
-        return False
+        return self._features is not None and self._features.freeze(self._hold)
 
     def unfreeze(self, held_s: float) -> None:
-        pass
+        assert self._features is not None  # freeze() returned True
+        self._features.unfreeze(self._hold)
 
     def position_seconds(self) -> float | None:
         return None
 
     def features(self) -> MusicModulation | None:
-        return self._features.features() if self._features is not None else None
+        if self._features is None or not self._reactive:
+            return None
+        return self._features.features()

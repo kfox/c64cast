@@ -20,6 +20,7 @@ from unittest.mock import MagicMock, patch
 
 import requests
 from _fakes import TOO_DEEP_JSON, FakeTime, SleepDrivenClock, make_psid, quiet_logging
+from py65.devices.mpu6502 import MPU
 from test_socket_dma import (
     _IDENT_REPLY,
     FakeSocket,
@@ -617,6 +618,45 @@ class RunSidPlayerTest(unittest.TestCase):
         bank_addr, bank_payload = cue_writes[1]
         self.assertEqual(bank_addr, SID_PLAYER_MC_ADDR + _SID_PATCH_PLAYBANK)
         self.assertEqual(bank_payload, bytes([CPU.PORT_BASIC_OUT]))
+
+    def _kernal_exit_of_one_irq(self, ram: bytearray) -> int:
+        """Run the uploaded player's $0314 handler on a 6502 and return the
+        KERNAL address it leaves through."""
+        mpu = MPU(memory=ram)
+        mpu.pc = SID_PLAYER_MC_ADDR + SID_PLAYER_IRQ_HANDLER_OFFSET
+        for _ in range(100):
+            if mpu.pc >= 0xE000:
+                return mpu.pc
+            mpu.step()
+        self.fail("the IRQ handler never reached the KERNAL")
+
+    def test_play_can_be_skipped_and_let_run_on(self):
+        calls = 0x2100
+        play = (0xEE, calls & 0xFF, calls >> 8, 0x60)  # INC calls / RTS
+        self.api.run_sid_player(
+            make_psid(load=0x2000, init=0x2004, play=0x2000, payload=(*play, 0x60))
+        )
+        ram = bytearray(0x10000)
+        done = 0
+
+        def land_new_writes():
+            nonlocal done
+            for addr, data in self.dma_writes[done:]:
+                ram[addr : addr + len(data)] = data
+            done = len(self.dma_writes)
+
+        land_new_writes()
+        for enabled, expected_calls in ((None, 1), (False, 1), (False, 1), (True, 2)):
+            if enabled is not None:
+                self.api.set_sid_play_enabled(enabled)
+                self.assertEqual([len(d) for _, d in self.dma_writes[done:]], [1])
+                land_new_writes()
+            self.assertEqual(self._kernal_exit_of_one_irq(ram), 0xEA31)
+            self.assertEqual(ram[calls], expected_calls)
+
+    def test_skipping_play_before_run_sid_player_raises(self):
+        with self.assertRaisesRegex(RuntimeError, "before run_sid_player"):
+            self.api.set_sid_play_enabled(False)
 
     def test_cue_song_reinit_before_run_sid_player_raises(self):
         # With no uploaded stub, a cue would DMA into wherever a stale default was

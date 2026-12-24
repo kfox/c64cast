@@ -24,6 +24,7 @@ import time
 
 from c64cast._pollthread import PollThread
 from c64cast.hw.c64 import SID, cpu_clock
+from c64cast.sid.sid_hold import SidHold
 from c64cast.sid.sid_host_emu import (
     HostEmuBudget,
     SidHostEmu,
@@ -182,6 +183,20 @@ class SidFeatureStream:
         """Stop the poll thread (pure host-side cleanup; no U64 I/O)."""
         if self._poll is not None:
             self._poll.stop()
+
+    def freeze(self, hold: SidHold) -> bool:
+        if self._host_emu is None or self._poll is None:
+            return False
+        return hold.freeze(self._host_emu, self._poll)
+
+    def unfreeze(self, hold: SidHold) -> None:
+        assert self._emulator is not None and self._poll is not None
+        stood_still = hold.unfreeze()
+        self._sid_start_time += stood_still
+        # The chip's envelopes ran on, muted, through the pause.
+        with self._lock:
+            self._emulator.advance_envelopes(stood_still)
+        self._poll.start()
 
     def _detect_play_rate_hz(self, budget: HostEmuBudget) -> tuple[float, float | None]:
         """Return ``(rate_hz, pass_cost_s)`` for this tune, probed on a

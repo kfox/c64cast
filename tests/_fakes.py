@@ -397,6 +397,9 @@ class FakeAPI:
             raise RuntimeError("no device info (fake)")
         return dict(self.device_info)
 
+    def set_sid_play_enabled(self, enabled):
+        self.ops.append(("set_sid_play_enabled", enabled))
+
     def silence_sid(self):
         self.regs["SILENCE"] = ()
 
@@ -919,6 +922,8 @@ def fake_host_emu(**attrs):
     emu.any_routine_capped = False
     emu.saw_undecodable_opcode = False
     emu.init_truncation = None
+    emu.silent_without_play = True
+    emu.sid_bases = (0xD400,)
     emu.play_rate_hz.return_value = 60.0
     for name, value in attrs.items():
         setattr(emu, name, value)

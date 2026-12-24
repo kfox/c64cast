@@ -736,6 +736,12 @@ class C64Backend(ABC):
         PLAY should be called at; None/"off" leaves the kernal jiffy rate."""
         raise BackendCapabilityError("run_sid_player")
 
+    def set_sid_play_enabled(self, enabled: bool) -> None:
+        """Have the running SID player call the tune's PLAY, or skip the call
+        while the rest of its IRQ (the KERNAL's keyboard scan) runs on. The
+        chips keep sounding what PLAY last wrote."""
+        raise BackendCapabilityError("set_sid_play_enabled")
+
     def restore_kernal_play_rate(self) -> None:
         """Undo a `run_sid_player(play_rate=...)` retune of CIA #1 Timer A at
         teardown. No-op on backends without a SID player."""

@@ -175,10 +175,17 @@ SID_PLAYER_MC_ADDR = 0xC300
 #  * COUNTER      — 1-byte live tick counter, decremented in the IRQ
 #  * DIVIDER      — the LDA #N immediate inside the reload sequence;
 #                   _tune_play_divider patches this byte in place
+#  * PLAY_CALL    — opcode of the JSR play; set_sid_play_enabled swaps it
 SID_PLAYER_IRQ_HANDLER_OFFSET = 42
+SID_PLAYER_PLAY_CALL_OFFSET = 46
 SID_PLAYER_SPIN_OFFSET = 39
 SID_PLAYER_COUNTER_OFFSET = 72
 SID_PLAYER_DIVIDER_OFFSET = 59
+
+# Both take a 16-bit operand, so swapping one for the other leaves the bytes
+# after it decoding the same.
+_OP_JSR = 0x20
+_OP_BIT_ABS = 0x2C
 
 # Patch offsets into the player MC template. Three flavors:
 #  * Per-tune operands (song / init / play) — filled from ParsedPsid.
@@ -438,6 +445,10 @@ class _PlayerLayout:
     @property
     def irq_handler_addr(self) -> int:
         return self.player_base + SID_PLAYER_IRQ_HANDLER_OFFSET
+
+    @property
+    def play_call_addr(self) -> int:
+        return self.player_base + SID_PLAYER_PLAY_CALL_OFFSET
 
     @property
     def spin_addr(self) -> int:
@@ -1075,6 +1086,13 @@ class _SidPlayerMixin(BufferedWriteBackend):
 
     def sid_audio_start_time(self) -> float | None:
         return self._sid_audio_start
+
+    def set_sid_play_enabled(self, enabled: bool) -> None:
+        layout = self._sid_player_layout
+        if layout is None:
+            raise RuntimeError("set_sid_play_enabled called before run_sid_player")
+        opcode = _OP_JSR if enabled else _OP_BIT_ABS
+        self.write_memory(f"{layout.play_call_addr:04X}", f"{opcode:02X}")
 
     def cue_song_reinit(self, song: int, *, play_bank: int | None = None) -> None:
         """Cue the next kernal IRQ tick to re-INIT the SID on a new subtune,

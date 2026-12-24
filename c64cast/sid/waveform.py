@@ -58,6 +58,7 @@ from c64cast.video.palette import C64_COLORS
 
 from .emusid_mixer import apply_emusid_model, apply_emusid_routing
 from .sid_autoconfig import plan_model_config_for_header, required_models_for
+from .sid_hold import SidHold
 
 # Several of these are re-exported for back-compat: tests/test_waveform.py
 # imports parse_sid_header / _play_bank_for_footprints from this module.
@@ -447,6 +448,7 @@ class WaveformScene(VoiceScopeRenderer, Scene):
         self._rebuild_scope_for_sids()
         # Snapshotted before the address map changes, restored on teardown.
         self._sid_session = SidHwSession(self.api)
+        self._hold = SidHold(self.api)
         # The host emulator must advance the song at the SAME rate the real
         # machine calls PLAY or the scope drifts out of sync with the audio: the
         # video rate for a vsync tune, its own faster rate for a CIA-timed
@@ -1200,6 +1202,21 @@ class WaveformScene(VoiceScopeRenderer, Scene):
     def _restore_sid_hw_config(self) -> None:
         """Restore the SID address config snapshotted by _apply_sid_hw_config."""
         self._sid_session.restore()
+
+    def freeze(self) -> bool:
+        return self._hold.freeze(self._host_emu, self._poll)
+
+    def unfreeze(self, held_s: float) -> None:
+        stood_still = self._hold.unfreeze()
+        self.start_time += held_s
+        if self._silence_since is not None:
+            self._silence_since += held_s
+        self._sid_start_time += stood_still
+        # The chips' envelopes ran on, muted, through the pause.
+        with self._reg_lock:
+            for emu in self._emulators:
+                emu.advance_envelopes(stood_still)
+        self._poll.start()
 
     def teardown(self):
         # Order: vector first, then silence, then the SID-config restore.
