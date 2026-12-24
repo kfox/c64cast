@@ -72,6 +72,8 @@ from c64cast.video.video import (
     _plan_decode_size,
     decode_audio_full,
     ensure_pyav,
+    media_error_text,
+    media_log_name,
     prescan_source_color,
     probe_container_title,
 )
@@ -1554,6 +1556,7 @@ class VideoScene(MediaFileMixin, Scene):
         setup_progress: bool = True,
         pixel_aspect: str = "auto",
         aspect_mode: str = "crop",
+        audio_url: str | None = None,
     ):
         """`file` is a comma-separated `resolve_file_spec` spec (or a single
         literal path — the spec grammar treats one path as a one-entry
@@ -1561,9 +1564,13 @@ class VideoScene(MediaFileMixin, Scene):
         re-resolves so a directory's contents can change between scene
         repeats. Single-entry pools stay deterministic.
 
+        `audio_url` is the stream carrying the sound when `file` is one URL
+        carrying only the picture.
+
         `tempo_scale` None takes the link's bitmap tempo at each setup and
         follows the drain from it; a number is fixed."""
         self.file_spec = file
+        self.audio_url = audio_url
         self._rotation = FileRotation()
         # Resolve once so a bad spec raises at construction; picked again at
         # each setup().
@@ -1703,7 +1710,7 @@ class VideoScene(MediaFileMixin, Scene):
                 log,
                 "PyAV unavailable; video scene cannot play %s "
                 "(install with `uv tool install --force 'c64cast[all]'`)",
-                self.filepath,
+                media_log_name(self.filepath),
             )
             self.is_done = True
             return
@@ -1746,6 +1753,7 @@ class VideoScene(MediaFileMixin, Scene):
                 decode_target=decode_target,
                 tempo_scale=self._starting_tempo(),
                 tempo_follow=self.tempo_follow,
+                audio_url=self.audio_url,
             )
         except PermissionError as e:
             self.report_setup_failure(
@@ -1757,8 +1765,8 @@ class VideoScene(MediaFileMixin, Scene):
             self.report_setup_failure(
                 log,
                 "video: failed to open %s (%s) — file may be corrupt or in an unsupported codec",
-                self.filepath,
-                e,
+                media_log_name(self.filepath),
+                media_error_text(e),
             )
             self.is_done = True
             return
@@ -1872,7 +1880,7 @@ class VideoScene(MediaFileMixin, Scene):
                 # The last activation's writer outlived its stop (wedged on the
                 # link). The playlist does not catch a setup() raise, so this
                 # lap plays silent on the wall clock, like a failed pump install.
-                log.error("video: %s; playing %s silent", e, self.filepath)
+                log.error("video: %s; playing %s silent", e, media_log_name(self.filepath))
                 self._audio_set_aside, self.audio = self.audio, None
                 self.source.start(audio_push=None)
             else:

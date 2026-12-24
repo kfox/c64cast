@@ -432,10 +432,12 @@ class ExtrasProbeTest(unittest.TestCase):
     def test_missing_ejs_package_warns(self):
         (msg,) = self._yt_warnings(missing="yt_dlp_ejs", runtime="/usr/bin/node")
         self.assertIn("yt-dlp-ejs not installed", msg)
+        self.assertIn("most YouTube links still play", msg)
 
     def test_no_js_runtime_warns(self):
         (msg,) = self._yt_warnings(missing=None, runtime=None)
         self.assertIn("no JavaScript runtime", msg)
+        self.assertIn("most YouTube links still play", msg)
 
     def test_solver_is_not_probed_without_yt_dlp(self):
         (msg,) = self._yt_warnings(missing="yt_dlp", runtime=None)

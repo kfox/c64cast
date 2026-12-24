@@ -47,6 +47,8 @@ import logging
 import os
 import re
 import urllib.parse
+from collections.abc import Iterable
+from typing import Any
 
 from .config import Config, SceneCfg, apply_cli_layers, apply_machine_settings
 from .scene_factory import AUDIO_EXTS, PICTURE_EXTS, PROGRAM_EXTS, SID_EXTS, VIDEO_EXTS
@@ -74,6 +76,9 @@ class ResolvedMedia:
     webpage_url: str | None = None
     # Set only by resolve_video_url, from the URL's own t=/start=/#t= timestamp.
     start_s: float | None = None
+    #: The stream carrying the sound where `stream_url` carries only the picture;
+    #: both are then HLS media playlists.
+    audio_url: str | None = None
 
 
 #: Per-socket-operation timeout for a URL resolution, in seconds. Bounds
@@ -83,6 +88,68 @@ URL_RESOLVE_TIMEOUT_S = 20.0
 #: yt-dlp's `js_runtimes` keys, each mapped to the executable yt-dlp looks for
 #: on PATH (QuickJS's is `qjs`).
 YTDLP_JS_RUNTIMES = {"deno": "deno", "node": "node", "bun": "bun", "quickjs": "qjs"}
+
+
+#: The one stream carrying picture and sound together that URL playback takes
+#: where no split pair is offered.
+COMBINED_FORMAT = "best[vcodec!=none][acodec!=none]/best"
+
+#: (long side, short side) of the frames a split picture may fill, in the order
+#: they are tried. After conversion to a C64 mode the larger ones measure no
+#: better than 360p.
+SPLIT_FRAME_SIZES = ((640, 360), (854, 480), (1280, 720))
+#: A picture that fits in this belongs to a tier below 360p.
+SMALLER_FRAME_SIZE = (426, 240)
+SPLIT_MAX_FPS = 30.0
+
+
+def _is_hls(fmt: dict[str, Any]) -> bool:
+    return fmt.get("protocol") in ("m3u8", "m3u8_native")
+
+
+def _is_split_picture(fmt: dict[str, Any]) -> bool:
+    codec: str = fmt.get("vcodec") or ""
+    return _is_hls(fmt) and codec.startswith(("avc", "h264")) and fmt.get("acodec") == "none"
+
+
+def _is_split_sound(fmt: dict[str, Any]) -> bool:
+    return _is_hls(fmt) and fmt.get("vcodec") == "none" and fmt.get("acodec") != "none"
+
+
+def _fits(fmt: dict[str, Any], frame_size: tuple[int, int]) -> bool:
+    width: int | None = fmt.get("width")
+    height: int | None = fmt.get("height")
+    if not (width and height):
+        return False
+    long_side, short_side = frame_size
+    return max(width, height) <= long_side and min(width, height) <= short_side
+
+
+def _split_pictures(formats: Iterable[dict[str, Any]]) -> tuple[list[str], str | None]:
+    """The ids of the split pictures to try before the combined format, in
+    order, and of the one to fall back on after it. `formats` runs from worst
+    to best."""
+    pictures = [f for f in formats if _is_split_picture(f)]
+    small = [f for f in pictures if _fits(f, SMALLER_FRAME_SIZE)]
+    smooth = [f for f in pictures if f not in small and (f.get("fps") or 0) <= SPLIT_MAX_FPS]
+    preferred: list[str] = []
+    for size in SPLIT_FRAME_SIZES:
+        fitting = [f["format_id"] for f in smooth if _fits(f, size)]
+        if fitting and fitting[-1] not in preferred:
+            preferred.append(fitting[-1])
+    fallback = small[-1:] or pictures[:1]
+    return preferred, fallback[0]["format_id"] if fallback else None
+
+
+def format_spec(formats: list[dict[str, Any]]) -> str:
+    """The yt-dlp format selector for a video offered as `formats`, which
+    yt-dlp sorts from worst to best, the original language above a dub."""
+    sounds = [f["format_id"] for f in formats if _is_split_sound(f)]
+    preferred, fallback = _split_pictures(formats)
+    if not sounds or fallback is None:
+        return COMBINED_FORMAT
+    pairs = [f"{picture}+{sounds[-1]}" for picture in (*preferred, fallback)]
+    return "/".join([*pairs[:-1], COMBINED_FORMAT, pairs[-1]])
 
 
 class _YtDlpLog:
@@ -295,10 +362,10 @@ def resolve_media_url(url: str) -> ResolvedMedia:
     dict when available. Direct media URLs (path ends in a known media
     extension) pass through untouched — PyAV/ffmpeg opens http(s) directly, so
     only ``stream_url``/``kind`` are set. Everything else is resolved via
-    yt-dlp (YouTube and every other site it supports), preferring a single
-    *progressive* stream (combined audio+video in one container) because PyAV
-    can't merge separate DASH streams without downloading — and 360/720p is
-    ample for a 320x200 downscale.
+    yt-dlp (YouTube and every other site it supports) to the format
+    :func:`format_spec` names: a small picture and its sound as two HLS
+    streams, with ``audio_url`` set to the second, or else one stream carrying
+    both.
 
     Raises RuntimeError if a non-direct URL needs yt-dlp but it isn't installed,
     or ValueError if yt-dlp can't extract the media (unavailable/private/removed
@@ -319,10 +386,13 @@ def resolve_media_url(url: str) -> ResolvedMedia:
             "`uv tool install --force 'c64cast[all]'`."
         ) from e
 
+    def select_formats(ctx: dict[str, Any]) -> Any:
+        return ydl.build_format_selector(format_spec(ctx["formats"]))(ctx)
+
     opts = {
         "quiet": True,
         "no_warnings": True,
-        "format": "best[vcodec!=none][acodec!=none]/best",
+        "format": select_formats,
         "logger": _YtDlpLog(),
         # Bounded because this runs inside `build_scene`, after
         # `session.build_stack` has opened the link and reset the machine. With
@@ -336,7 +406,7 @@ def resolve_media_url(url: str) -> ResolvedMedia:
         "playlist_items": "1",
         # yt-dlp enables only deno unless told otherwise, so a host with just
         # node, bun or QuickJS left YouTube's JS challenge unsolved and its
-        # progressive formats withheld.
+        # combined format withheld.
         "js_runtimes": {name: {} for name in YTDLP_JS_RUNTIMES},
         # A share link names both a video and the playlist it was opened from
         # (`watch?v=X&list=PL…`); without this yt-dlp plays the playlist.
@@ -365,7 +435,19 @@ def resolve_media_url(url: str) -> ResolvedMedia:
         if not playable:
             raise ValueError(f"no playable entries at {url}")
         info = playable[0]
-    stream_url = info.get("url")
+    stream: Any = info
+    sound: Any = {}
+    if split := info.get("requested_formats"):
+        stream, sound = split
+        log.info(
+            "yt-dlp: playing format %s (%sx%s), picture and sound streamed separately",
+            info.get("format_id"),
+            stream.get("width"),
+            stream.get("height"),
+        )
+    else:
+        log.info("yt-dlp: playing format %s", info.get("format_id"))
+    stream_url = stream.get("url")
     if not stream_url:
         raise ValueError(f"yt-dlp returned no stream URL for {url}")
     vcodec = info.get("vcodec")
@@ -373,6 +455,7 @@ def resolve_media_url(url: str) -> ResolvedMedia:
     return ResolvedMedia(
         stream_url,
         kind,
+        audio_url=sound.get("url"),
         title=info.get("title"),
         uploader=info.get("uploader"),
         license=info.get("license"),

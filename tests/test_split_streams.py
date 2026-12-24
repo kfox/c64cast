@@ -1,0 +1,310 @@
+"""A video served as separate picture and sound streams, played as one: real
+PyAV reading locally generated HLS over a loopback server."""
+
+from __future__ import annotations
+
+import contextlib
+import http.server
+import logging
+import os
+import tempfile
+import threading
+import time
+import unittest
+from collections import Counter
+from collections.abc import Callable
+from pathlib import Path
+from unittest import mock
+
+import numpy as np
+from _fakes import mock_backend, quiet_logging
+
+from c64cast.scenes.scenes import VideoScene
+from c64cast.video.video import (
+    AVFileSource,
+    ensure_pyav,
+    open_split_streams,
+    prescan_source_color,
+    split_stream_playlist,
+)
+
+SECONDS = 6
+FPS = 25
+SOURCE_RATE = 48000
+SINK_RATE = 8000
+SIGNATURE = "SIGNEDSECRET"
+BEEP_S = 4.0
+
+
+def _mux_hls(path: Path, fill: Callable) -> None:
+    import av
+
+    container = av.open(
+        str(path),
+        "w",
+        format="hls",
+        options={
+            "hls_time": "1",
+            "hls_playlist_type": "vod",
+            "hls_segment_filename": str(path.with_name(path.stem + "%d.ts")),
+        },
+    )
+    try:
+        stream = fill(container)
+        for packet in stream.encode():
+            container.mux(packet)
+    finally:
+        container.close()
+
+
+def _picture(container):
+    """One gray per second, so a frame's level says when it was taken."""
+    import av
+
+    stream = container.add_stream("mpeg2video", rate=FPS)
+    stream.codec_context.width, stream.codec_context.height = 64, 64
+    stream.codec_context.pix_fmt = "yuv420p"
+    stream.codec_context.gop_size = FPS
+    for n in range(SECONDS * FPS):
+        img = np.full((64, 64, 3), 20 + 40 * (n // FPS), dtype=np.uint8)
+        for packet in stream.encode(av.VideoFrame.from_ndarray(img, "rgb24")):
+            container.mux(packet)
+    return stream
+
+
+def _sound(container):
+    """Quiet until BEEP_S, then loud."""
+    import av
+
+    stream = container.add_stream("aac", rate=SOURCE_RATE)
+    stream.codec_context.layout = "mono"
+    t = np.arange(SECONDS * SOURCE_RATE) / SOURCE_RATE
+    level = np.where(t < BEEP_S, 0.01, 0.3)
+    tone = (np.sin(2 * np.pi * 440 * t) * level).astype(np.float32).reshape(1, -1)
+    frame = av.AudioFrame.from_ndarray(tone, format="fltp", layout="mono")
+    frame.sample_rate = SOURCE_RATE
+    frame.pts = 0
+    for packet in stream.encode(frame):
+        container.mux(packet)
+    return stream
+
+
+class _HlsHandler(http.server.BaseHTTPRequestHandler):
+    server: _HlsServer
+
+    def log_message(self, format, *args):  # noqa: A002, ARG002
+        pass
+
+    def do_GET(self):  # noqa: N802
+        name = os.path.basename(self.path)
+        self.server.hits[name] += 1
+        fault = self.server.faults.get(name)
+        if fault == "stall":
+            self.server.released.wait(20.0)
+            return
+        if fault == "refuse" or (fault == "fail once" and self.server.hits[name] == 1):
+            self.send_response(403 if fault == "refuse" else 503)
+            self.end_headers()
+            return
+        body = b"<html>" if fault == "garble" else (self.server.root / name).read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        with contextlib.suppress(OSError):
+            self.wfile.write(body)
+
+
+class _HlsServer(http.server.ThreadingHTTPServer):
+    def __init__(self, root: Path):
+        super().__init__(("127.0.0.1", 0), _HlsHandler)
+        self.root = root
+        self.hits: Counter[str] = Counter()
+        self.faults: dict[str, str] = {}
+        self.released = threading.Event()
+
+    def url(self, name: str) -> str:
+        return f"http://127.0.0.1:{self.server_address[1]}/sig/{SIGNATURE}/{name}"
+
+
+class PlaylistTest(unittest.TestCase):
+    def test_it_names_one_picture_stream_and_its_sound(self):
+        lines = split_stream_playlist("https://cdn/v.m3u8", "https://cdn/a.m3u8").splitlines()
+        self.assertEqual(lines[0], "#EXTM3U")
+        self.assertIn('URI="https://cdn/a.m3u8"', lines[1])
+        self.assertTrue(lines[2].startswith("#EXT-X-STREAM-INF:"))
+        self.assertEqual(lines[3:], ["https://cdn/v.m3u8"])
+
+
+@unittest.skipUnless(ensure_pyav(), "PyAV (video extra) not installed")
+class SplitStreamTest(unittest.TestCase):
+    root: Path
+
+    @classmethod
+    def setUpClass(cls):
+        cls.root = Path(tempfile.mkdtemp())
+        _mux_hls(cls.root / "v.m3u8", _picture)
+        _mux_hls(cls.root / "a.m3u8", _sound)
+
+    def setUp(self):
+        self.server = _HlsServer(self.root)
+        thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.addCleanup(self.server.released.set)
+        self.video = self.server.url("v.m3u8")
+        self.audio = self.server.url("a.m3u8")
+
+    def _source(self, **kwargs) -> AVFileSource:
+        kwargs.setdefault("scan_audio_peak", False)
+        src = AVFileSource(self.video, SINK_RATE, audio_url=self.audio, **kwargs)
+        self.addCleanup(src.close)
+        return src
+
+    def _play(self, src: AVFileSource) -> tuple[np.ndarray, list[tuple[float, float]]]:
+        """Everything `src` sends its sink, and each picture's (time, level)."""
+        heard: list[np.ndarray] = []
+        shown: list[tuple[float, float]] = []
+        src.start(lambda samples: heard.append(samples.copy()))
+        deadline = time.monotonic() + 20.0
+        while not src.demux_ended and time.monotonic() < deadline:
+            time.sleep(0.005)
+        self.assertTrue(src.demux_ended, "the demuxer never reached the end")
+        while (pts := src.next_frame_pts) is not None:
+            img = src.current_frame(pts)
+            if img is not None:
+                shown.append((pts, float(img.mean())))
+            with src._lock:
+                del src._video_buf[:1]
+        return np.concatenate(heard), shown
+
+
+class PlaysAsOneTest(SplitStreamTest):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(quiet_logging())
+
+    def test_the_picture_and_the_sound_both_arrive_whole_and_in_step(self):
+        sound, pictures = self._play(self._source())
+        self.assertAlmostEqual(sound.size / SINK_RATE, SECONDS, delta=0.1)
+        self.assertEqual(len(pictures), SECONDS * FPS)
+        beep_s = int(np.argmax(np.abs(sound.astype(int)) > 3000)) / SINK_RATE
+        self.assertAlmostEqual(beep_s, BEEP_S, delta=0.1)
+        cut_s = next(pts for pts, level in pictures if level > 20 + 40 * BEEP_S - 10)
+        self.assertAlmostEqual(cut_s, beep_s, delta=0.1)
+
+    def test_playback_starts_and_loops_where_it_is_told_to(self):
+        src = self._source(start_s=2.0)
+        _, pictures = self._play(src)
+        self.assertAlmostEqual(pictures[0][1], 100.0, delta=8.0)
+        src.request_seek(5.0)
+        while (landed := src.next_frame_pts) is None:
+            time.sleep(0.005)
+        self.assertAlmostEqual(landed, 5.0, delta=0.05)
+        frame = src.current_frame(landed)
+        assert frame is not None
+        self.assertAlmostEqual(float(frame.mean()), 220.0, delta=8.0)
+
+    def test_the_peak_scan_reads_no_picture(self):
+        open_split_streams(self.video, self.audio).close()
+        probing = Counter(self.server.hits)
+        self.server.hits.clear()
+        src = self._source(scan_audio_peak=True)
+        pictures = {n: c for n, c in self.server.hits.items() if n.startswith("v")}
+        self.assertEqual(pictures, {n: c for n, c in probing.items() if n.startswith("v")})
+        self.assertEqual({n for n in self.server.hits if n.startswith("a")}, self._files("a"))
+        self.assertAlmostEqual(src.audio_gain, 0.9 / 0.3, delta=0.4)
+
+    def test_the_color_pre_scan_reads_no_sound(self):
+        fit, _ = prescan_source_color(self.video, fit_strength=1.0)
+        self.assertIsNotNone(fit)
+        self.assertFalse([n for n in self.server.hits if n.startswith("a")])
+
+    def test_a_segment_that_fails_once_is_asked_for_again(self):
+        self.server.faults = {"a2.ts": "fail once", "v3.ts": "fail once"}
+        sound, pictures = self._play(self._source())
+        self.assertEqual(self.server.hits["a2.ts"], 2)
+        self.assertEqual(len(pictures), SECONDS * FPS)
+        self.assertGreater(np.abs(sound[int(2.2 * SINK_RATE) : int(2.8 * SINK_RATE)]).max(), 100)
+
+    def test_a_playlist_cannot_name_a_local_file(self):
+        import av.error
+
+        local = (self.root / "a.m3u8").read_text().splitlines()
+        named = [f"file://{self.root}/{ln}" if ln.endswith(".ts") else ln for ln in local]
+        (self.root / "local.m3u8").write_text("\n".join(named) + "\n")
+        self.audio = self.server.url("local.m3u8")
+        with self.assertRaises(av.error.InvalidDataError):
+            self._source()
+
+    def _files(self, prefix: str) -> set[str]:
+        return {p.name for p in self.root.iterdir() if p.name.startswith(prefix)}
+
+
+class RefusalTest(SplitStreamTest):
+    def test_a_refused_stream_fails_the_open_and_names_expiry_but_no_url(self):
+        for refused in ("a.m3u8", "v.m3u8"):
+            with self.subTest(refused=refused):
+                self.server.faults = {refused: "refuse"}
+                with self.assertRaisesRegex(RuntimeError, "expired signature") as cm:
+                    self._source()
+                self.assertNotIn(SIGNATURE, str(cm.exception))
+
+    def test_a_server_that_goes_silent_on_one_stream_ends_playback(self):
+        self.server.faults = {"v3.ts": "stall"}
+        with (
+            mock.patch("c64cast.video.video._REMOTE_READ_TIMEOUT_S", 0.5),
+            self.assertLogs("c64cast.video.video", logging.ERROR) as logs,
+        ):
+            src = self._source()
+            src.start(lambda samples: None)
+            deadline = time.monotonic() + 5.0
+            while not src.demux_ended and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertTrue(src.demux_ended, "still reading a server that stopped answering")
+        self.assertIn("did not answer", "\n".join(logs.output))
+        self.assertNotIn(SIGNATURE, "\n".join(logs.output))
+
+    def test_a_scene_that_cannot_open_its_streams_reports_no_signature(self):
+        garbled = {"v.m3u8": "garble", "a.m3u8": "garble"}
+        for faults, audio_url in (
+            (garbled, None),
+            (garbled, self.audio),
+            ({"a.m3u8": "refuse"}, self.audio),
+        ):
+            with self.subTest(faults=faults, audio_url=audio_url):
+                self.server.faults = faults
+                scene = VideoScene(
+                    mock_backend(),
+                    None,
+                    mock.MagicMock(),
+                    self.video,
+                    audio_url=audio_url,
+                    setup_progress=False,
+                )
+                with self.assertLogs("c64cast.scenes.scenes", logging.ERROR) as logs:
+                    scene.setup()
+                self.assertIn("failed to open", scene.setup_failure or "")
+                self.assertNotIn(SIGNATURE, "\n".join(logs.output))
+
+    def test_a_failed_peak_scan_logs_no_signature(self):
+        src = self._source()
+        for fault in ("refuse", "garble"):
+            with self.subTest(fault=fault):
+                self.server.faults = {"a.m3u8": fault}
+                with self.assertLogs("c64cast.video.video", logging.WARNING) as logs:
+                    self.assertEqual(src._scan_audio_peak(), 0)
+                self.assertNotIn(SIGNATURE, "\n".join(logs.output))
+
+    def test_a_failed_color_pre_scan_logs_no_signature(self):
+        for fault in ("refuse", "garble"):
+            with self.subTest(fault=fault):
+                self.server.faults = {"v.m3u8": fault}
+                with self.assertLogs("c64cast.video.video", logging.WARNING) as logs:
+                    prescan_source_color(self.video, fit_strength=1.0)
+                self.assertNotIn(SIGNATURE, "\n".join(logs.output))
+
+
+if __name__ == "__main__":
+    unittest.main()
