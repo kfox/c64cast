@@ -38,6 +38,8 @@ from _fakes import (  # noqa: E402
     FakeMidiPort,
     FrozenClock,
     quiet_logging,
+    sid_images,
+    sid_is_audible,
     wait_for,
 )
 
@@ -1143,6 +1145,152 @@ class AsidBufferedPlayerTest(unittest.TestCase):
         wants, reasons = wants_reu(cfg)
         self.assertTrue(wants)
         self.assertTrue(any("asid" in r for r in reasons))
+
+
+@unittest.skipUnless(HAVE_MIDI, "mido not installed (midi extra)")
+class AsidFreezeTest(unittest.TestCase):
+    """A paused scene plays the stream on unheard, on either path."""
+
+    # Two gated voices at full volume, then what a host sends while paused.
+    PLAYING = {0: 0x34, 1: 0x12, 4: 0x09, 5: 0xF0, 21: 0x1F, 22: 0x41, 23: 0x21}
+    WHILE_PAUSED = [
+        {0: 0x55, 21: 0x0C},
+        {22: 0x40, 25: 0x11},  # a hard restart onto another waveform
+        {23: 0x20, 24: 0x81, 12: 0x44},
+        {21: 0x0A},
+    ]
+
+    def _make(self, buffered_player: str, chips: int = 1):
+        from c64cast.sid.asid_scene import AsidScene
+
+        api = FakeAPI()
+        scene = AsidScene(api, None, buffered_player=buffered_player)
+        scene._multi_sid = chips > 1
+        scene._active_chips = chips
+        scene._chip_addresses = [SID.BASE, 0xD420][:chips]
+        return scene, api
+
+    def _send(self, scene, values: dict[int, int], chip: int = 0) -> None:
+        command = asid.CMD_REG if chip == 0 else asid.CMD_MULTI_SID_LO + chip - 1
+        scene._handle_sysex((asid.ASID_MANUFACTURER_ID, command, *_reg_msg(values)[2:]))
+
+    def _play(self, scene, frames, chips: int = 1) -> None:
+        for frame in frames:
+            for chip in range(chips):
+                self._send(scene, frame, chip)
+            scene._flush_to_sid()
+
+    def _slots(self, scene) -> tuple[list[bytes], list[bytes]]:
+        """The frames the player is given: (pushed, cut to)."""
+        player = scene._player
+        assert player is not None
+        pushed: list[bytes] = []
+        cuts: list[bytes] = []
+        player.push_frame = pushed.append
+        player.cut_to = cuts.append
+        return pushed, cuts
+
+    def _apply(self, slots, base: int, chip: bytearray | None = None) -> list[bytes]:
+        """The SID at `base` after each op of `slots`."""
+        chip = bytearray(25) if chip is None else chip
+        images = []
+        for slot in slots:
+            for i in range(slot[0]):
+                lo, hi, value, _wait = slot[1 + 4 * i : 5 + 4 * i]
+                offset = (hi << 8 | lo) - base
+                if 0 <= offset < 25:
+                    chip[offset] = value
+                    images.append(bytes(chip))
+        return images
+
+    def test_the_coalesced_path_is_silent_until_the_resume(self):
+        for chips in (1, 2):
+            with self.subTest(chips=chips):
+                scene, api = self._make("off", chips)
+                self._play(scene, [self.PLAYING], chips)
+                before = {b: len(list(sid_images(api, b))) for b in scene._chip_addresses}
+                self.assertTrue(scene.freeze())
+                self._play(scene, self.WHILE_PAUSED, chips)
+                for base in scene._chip_addresses:
+                    paused = list(sid_images(api, base))[before[base] :]
+                    self.assertGreater(len(paused), len(self.WHILE_PAUSED))
+                    self.assertFalse(any(map(sid_is_audible, paused)))
+                scene.unfreeze(1.0)
+                for chip, base in enumerate(scene._chip_addresses):
+                    heard = list(sid_images(api, base))[-1]
+                    self.assertTrue(sid_is_audible(heard))
+                    self.assertEqual(heard, bytes(scene._sid_shadows[chip]))
+
+    def test_a_flush_owed_at_the_freeze_is_silent(self):
+        scene, api = self._make("off")
+        self._send(scene, {22: 0x40, 25: 0x41, 21: 0x0F})
+        scene.freeze()
+        scene._flush_to_sid()
+        self.assertFalse(any(map(sid_is_audible, sid_images(api))))
+
+    def test_the_ring_gets_nothing_audible_until_the_resume(self):
+        for chips in (1, 2):
+            with self.subTest(chips=chips):
+                scene, api = self._make("auto", chips)
+                pushed, cuts = self._slots(scene)
+                assert scene._player is not None
+                scene._player.slot_size = 256
+                self._play(scene, [self.PLAYING], chips)
+                scene.freeze()
+                self._play(scene, [*self.WHILE_PAUSED, {}, {0: 0x01}], chips)
+                self.assertEqual(len(cuts), 1)
+                for base in scene._chip_addresses:
+                    self.assertFalse(sid_is_audible(list(sid_images(api, base))[-1]))
+                    paused = self._apply(cuts + pushed, base)
+                    self.assertGreater(len(paused), 25)
+                    self.assertFalse(any(map(sid_is_audible, paused)))
+                pushed.clear()
+                scene.unfreeze(1.0)
+                self.assertEqual(len(pushed), 1, "a resume waits for the host's next frame")
+                for chip, base in enumerate(scene._chip_addresses):
+                    self.assertEqual(self._apply(pushed, base)[-1], bytes(scene._sid_shadows[chip]))
+
+    def test_a_resume_does_not_count_the_pause_against_the_duration(self):
+        scene, _ = self._make("off")
+        scene._apply_vic_hires_bank()
+        scene._alloc_scope_buffers()
+        scene.start_time = 100.0
+        scene.duration_s = 30.0
+        scene.freeze()
+        scene.unfreeze(50.0)
+        self.assertTrue(scene.process_frame(179.0))
+        self.assertFalse(scene.process_frame(180.0))
+
+    def test_a_freeze_waits_for_the_frame_the_reader_is_sending(self):
+        scene, api = self._make("off")
+        port = FakeMidiPort(mido.Message("sysex", data=_reg_msg(self.PLAYING)))
+        scene._midi_port = port
+        write_regs = api.write_regs
+        freezer = threading.Thread(target=scene.freeze)
+
+        def freeze_mid_write(base, *values):
+            if not freezer.ident:
+                freezer.start()
+                freezer.join(timeout=0.1)
+            write_regs(base, *values)
+
+        api.write_regs = freeze_mid_write
+        scene._reader_poll.start()
+        self.addCleanup(scene._reader_poll.stop)
+        self.assertTrue(wait_for(lambda: scene._silent))
+        freezer.join()
+        scene._reader_poll.stop()
+        self.assertFalse(sid_is_audible(list(sid_images(api))[-1]))
+
+    def test_a_scene_torn_down_while_frozen_sounds_on_its_next_lap(self):
+        scene, api = self._make("off")
+        for _ in range(2):
+            with _stub_port(scene), quiet_logging():
+                scene.setup()
+                self._play(scene, [self.PLAYING])
+                self.assertTrue(sid_is_audible(list(sid_images(api))[-1]))
+                scene.freeze()
+                scene.teardown()
 
 
 @unittest.skipUnless(HAVE_MIDI, "mido not installed (midi extra)")

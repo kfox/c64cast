@@ -770,6 +770,11 @@ window per chip. `asid_multi_sid` and `asid_max_sids` gate and cap it. The
 FM-synthesis command is recognized and dropped, there being no OPL chip
 involved.
 
+Pausing the show silences the chips and holds the picture, but it does not stop
+the host: on resume you join its stream where it has got to. With the buffered
+player the sound returns about a third of a second after the resume. To pause
+the tune itself, pause it in the host.
+
 ### MIDI
 
 The `midi` scene turns the Commodore into a three-voice synthesizer. Notes set

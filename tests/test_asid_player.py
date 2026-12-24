@@ -892,6 +892,98 @@ class ArmGateTest(unittest.TestCase):
         self.assertNotIn("0314", fake.regs)
 
 
+class CutTest(unittest.TestCase):
+    """`cut_to` replaces what is queued and unplayed, for a pause."""
+
+    def _armed(self) -> tuple[ap.AsidRingPlayer, Any, list[str]]:
+        """A player well into its ring, and the order its cut does things in."""
+        api, fake = _fake_backend()
+        p = ap.AsidRingPlayer(api, system="NTSC", n_chips=1)
+        p._recompute_lead()
+        p._armed = True
+        p._consumed_base, p._write_pos = 100, 118
+        self.addCleanup(setattr, p, "_armed", False)
+        events: list[str] = []
+        vector = {ap.KERNAL.IRQ_HANDLER: "unhook", ap.HANDLER_ADDR: "hook"}
+        write_regs, write_memory, reu_write = fake.write_regs, fake.write_memory, fake.reu_write
+
+        def log_regs(addr, lo, hi):
+            events.append(vector[hi << 8 | lo] if addr == "0314" else addr)
+            return write_regs(addr, lo, hi)
+
+        def log_memory(addr, data):
+            events.append("rewind" if addr == f"{ap.TRACKER_ADDR:04X}" else addr)
+            return write_memory(addr, data)
+
+        def log_reu(offset, data):
+            events.append("slots")
+            return reu_write(offset, data)
+
+        fake.write_regs, fake.write_memory, fake.reu_write = log_regs, log_memory, log_reu
+        patcher = mock.patch.object(
+            ap, "time", FakeTime(monotonic=50.0, sleep=lambda s: events.append(f"wait {s:.3f}"))
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return p, fake, events
+
+    def _slot(self, p, n: int) -> bytes:
+        return bytes([n]) + bytes(p.slot_size - 1)
+
+    def test_it_restarts_the_c64_on_the_slot(self):
+        p, fake, events = self._armed()
+        for _ in range(3):
+            p.push_frame(self._slot(p, 5))
+        cut = self._slot(p, 9)
+        p.cut_to(cut)
+        self.assertTrue(p._write_cut())
+        holds = ap.hold_slot(p.slot_size) * (p._lead_target - 1)
+        self.assertEqual(fake.socket_dma.reuwrites, [(ap.RING_BASE, cut + holds)])
+        self.assertEqual(events, ["unhook", "wait 0.033", "rewind", "slots", "hook"])
+        self.assertEqual((p._read_head(), p._write_pos), (0, p._lead_target))
+        self.assertTrue(p._q.empty(), "a frame from before the cut is still queued")
+        self.assertFalse(p._write_cut(), "a cut is written once")
+
+    def test_a_refused_step_is_tried_again_before_the_ring_restarts(self):
+        for refused in ("write_regs", "write_memory"):
+            with self.subTest(refused=refused):
+                p, fake, _ = self._armed()
+                p.cut_to(self._slot(p, 9))
+                with mock.patch.object(fake, refused, side_effect=OSError):
+                    self.assertFalse(p._write_cut())
+                self.assertEqual(fake.socket_dma.reuwrites, [])
+                self.assertTrue(p._write_cut())
+
+    def test_before_arming_the_slot_replaces_the_prebuffer(self):
+        api, fake = _fake_backend()
+        p = ap.AsidRingPlayer(api, system="NTSC", n_chips=1)
+        p._prebuffer_target = 2
+        p.push_frame(self._slot(p, 5))
+        cut, after = self._slot(p, 9), self._slot(p, 6)
+        p.cut_to(cut)
+        p.push_frame(after)
+        self.assertTrue(p._try_arm())
+        self.assertEqual(fake.socket_dma.reuwrites, [(ap.RING_BASE, cut + after)])
+
+    def test_a_cut_does_not_outlive_the_layout_it_was_packed_for(self):
+        p, _, _ = self._armed()
+        p.cut_to(self._slot(p, 9))
+        p._set_layout(2)
+        self.assertFalse(p._write_cut())
+
+    def test_the_running_writer_plays_it(self):
+        api, fake = _fake_backend()
+        p = ap.AsidRingPlayer(api, system="NTSC", n_chips=1, prebuffer_seconds=0.0)
+        p.push_frame(ap.hold_slot(p.slot_size))
+        p.start(60.0)
+        self.addCleanup(p.stop)
+        cut = self._slot(p, 9)
+        p.cut_to(cut)
+        self.assertTrue(
+            wait_for(lambda: any(cut in payload for _, payload in list(fake.socket_dma.reuwrites)))
+        )
+
+
 class BringUpTeardownTest(unittest.TestCase):
     def _player(self, system="NTSC", **kw):
         api, fake = _fake_backend()

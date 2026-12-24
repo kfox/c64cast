@@ -668,6 +668,10 @@ def restore_kernal_irq(api: C64Backend, system: str) -> None:
     run_teardown_steps(log, "asid_player", steps)
 
 
+# A tick can run a whole period past its own when the display is halting the CPU.
+_TICKS_TO_LEAVE_THE_HANDLER = 2
+
+
 class AsidRingPlayer:
     """Scene-facing producer: installs the 6502 player and streams serialized
     frame-slots into the REU ring ahead of a computed read head (open-loop).
@@ -677,6 +681,7 @@ class AsidRingPlayer:
         player = AsidRingPlayer(api, system="NTSC", n_chips=1)
         player.start(frame_rate_hz)   # prefill holds + prebuffer + arm the IRQ
         player.push_frame(slot_bytes) # writer thread streams it into the ring
+        player.cut_to(slot_bytes)     # play it next, dropping what is still unplayed
         player.set_frame_rate(hz)     # on a 0x31 change (retunes CIA + read head)
         player.reinit(n_chips)        # on a chip-count change (new slot size)
         player.stop()                 # disarm IRQ, restore CIA/$0314, join writer
@@ -726,6 +731,7 @@ class AsidRingPlayer:
         self._rate_anchor = 0.0  # monotonic time the current rate took effect
         self._consumed_base = 0  # slots consumed before the last rate change
         self._write_pos = 0  # absolute slots written (monotone)
+        self._cut: bytes | None = None  # taken by the writer; see cut_to
         self._lead_target = 1
         self._lead_panic = 1
 
@@ -882,39 +888,47 @@ class AsidRingPlayer:
                 # Arming here would start the read-head clock against a ring the
                 # prebuffer never filled.
                 return False
-            self._write_slots(0, slots)
-            self.api.flush()
-            if self._writer.stop_event.is_set():
-                # Teardown is in flight and its bounded join may already have
-                # given up on this method, which the blocking DMA above outlives.
-                # Hooking $0314 now would leave the C64 running the ASID IRQ into
-                # the next scene against a ring nobody feeds. The ring slots just
-                # written are inert while the vector stays unhooked.
-                log.debug("asid_player: arm abandoned — teardown in flight")
+            if not self._arm_on(slots):
                 return False
-            self._write_pos = n
             self._real_written += n
-            self._rate_anchor = time.monotonic()
-            self._consumed_base = 0
-            self._armed = True
-            self.api.write_regs(
-                f"{VECTORS.IRQ:04X}", HANDLER_ADDR & 0xFF, (HANDLER_ADDR >> 8) & 0xFF
-            )
-            self.api.flush()
         log.info("asid_player: armed — read head live, %d slots prebuffered", n)
+        return True
+
+    def _arm_on(self, slots: list[bytes]) -> bool:
+        """Start the C64 on `slots`, written from the start of the ring, where
+        its tracker already points. Runs under `_lock`, with $0314 unhooked."""
+        self._write_slots(0, slots)
+        self.api.flush()
+        if self._writer.stop_event.is_set():
+            # Teardown is in flight and its bounded join may already have
+            # given up on this method, which the blocking DMA above outlives.
+            # Hooking $0314 now would leave the C64 running the ASID IRQ into
+            # the next scene against a ring nobody feeds. The ring slots just
+            # written are inert while the vector stays unhooked.
+            log.debug("asid_player: arm abandoned — teardown in flight")
+            return False
+        self._write_pos = len(slots)
+        self._rate_anchor = time.monotonic()
+        self._consumed_base = 0
+        self._armed = True
+        self.api.write_regs(f"{VECTORS.IRQ:04X}", HANDLER_ADDR & 0xFF, (HANDLER_ADDR >> 8) & 0xFF)
+        self.api.flush()
         return True
 
     def _install_handler(self) -> None:
         self._write_rate(self._latch, self._divider, rebuild_handler=True)
+        self._rewind_tracker()
+        # tick counter = 1: first IRQ DECs to 0, reloads N, chains; nops = 0.
+        self.api.write_memory(f"{TICK_COUNTER_ADDR:04X}", "01")
+        self.api.write_memory(f"{NOPS_COUNTER_ADDR:04X}", "00")
+
+    def _rewind_tracker(self) -> None:
         self.api.write_memory(
             f"{TRACKER_ADDR:04X}",
             f"{self.ring_base & 0xFF:02X}"
             f"{(self.ring_base >> 8) & 0xFF:02X}"
             f"{(self.ring_base >> 16) & 0xFF:02X}",
         )
-        # tick counter = 1: first IRQ DECs to 0, reloads N, chains; nops = 0.
-        self.api.write_memory(f"{TICK_COUNTER_ADDR:04X}", "01")
-        self.api.write_memory(f"{NOPS_COUNTER_ADDR:04X}", "00")
 
     def _write_rate(self, latch: int, divider: int, *, rebuild_handler: bool) -> None:
         # Program CIA #1 Timer A latch (kernal left it running in continuous mode).
@@ -959,6 +973,42 @@ class AsidRingPlayer:
             self._pushed += 1
         except queue.Full:
             self._dropped_full += 1
+
+    def cut_to(self, slot_bytes: bytes) -> None:
+        """Play `slot_bytes` next, in place of every frame queued or written but
+        not yet played. The slot has to stand on its own: the deltas in the
+        dropped frames are gone."""
+        with self._lock:
+            self._drain_queue()
+            if self._armed:
+                self._cut = slot_bytes
+            else:
+                self.push_frame(slot_bytes)
+
+    def _write_cut(self) -> bool:
+        """Writer thread: restart the ring on the slot a `cut_to` left, if any.
+
+        The C64 is stopped and sent back to the first slot, because rewriting the
+        slots ahead of the *computed* read head is not enough: each tick the C64
+        misses under a bus halt leaves it that much further behind, with all of
+        the sound in between still to play."""
+        with self._lock:
+            slot = self._cut
+            if slot is None or not write_confirmed(self.api, self._unhook):
+                return False
+            # The tracker is three bytes the handler reads one at a time, so a
+            # tick already under way has to end before it moves.
+            time.sleep(_TICKS_TO_LEAVE_THE_HANDLER / self._rate)
+            if not write_confirmed(self.api, self._rewind_tracker):
+                return False
+            self._cut = None
+            self._arm_on([slot] + [hold_slot(self.slot_size)] * (self._lead_target - 1))
+        return True
+
+    def _unhook(self) -> None:
+        self.api.write_regs(
+            f"{VECTORS.IRQ:04X}", KERNAL.IRQ_HANDLER & 0xFF, (KERNAL.IRQ_HANDLER >> 8) & 0xFF
+        )
 
     def _take_slot(self, timeout: float | None = None) -> bytes | None:
         """Pop the next queued slot that matches the current layout, or None
@@ -1111,6 +1161,7 @@ class AsidRingPlayer:
         self.n_chips = max(1, n_chips)
         self.slot_size = slot_size_for_chips(self.n_chips)
         self._write_pos = 0
+        self._cut = None
 
     def _writer_loop(self, stop: threading.Event) -> None:
         while not stop.is_set() and not self._armed:
@@ -1122,6 +1173,8 @@ class AsidRingPlayer:
             lead = self._write_pos - read_head
             self._lead_min = lead if self._lead_min is None else min(self._lead_min, lead)
             self._lead_max = lead if self._lead_max is None else max(self._lead_max, lead)
+            if self._write_cut():
+                continue
             if lead < 0:
                 # A link stall let the C64 read past the write head. A slot
                 # written behind it is not played until the ring comes round,
