@@ -3,7 +3,7 @@
 The 6502 machine code the bitmap modes in `modes/` upload and drive per frame:
 the $C500 bank-swap raster IRQ handlers (hires, mhires, their chunked
 REU-audio merged dispatchers, and the host-DMA page-flip sibling
-for no-REU backends), the $C700 frame-tracker layouts each handler reads
+for scenes not staged in an REU), the $C700 frame-tracker layouts each handler reads
 at vblank, the REU staging addresses near 14 MB, and the bring-up /
 teardown plus per-frame push helpers that stage a frame and arm the
 tracker. Pure Python over C64Backend — no numpy, no cv2 — so the whole
@@ -904,7 +904,7 @@ def bank_swap_irq_handler(profile: HardwareProfile, *, mhires: bool, pump: bool)
     )
 
 
-# Host-DMA double-buffer swap IRQ handler (no-REU backends, e.g. TeensyROM).
+# Host-DMA double-buffer swap IRQ handler (bitmap scenes not staged in an REU).
 #
 # The minimal sibling of the REU bank-swap handlers above. On a backend whose bus
 # DMA is too slow to rewrite a full bitmap frame in the VISIBLE bank without
