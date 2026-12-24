@@ -1620,12 +1620,12 @@ class WaveformScene(VoiceScopeRenderer, Scene):
 
     def _cycle_cue(self, api: C64Backend, new_song: int, play_bank: int | None) -> bool:
         """Fast flicker-free path for normal subtunes: cue the C64-side re-INIT
-        stub. Patches the song operand at $C401, patches the player MC's
+        stub. Patches the stub's song operand, patches the player MC's
         playBank for the new subtune (cue_song_reinit doesn't rebuild the MC,
         so a $36-needing subtune would otherwise keep the prior song's $37 and
         play silent — though those go through the relaunch path), then
-        atomically swaps $0314/$0315 → $C400; the very next kernal IRQ tick
-        runs the stub (JSR init / restore $D418 / restore $0314 → $C31D /
+        atomically swaps $0314/$0315 to the stub; the very next kernal IRQ tick
+        runs it (JSR init / restore $D418 / restore $0314 to the PLAY handler /
         chain to $EA31). PLAY resumes on the new subtune. Returns False (with
         is_done set) when the cue write fails."""
         try:

@@ -71,7 +71,6 @@ from c64cast.hw.api import (
     Ultimate64API,
     _bank_for_addr_hi,
     _build_basic_sys_stub,
-    _build_reinit_stub,
     _choose_player_layout,
     _find_free_layout,
     _init_bank_for,
@@ -529,11 +528,10 @@ class RunSidPlayerTest(unittest.TestCase):
     def test_reinit_stub_gives_the_timer_back_before_init(self):
         for system in ("NTSC", "PAL"):
             with self.subTest(system=system):
-                latch = kernal_cia1_latch(system)
-                stub = _build_reinit_stub(
-                    parse_psid_for_player(self._make_sid()), _DEFAULT_PLAYER_LAYOUT, latch
-                )
-                lo, hi = latch.to_bytes(2, "little")
+                self.api.profile = replace(self.api.profile, system=system)
+                self.api.run_sid_player(self._make_sid())
+                _, stub = self.dma_writes[-1]
+                lo, hi = kernal_cia1_latch(system).to_bytes(2, "little")
                 self.assertEqual(
                     stub[:10], bytes([0xA9, lo, 0x8D, 0x04, 0xDC, 0xA9, hi, 0x8D, 0x05, 0xDC])
                 )

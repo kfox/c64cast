@@ -339,7 +339,7 @@ is why a SID scene sounds exactly like the hardware: it *is* the hardware.
 
 ### The Player
 
-The player is a hand-written 73-byte 6502 program, with a 35-byte re-INIT stub
+The player is a hand-written 73-byte 6502 program, with a 45-byte re-INIT stub
 beside it for subtune changes. By default they sit at `$C300` and `$C400`; a
 tune whose payload would overlap moves them into the largest clear hole in
 memory. Started, the player calls the tune's INIT once, installs its PLAY

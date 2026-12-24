@@ -328,7 +328,7 @@ SID_PLAYER_MC_TEMPLATE = bytes(
 )
 
 # SHIFT-driven subtune cycling. Default base $C400 (clean page boundary
-# past the player MC at $C300-$C33C, with headroom for both regions to
+# past the player MC at $C300-$C348, with headroom for both regions to
 # grow); per-tune relocated alongside the player by [_choose_player_layout].
 # `cue_song_reinit(song)` DMA-patches the song byte at _REINIT_PATCH_SONG,
 # then DMA-swaps $0314/$0315 to point here. The very next kernal IRQ tick
