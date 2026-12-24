@@ -32,8 +32,9 @@ modifiers, plus <kbd>SPACE</kbd>:
 
 A pause, wherever it comes from, holds the scene in place: the picture stays up,
 the sound stops, and a resume carries on from the same moment. Skipping, jumping
-to a scene or reloading ends it. SID, MIDI, ASID and `launcher` scenes cannot be
-held yet. A pause tears one of those down and idles the machine, and the resume
+to a scene or reloading ends it. A `midi` or `asid` scene is silenced while
+its player or host carries on, and the resume joins in where they have got to.
+SID and `launcher` scenes cannot be held yet. A pause tears one of those down and idles the machine, and the resume
 sets it up again from its start. On an Ultimate, only C= resumes one of those from
 the keyboard, not <kbd>SPACE</kbd>.
 
