@@ -306,12 +306,13 @@ the host writes the off-screen bank directly, then arms a three-byte tracker,
 and the interrupt does nothing but change two registers.
 
 They are mutually exclusive — both flip the same register — and `"auto"`
-chooses between them. REU staging wins on a machine that has one, text
-overlays included. Character modes stay on plain writes under `"auto"`, because their dirty cache
+chooses between them. REU staging wins on a machine with an REU that can hold
+the frames, text overlays included, and the page flip covers the rest. Character modes stay on plain writes under `"auto"`, because their dirty cache
 makes a full per-frame transfer a regression.
 
 Any uncertainty — no REU, one too small, a failed query, `--skip-probe`, a backend without one
-— degrades to plain writes, so video never silently freezes.
+— degrades to plain writes, page-flipped in the bitmap modes, so video never
+silently freezes.
 
 ## The Write Budget
 

@@ -658,28 +658,26 @@ class VideoCfg:
             "pump would both drive the REU controller."
         },
     )
-    # Host-DMA double-buffer (page flip) for tear-free bitmap video on backends without
-    # a usable REU — the TeensyROM, whose slow cycle-clean bus DMA tears a
-    # single-buffered mhires frame. The host writes each frame's bitmap+screen into the
+    # Host-DMA double-buffer (page flip) for tear-free bitmap video without a usable
+    # REU. The host writes each frame's bitmap+screen into the
     # OFF-screen VIC bank, then a tiny raster IRQ flips $DD00 at vblank. mhires color
     # RAM, the un-banked $D800, still tears. Unlike REU staging the IRQ does no
     # in-IRQ DMA.
     #
     # Tri-state — true | false | "auto" (default):
     #   * "auto" enables it for bitmap modes when REU staging is NOT active (both flip
-    #     $DD00) and the backend has no REU at all; the U64's fast DMA does not
-    #     visibly tear single-buffered.
+    #     $DD00), whatever the backend.
     #   * true forces it on for bitmap modes on any backend; false off.
     # Resolved per-scene at build time (scene_factory.resolve_double_buffer).
     double_buffer: bool | str = field(
         default="auto",
         metadata={
             "help": "Host-DMA double-buffer (page flip) for tear-free bitmap video where "
-            'REU staging can\'t help. "auto" (default) enables it for bitmap modes '
-            "(hires/mhires) and dmcm when REU staging is off and the backend has no "
-            "REU (e.g. TeensyROM). true forces it on for "
-            "bitmap modes, false off; gated off when the REU mic pump is active "
-            "(shared $0314). Independent of [video].use_reu_staged (the REU path)."
+            'REU staging is off. "auto" (default) enables it there for bitmap modes '
+            "(hires/mhires) and dmcm on any backend. true forces it on for "
+            "bitmap modes, false off; gated off when the REU audio pump is active "
+            "or a SID tune plays (shared $0314), and by [video].use_reu_staged, "
+            "which flips the same banks."
         },
     )
     setup_progress_bar: bool = field(

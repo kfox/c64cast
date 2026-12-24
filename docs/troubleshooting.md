@@ -272,14 +272,12 @@ Expected, and not a bug in the scene: the preview is a host-side
 reconstruction of the writes c64cast sends, so any frame that reaches the
 VIC by a route other than host DMA is invisible to it.
 
-1. **A bitmap scene on the staged or double-buffered path** — the common
-   case, because both are on by default. `[video].use_reu_staged = "auto"`
-   stages hires/mhires frames through the REU on a REU-enabled U64, and
-   `double_buffer = "auto"` page-flips them on a TeensyROM; neither routes
-   through the write listener the shadow watches, and the renderer reads a
-   fixed `$2000`/`$0400` without modeling `$DD00` banking. Set
-   `[video].use_reu_staged = false` to bring the picture back into the
-   window — at the cost of the tear-free path on the C64 itself.
+1. **A bitmap scene on the REU-staged path** — the common case, because
+   `[video].use_reu_staged = "auto"` stages hires/mhires frames through the
+   REU wherever one can hold them, and those writes never reach the listener
+   the shadow watches. Set `[video].use_reu_staged = false` to bring the
+   picture back into the window; `double_buffer = "auto"` then page-flips
+   those scenes, which the window does show.
 2. **A `launcher` scene** — the `.prg`/`.crt` draws on the Commodore with no
    host-side pixel writes at all, so there is nothing to reconstruct. This
    one has no workaround.

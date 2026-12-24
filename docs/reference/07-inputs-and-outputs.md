@@ -1121,8 +1121,8 @@ blind spots the method implies:
   running program does for itself are not modeled.
 - A `launcher` scene shows nothing at all — the program draws on the Commodore
   and c64cast writes no pixels.
-- The staged and double-buffered bitmap paths show black, because those frames
-  never pass through the host-side write path the shadow watches. Setting
+- REU-staged bitmap scenes show black, because those frames never pass through
+  the host-side write path the shadow watches. Setting
   `[video].use_reu_staged = false` brings the picture back into the window.
 - Text needs a real character ROM; without one it is the fallback font.
 

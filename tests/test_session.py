@@ -32,6 +32,7 @@ from c64cast.app import scene_factory, session
 from c64cast.audio.audio import AudioStreamer
 from c64cast.hw.backend import TEENSYROM_PROFILE, ULTIMATE_PROFILE
 from c64cast.scenes.scenes import WebcamScene
+from c64cast.video.modes import MultiHiresDisplayMode
 from c64cast.video.modes_irq import REU_VIDEO_BITMAP_BASE, REU_VIDEO_TOP, reu_stages_bitmap
 
 
@@ -962,6 +963,32 @@ class UltimateReuDecisionTest(unittest.TestCase):
                 self.assertFalse(self._built(cfg, resizes=resizes))
                 self.assertIn("512 KiB Ultimate REU is smaller", self.logs)
 
+    def test_a_bitmap_scene_not_staged_is_page_flipped(self):
+        for case, staged, reu_available, flips in (
+            ("staged", "auto", True, False),
+            ("REU unusable", "auto", False, True),
+            ("staging turned off", False, True, True),
+        ):
+            with self.subTest(case):
+                cfg = self._cfg(staged=staged)
+                cfg.scenes = [
+                    cfgmod.SceneCfg(
+                        type="generative", source="plasma", display="mhires", audio_source="none"
+                    )
+                ]
+                scene = scene_factory.build_scene(
+                    cfg.scenes[0],
+                    cfg,
+                    mock.MagicMock(profile=ULTIMATE_PROFILE),
+                    None,
+                    None,
+                    reu_available=reu_available,
+                )
+                mode = scene.display_mode
+                assert isinstance(mode, MultiHiresDisplayMode), mode
+                self.assertIs(mode.use_reu_staged, not flips)
+                self.assertIs(mode.double_buffer, flips)
+
     def test_auto_leaves_a_disabled_reu_disabled(self):
         self.assertFalse(self._built(self._cfg(), enabled="Disabled"))
         self.assertEqual(self.settings["RAM Expansion Unit"], "Disabled")
@@ -1547,9 +1574,7 @@ class ReloadPinsReuPumpTest(unittest.TestCase):
         )
 
     def _petscii_staged(self, cfg: cfgmod.Config) -> bool:
-        wiring = scene_factory.display_wiring_for_scene(
-            cfg.scenes[0], cfg, reu_available=True, backend_supports_reu=True
-        )
+        wiring = scene_factory.display_wiring_for_scene(cfg.scenes[0], cfg, reu_available=True)
         with self.assertLogs("c64cast.app.scene_factory", level="WARNING"):
             mode = scene_factory.build_wired_display_mode("petscii", wiring)
         return bool(mode.use_reu_staged)

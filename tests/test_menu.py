@@ -13,6 +13,7 @@ from c64cast.hw.backend import C64Backend
 from c64cast.hw.c64 import KEYBUF, SCREEN
 from c64cast.scenes.overlays.menu import MenuItem, MenuOverlay, build_menu_items, can_show_menu
 from c64cast.scenes.scenes import Scene
+from c64cast.video.modes import MultiHiresDisplayMode
 
 
 class BitmapMode:
@@ -29,6 +30,9 @@ class BitmapMode:
         self.palette_mode = v
         self.calls.append(v)
         return f"palette_mode={v}"
+
+    def shown_pages(self):
+        return SCREEN.BITMAP, (SCREEN.RAM,)
 
 
 class PetsciiMode:
@@ -288,6 +292,35 @@ class RenderTest(unittest.TestCase):
         )
         ov.process_frame(cast(C64Backend, api), cast(Scene, scene), 0.0)
         self.assertTrue(any(SCREEN.BITMAP <= a < SCREEN.BITMAP + 8000 for a in api.regions))
+
+    def _painted(self, mode: MultiHiresDisplayMode) -> set[int]:
+        scene = FakeScene(SceneCfg(type="generative", display="mhires", source="plasma"), mode)
+        api = FakeAPI()
+        ov = MenuOverlay(
+            cast(Scene, scene),
+            cast(C64Backend, api),
+            can_save=True,
+            prompt_to_save=True,
+            save_fn=lambda: True,
+        )
+        ov.process_frame(cast(C64Backend, api), cast(Scene, scene), 0.0)
+        # The 1 KB pages the panel wrote, which tell the banks and screens apart.
+        return {addr & 0xFC00 for addr in api.regions}
+
+    def test_page_flipped_scene_gets_the_panel_in_the_bank_it_shows(self):
+        mode = MultiHiresDisplayMode(double_buffer=True)
+        for bank, screen, bitmap in ((0, 0x0400, 0x2000), (1, 0x8400, 0xA000)):
+            with self.subTest(bank=bank):
+                mode._displayed_bank = bank
+                painted = self._painted(mode)
+                self.assertIn(screen, painted)
+                self.assertIn(bitmap, painted)
+                self.assertEqual({page & 0x8000 for page in painted}, {screen & 0x8000})
+
+    def test_flicker_blended_scene_gets_the_panel_on_both_screen_pages(self):
+        mode = MultiHiresDisplayMode(flicker_tolerance="subtle")
+        mode._displayed_bank = 1
+        self.assertLessEqual({0x8400, 0x8C00}, self._painted(mode))
 
     def test_staged_bitmap_skips_panel(self):
         mode = BitmapMode()
