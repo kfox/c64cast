@@ -4305,6 +4305,13 @@ class RemotePeakScanBoundTest(unittest.TestCase):
         self.assertGreater(seen[-1], 0.9)
         self.assertLess(max(np.diff(seen)), 0.5)
 
+    def test_a_stopped_scan_does_not_log_a_signed_query(self):
+        server = _EndlessHttpServer("live.wav", *_endless_wav(1000))
+        server.url += "?sig=SECRET"
+        _, logs = self._scan(server)
+        self.assertTrue(any("peak scan stopped" in m for m in logs), logs)
+        self.assertNotIn("SECRET", "".join(logs))
+
     def test_a_live_stream_whose_video_track_is_silent_ends_the_color_prescan(self):
         # PyAV's decode(v_stream) reads the audio packets inside its
         # generator, so a stream whose picture never comes held the color

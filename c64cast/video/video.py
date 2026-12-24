@@ -270,6 +270,11 @@ def media_log_name(path: str) -> str:
     return f"{url.hostname}/.../{os.path.basename(url.path)}"
 
 
+def media_short_name(path: str) -> str:
+    """`media_log_name`, with a local file cut to its name."""
+    return os.path.basename(path) if _is_local_file(path) else media_log_name(path)
+
+
 def media_error_text(e: Any) -> str:
     """`e` without the URL PyAV appends to an `FFmpegError`'s string form."""
     if av is not None and isinstance(e, av.error.FFmpegError):
@@ -812,7 +817,7 @@ def decode_audio_full(
                             log.warning(
                                 "av %s: audio timestamps jump %+.1fs at %.1fs in the preload; "
                                 "following on from the audio before them",
-                                os.path.basename(path),
+                                media_short_name(path),
                                 jump,
                                 fed,
                             )
@@ -1424,7 +1429,7 @@ class AVFileSource:
             _seek(self.container, path, self._seek_us(self.start_s))
             if self._origin_s is not None:
                 self._pts_offset = self._origin_s + self.start_s
-            log.info("av %s: seek to start_s=%.3fs", os.path.basename(self.path), self.start_s)
+            log.info("av %s: seek to start_s=%.3fs", media_short_name(self.path), self.start_s)
 
         if self.a_stream is not None:
             self._resampler = av.AudioResampler(
@@ -1453,7 +1458,7 @@ class AVFileSource:
             self._atempo_graph, self._atempo_filter = _build_atempo(target_sample_rate, tempo_scale)
             log.info(
                 "av %s: bitmap+DAC tempo compensation ON (s=%.4f → atempo=%.4f)",
-                os.path.basename(self.path),
+                media_short_name(self.path),
                 tempo_scale,
                 1.0 / tempo_scale,
             )
@@ -1538,7 +1543,7 @@ class AVFileSource:
             gate_str = f"±{self.audio_noise_gate}" if self.audio_noise_gate else "off"
             log.info(
                 "av %s: audio peak=%d → gain=%.2fx, noise gate %s",
-                os.path.basename(self.path),
+                media_short_name(self.path),
                 peak,
                 self.audio_gain,
                 gate_str,
@@ -1592,7 +1597,7 @@ class AVFileSource:
                             log.warning(
                                 "av %s: audio peak scan stopped %s; the gain is set from the "
                                 "part read",
-                                os.path.basename(self.path),
+                                media_short_name(self.path),
                                 stop,
                             )
                             break
@@ -1847,7 +1852,7 @@ class AVFileSource:
         self._audio_jump_warned = False
         if self.shot_tracker is not None:
             self.shot_tracker.restart(shown)
-        log.info("av %s: transport seek to %.3fs", os.path.basename(self.path), target)
+        log.info("av %s: transport seek to %.3fs", media_short_name(self.path), target)
         return True
 
     @property
@@ -1864,7 +1869,7 @@ class AVFileSource:
         if plan.update(frame) and plan.size is not None and plan.target is not None:
             log.info(
                 "av %s: decoding %dx%d→%dx%d (display target %dx%d)",
-                os.path.basename(self.path),
+                media_short_name(self.path),
                 frame.width,
                 frame.height,
                 *plan.size,
@@ -2004,7 +2009,7 @@ class AVFileSource:
         self._atempo_filter.process_command("tempo", f"{1.0 / new:.6f}")
         log.info(
             "av %s: tempo compensation retuned s=%.4f → %.4f at %.2fs",
-            os.path.basename(self.path),
+            media_short_name(self.path),
             old,
             new,
             pivot,
@@ -2318,7 +2323,7 @@ class AVFileSource:
             log.warning(
                 "av %s: audio timestamps jump %+.1fs at %.1fs; following on from the audio "
                 "before them (further jumps this pass are not logged)",
-                os.path.basename(self.path),
+                media_short_name(self.path),
                 jump,
                 fed_s,
             )
@@ -2396,7 +2401,7 @@ class AVFileSource:
                     self._fill_to_last_picture()
                     self._flush_atempo()
                     self._end_audio_input()
-                    log.debug("demux %s: EOF", self.path)
+                    log.debug("demux %s: EOF", media_log_name(self.path))
                     if not self._await_seek_after_eof():
                         return
                 self._apply_pending_seek()
@@ -2405,9 +2410,17 @@ class AVFileSource:
         except Exception as e:
             if self._closed:
                 # A read the close outlived, ended by the read bound or a dropped connection.
-                log.debug("demux %s: read after close ended (%s)", self.path, type(e).__name__)
+                log.debug(
+                    "demux %s: read after close ended (%s)",
+                    media_log_name(self.path),
+                    type(e).__name__,
+                )
                 return
-            log.exception("demux %s crashed", media_log_name(self.path))
+            if isinstance(e, av.error.FFmpegError):
+                # The traceback's last line would carry the URL.
+                log.error("demux %s crashed (%s)", media_log_name(self.path), media_error_text(e))
+            else:
+                log.exception("demux %s crashed", media_log_name(self.path))
             if isinstance(self.shot_tracker, PaletteShotTracker):
                 self.shot_tracker.input_ended()
             # The crash is this input's end too: a clip that pushed less than

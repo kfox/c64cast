@@ -26,6 +26,7 @@ from c64cast.scenes.scenes import VideoScene
 from c64cast.video.palette import FrameSampler
 from c64cast.video.video import (
     AVFileSource,
+    DecodeTarget,
     ensure_pyav,
     open_split_streams,
     prescan_source_color,
@@ -101,7 +102,7 @@ class _HlsHandler(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):  # noqa: N802
-        name = os.path.basename(self.path)
+        name = os.path.basename(self.path.partition("?")[0])
         self.server.hits[name] += 1
         fault = self.server.faults.get(name)
         if fault == "stall":
@@ -390,6 +391,62 @@ class RefusalTest(SplitStreamTest):
                 with self.assertLogs("c64cast.video.video", logging.WARNING) as logs:
                     self.assertEqual(src._scan_audio_peak(), 0)
                 self.assertNotIn(SIGNATURE, "\n".join(logs.output))
+
+    def _muxed_url(self) -> str:
+        import av
+
+        with (
+            open_split_streams(self.video, self.audio) as streams,
+            av.open(str(self.root / "both.ts"), "w") as muxed,
+        ):
+            copies = {s.index: muxed.add_stream_from_template(s) for s in streams.streams}
+            for packet in streams.demux():
+                if packet.dts is not None:
+                    packet.stream = copies[packet.stream.index]
+                    muxed.mux(packet)
+        return self.server.url("both.ts")
+
+    def test_playing_one_signed_url_logs_no_signature(self):
+        with self.assertLogs("c64cast.video.video", logging.DEBUG) as logs:
+            src = AVFileSource(
+                f"{self._muxed_url()}?sig={SIGNATURE}",
+                SINK_RATE,
+                start_s=1.0,
+                tempo_scale=0.9,
+                decode_target=DecodeTarget(16, 10, 1.6),
+            )
+            src.start(lambda samples: None)
+            deadline = time.monotonic() + 10.0
+            while not src.demux_ended and time.monotonic() < deadline:
+                time.sleep(0.01)
+            src.request_seek(2.0)
+            while src.seek_pending and time.monotonic() < deadline:
+                time.sleep(0.01)
+            src.close()
+        text = "\n".join(logs.output)
+        for line in (
+            "seek to start_s",
+            "tempo compensation",
+            "audio peak",
+            "EOF",
+            "decoding",
+            "transport",
+        ):
+            self.assertIn(line, text)
+        self.assertNotIn(SIGNATURE, text)
+
+    def test_a_demux_error_logs_no_signature(self):
+        import av.error
+
+        src = self._source()
+        error = av.error.HTTPForbiddenError(403, "Forbidden", self.video)
+        with (
+            mock.patch.object(src, "_demux_pass", side_effect=error),
+            self.assertLogs("c64cast.video.video", logging.ERROR) as logs,
+        ):
+            src._demux_loop()
+        self.assertIn("crashed", "\n".join(logs.output))
+        self.assertNotIn(SIGNATURE, "\n".join(logs.output))
 
     def test_a_failed_color_pre_scan_logs_no_signature(self):
         for fault in ("refuse", "garble"):
