@@ -20,7 +20,7 @@ from c64cast.hw.c64 import SCREEN
 from c64cast.scenes.text_surface import corner_origin as _surface_corner_origin
 from c64cast.video.palette import C64_COLORS, resolve_color
 
-from . import Overlay, art_to_screen, register
+from . import SC_SPACE, Overlay, art_to_screen, register
 from .corner_text import VALID_CORNERS, corner_origin
 
 log = logging.getLogger(__name__)
@@ -87,7 +87,7 @@ class LogoOverlay(Overlay):
         "row": "Explicit top row (use with col instead of corner).",
         "col": "Explicit left column (use with row instead of corner).",
         "fg_color": "Art color (C64 color name).",
-        "bg_color": "Background color, or 'none' to leave the scene showing through.",
+        "bg_color": "Background color, or 'none' to leave the scene showing through the spaces.",
     }
 
     def __init__(
@@ -111,8 +111,12 @@ class LogoOverlay(Overlay):
         self.row = row
         self.col = col
         self.fg = resolve_color(fg_color, default=C64_COLORS["white"])
-        self.bg_name = bg_color
-        self.bg = resolve_color(bg_color, default=C64_COLORS["black"])
+        self._show_through = str(bg_color).lower() == "none"
+        self.bg = (
+            C64_COLORS["black"]
+            if self._show_through
+            else resolve_color(bg_color, default=C64_COLORS["black"])
+        )
         if self._placeholder:
             self.lines = _placeholder_art(file)
         else:
@@ -151,4 +155,8 @@ class LogoOverlay(Overlay):
             col, row = self._col, self._row
         for i, encoded in enumerate(self._encoded):
             row_chars = np.frombuffer(encoded, dtype=np.uint8)
-            surface.paint_run(row + i, col, row_chars, self.fg, self.bg, draw_chars=True)
+            if not self._show_through:
+                surface.paint_run(row + i, col, row_chars, self.fg, self.bg)
+                continue
+            for x in np.flatnonzero(row_chars != SC_SPACE):
+                surface.paint_run(row + i, col + int(x), row_chars[x : x + 1], self.fg, self.bg)

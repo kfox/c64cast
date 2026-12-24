@@ -1180,6 +1180,28 @@ class LogoTest(unittest.TestCase):
         ov = LogoOverlay(file=path, corner="top-left")
         self.assertEqual(ov.lines, ["\u00a0\u00a0", "AB", "\u0085\u00a0"])
 
+    def test_no_background_leaves_the_scene_in_the_blank_cells(self):
+        from c64cast.scenes.overlays.logo import LogoOverlay
+        from c64cast.scenes.text_surface import HiresTextSurface
+
+        path = os.path.join(tempfile.mkdtemp(), "art.txt")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("A B\n")
+        for bg_color in ("none", "None"):
+            with self.subTest(bg_color=bg_color):
+                ov = LogoOverlay(file=path, corner="top-left", bg_color=bg_color)
+                buffers = _make_buffers()
+                buffers["screen"][:] = 0x51
+                ov.compose(buffers, scene=MagicMock(), t=0.0)
+                self.assertEqual(bytes(buffers["screen"][0:4]), bytes([0x01, 0x51, 0x02, 0x51]))
+
+                bitmap = np.full(8000, 0x55, dtype=np.uint8)
+                screen = np.full(1000, 0x23, dtype=np.uint8)
+                surface = HiresTextSurface(bitmap, screen)
+                ov.compose({"text": surface}, scene=MagicMock(), t=0.0)
+                self.assertEqual(bytes(screen[0:4]), bytes([0x10, 0x23, 0x10, 0x23]))
+                self.assertEqual(bytes(bitmap[8:16]), b"\x55" * 8)
+
     def test_missing_file_uses_placeholder(self):
         # Documented behavior: missing file → placeholder render so the
         # example config can ship with a hint path that still works.

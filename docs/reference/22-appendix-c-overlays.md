@@ -123,7 +123,7 @@ Restrictions: needs a text-capable mode.
 <!-- table: fields -->
 | Parameter | Description |
 |---|---|
-| **`bg_color`**<br>*Type:* `str`<br>*Default:* `'black'` | Background color, or 'none' to leave the scene showing through. |
+| **`bg_color`**<br>*Type:* `str`<br>*Default:* `'black'` | Background color, or 'none' to leave the scene showing through the spaces. |
 | **`col`**<br>*Type:* `int \| None`<br>*Default:* `None` | Explicit left column (use with row instead of corner). |
 | **`corner`**<br>*Type:* `str \| None`<br>*Default:* `None` | Corner to anchor the block (mutually exclusive with row/col). |
 | **`fg_color`**<br>*Type:* `str`<br>*Default:* `'white'` | Art color (C64 color name). |

@@ -2058,7 +2058,7 @@
                       },
                       "bg_color": {
                         "type": "string",
-                        "description": "Background color, or 'none' to leave the scene showing through.",
+                        "description": "Background color, or 'none' to leave the scene showing through the spaces.",
                         "default": "black"
                       }
                     },
