@@ -1,6 +1,11 @@
 import { svelte } from "@sveltejs/vite-plugin-svelte";
+import { playwright } from "@vitest/browser-playwright";
 import { fileURLToPath } from "node:url";
-import { defineConfig } from "vitest/config";
+import { configDefaults, defineConfig } from "vitest/config";
+
+import { mouseDown, mouseMoveAway, mouseUp } from "./mouseCommands.ts";
+
+const BROWSER_TESTS = "**/*.browser.test.ts";
 
 export default defineConfig({
   plugins: [svelte()],
@@ -12,6 +17,30 @@ export default defineConfig({
     },
   },
   test: {
-    environment: "node",
+    projects: [
+      {
+        extends: true,
+        test: {
+          name: "node",
+          environment: "node",
+          exclude: [...configDefaults.exclude, BROWSER_TESTS],
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: "browser",
+          include: [BROWSER_TESTS],
+          browser: {
+            enabled: true,
+            headless: true,
+            screenshotFailures: false,
+            provider: playwright(),
+            instances: [{ browser: "chromium" }],
+            commands: { mouseDown, mouseMoveAway, mouseUp },
+          },
+        },
+      },
+    ],
   },
 });

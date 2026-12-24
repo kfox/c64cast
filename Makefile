@@ -173,7 +173,7 @@ endef
 # rebuilt bundle belong in the same commit — CI reruns this and fails on a diff.
 web:
 	$(call require-node,npm,Building the web console)
-	cd web && npm ci --no-audit --no-fund && npm run build && npm test
+	cd web && npm ci --no-audit --no-fund && npm run build && npm run test-browser && npm test
 
 # `git diff` alone is blind to a path the build newly emitted and nobody
 # committed, because an untracked file is not a diff: a source change that adds a
