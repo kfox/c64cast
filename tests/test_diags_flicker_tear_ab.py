@@ -39,15 +39,21 @@ class PhaseConfigTest(unittest.TestCase):
             validate(cfg)
         (scene,) = cfg.scenes
         assert scene.display is not None
-        return scene_factory.resolve_flicker_tolerance(
-            cfgmod.scene_color(cfg, scene).flicker_tolerance, scene.display
-        )
+        wiring = scene_factory.display_wiring_for_scene(scene, cfg)
+        return scene_factory.resolve_frame_delivery(scene.display, wiring).flicker_tolerance
 
     def test_the_flicker_phase_arms_blending(self) -> None:
         self.assertNotEqual(self._resolved_tolerance(flicker=True), "off")
 
     def test_the_plain_phase_leaves_it_off(self) -> None:
         self.assertEqual(self._resolved_tolerance(flicker=False), "off")
+
+    def test_only_the_host_dma_phase_bypasses_the_reu(self) -> None:
+        tool = _load("flicker_tear_ab")
+        cfg_path = Path(tempfile.mkdtemp()) / "phase.toml"
+        for staged in (True, False):
+            tool.write_config(cfg_path, "ab.mkv", flicker=False, staged=staged)
+            self.assertIs(cfgmod.load(str(cfg_path)).video.use_reu_staged, staged)
 
     def test_a_windows_clip_path_is_written_as_itself(self) -> None:
         tool = _load("flicker_tear_ab")

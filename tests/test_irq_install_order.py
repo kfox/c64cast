@@ -81,10 +81,10 @@ class InstallOrderTest(unittest.TestCase):
         for mode in (
             HiresDisplayMode(use_reu_staged=True),
             HiresDisplayMode(double_buffer=True),
-            HiresDisplayMode(flicker_tolerance="clean"),
+            HiresDisplayMode(flicker_tolerance="clean", use_reu_staged=True),
             MultiHiresDisplayMode(use_reu_staged=True),
             MultiHiresDisplayMode(double_buffer=True),
-            MultiHiresDisplayMode(flicker_tolerance="clean"),
+            MultiHiresDisplayMode(flicker_tolerance="clean", use_reu_staged=True),
         ):
             with self.subTest(mode=_label(mode)):
                 api = FakeAPI()
@@ -118,9 +118,9 @@ class InstallOrderTest(unittest.TestCase):
     def test_a_double_buffer_setup_on_a_backend_with_no_reu_skips_the_drain(self):
         for mode in (
             HiresDisplayMode(double_buffer=True),
-            HiresDisplayMode(flicker_tolerance="clean"),
+            HiresDisplayMode(flicker_tolerance="clean", use_reu_staged=True),
             MultiHiresDisplayMode(double_buffer=True),
-            MultiHiresDisplayMode(flicker_tolerance="clean"),
+            MultiHiresDisplayMode(flicker_tolerance="clean", use_reu_staged=True),
         ):
             with self.subTest(mode=_label(mode)):
                 api = FakeAPI()
@@ -139,7 +139,7 @@ class InstallOrderTest(unittest.TestCase):
         for mode in (
             HiresDisplayMode(use_reu_staged=True),
             HiresDisplayMode(double_buffer=True),
-            MultiHiresDisplayMode(flicker_tolerance="clean"),
+            MultiHiresDisplayMode(flicker_tolerance="clean", use_reu_staged=True),
         ):
             with self.subTest(mode=type(mode).__name__, reu=mode.use_reu_staged):
                 api = _LinkCut()

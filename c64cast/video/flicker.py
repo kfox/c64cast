@@ -5,7 +5,7 @@ Alternating two hardware colors every video field fuses them into a shade the
 VIC cannot produce (the Dragon Breed / Mayhem in Monsterland trick). This module
 owns the *color* half of that: which pairs are eligible, what they look like
 fused, and how to quantize a frame against the widened palette. The C64-side
-alternation lives in `modes_irq.FLICKER_SWAP_IRQ_HANDLER`.
+alternation lives in `modes_irq._bank_swap_dispatcher`.
 
 Eligibility is measured rather than modeled: `SCORED_FLICKER` is a blind
 scoring run, `[color].flicker_tolerance` is a cut across it, and

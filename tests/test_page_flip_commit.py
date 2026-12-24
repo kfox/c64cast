@@ -30,8 +30,6 @@ from c64cast.video.modes_irq import (
     DD00_BANK_2,
     DMCM_HOSTDMA_SWAP_IRQ_HANDLER,
     DMCM_HOSTDMA_SWAP_REPORTING_IRQ_HANDLER,
-    FLICKER_SWAP_IRQ_HANDLER,
-    FLICKER_SWAP_REPORTING_IRQ_HANDLER,
     FRAME_TRACKER_ADDR,
     HOSTDMA_SWAP_IRQ_HANDLER,
     HOSTDMA_SWAP_REPORTING_IRQ_HANDLER,
@@ -45,7 +43,6 @@ _BANK_PAGES = {
 }
 _REPORTING = (
     HOSTDMA_SWAP_REPORTING_IRQ_HANDLER,
-    FLICKER_SWAP_REPORTING_IRQ_HANDLER,
     DMCM_HOSTDMA_SWAP_REPORTING_IRQ_HANDLER,
 )
 _HANDLER_KEY = f"{BANK_SWAP_IRQ_HANDLER_ADDR:04X}"
@@ -127,13 +124,8 @@ def _frame(seed: int) -> np.ndarray:
 
 def _page_flip_modes():
     return (
-        ("flicker hires", lambda: HiresDisplayMode("normal", flicker_tolerance="clean")),
-        ("plain hires", lambda: HiresDisplayMode("normal", double_buffer=True)),
-        (
-            "flicker mhires",
-            lambda: MultiHiresDisplayMode(flicker_tolerance="clean", perceptual=True),
-        ),
-        ("plain mhires", lambda: MultiHiresDisplayMode(double_buffer=True)),
+        ("hires", lambda: HiresDisplayMode("normal", double_buffer=True)),
+        ("mhires", lambda: MultiHiresDisplayMode(double_buffer=True)),
         ("dmcm", lambda: DMCMDisplayMode(double_buffer=True)),
     )
 
@@ -227,7 +219,6 @@ class WithoutTheCapabilityTest(_PageFlipTest):
     def test_keeps_the_plain_handlers_and_never_reads(self):
         plain = (
             HOSTDMA_SWAP_IRQ_HANDLER,
-            FLICKER_SWAP_IRQ_HANDLER,
             DMCM_HOSTDMA_SWAP_IRQ_HANDLER,
         )
         for name, make in _page_flip_modes():
@@ -262,8 +253,8 @@ class CommitTimeoutTest(_PageFlipTest):
 
 
 class MirrorFollowsTheReportingHandlersTest(_PageFlipTest):
-    """Preview and recording read the bank and the flicker page from the
-    handler bytes they see go out, so they must know the reporting ones."""
+    """Preview and recording read the bank from the handler bytes they see go
+    out, so they must know the reporting ones."""
 
     def _mirror(self, api: FakeAPI):
         from c64cast.video.framebuffer import Framebuffer
@@ -286,13 +277,6 @@ class MirrorFollowsTheReportingHandlersTest(_PageFlipTest):
         self._push_frames(mode, api, frames=1)
         fb, ram = self._mirror(api)
         self.assertEqual(fb._vic_bank_base(ram), VIC_BANK_2.BASE)
-
-    def test_finds_the_second_page_under_a_reporting_flicker_handler(self):
-        api = PageFlipC64()
-        mode = HiresDisplayMode("normal", flicker_tolerance="clean")
-        self._push_frames(mode, api, frames=1)
-        fb, ram = self._mirror(api)
-        self.assertEqual(fb._flicker_page_b(ram, VIC_BANK_2.BASE), VIC_BANK_2.SCREEN_ALT)
 
 
 if __name__ == "__main__":

@@ -18,8 +18,6 @@ from _handler_shape import exit_branches
 
 from c64cast.hw import kawari
 from c64cast.hw.c64 import (
-    D018_HIRES_PAGE_A,
-    D018_HIRES_PAGE_B,
     RASTER_COMMIT_LAST_SAFE_LINE,
     RASTER_VBLANK_LINE,
 )
@@ -30,10 +28,6 @@ from c64cast.video.modes_irq import (
     COMMIT_REPORT_ADDR,
     DD00_BANK_0,
     DD00_BANK_2,
-    FLICKER_SWAP_IRQ_HANDLER,
-    FLICKER_SWAP_REPORTING_IRQ_HANDLER,
-    FLICKER_TRACKER_OFF_PHASE,
-    FLICKER_TRACKER_OFF_READY,
     FRAME_TRACKER_ADDR,
     HOSTDMA_SWAP_IRQ_HANDLER,
     HOSTDMA_SWAP_REPORTING_IRQ_HANDLER,
@@ -267,65 +261,6 @@ class KawariHiresGateTest(_HandlerHarness, unittest.TestCase):
         self.assertEqual(mem[0xDD00], DD00_BANK_0)
 
 
-class FlickerGateTest(_UltimateCueHarness, unittest.TestCase):
-    CODE = FLICKER_SWAP_IRQ_HANDLER
-    READY_OFF = FLICKER_TRACKER_OFF_READY
-    TRACKER = [BG0, DD00_BANK_2, 0x00, 0x00, D018_HIRES_PAGE_A, D018_HIRES_PAGE_B]
-
-    def _stage(self, mem):
-        """Flicker commits only on phase 0, so arm on the field before one."""
-        self._run_field(mem, RASTER_VBLANK_LINE)  # phase -> 1
-        assert mem[FRAME_TRACKER_ADDR + FLICKER_TRACKER_OFF_PHASE] == 1
-        mem[FRAME_TRACKER_ADDR + FLICKER_TRACKER_OFF_READY] = 1
-
-    def test_commits_inside_the_window(self):
-        for line in IN_WINDOW:
-            with self.subTest(line=line):
-                mem = self._memory()
-                self._stage(mem)
-                self._run_field(mem, line)
-                self.assertTrue(self._committed(mem), f"no swap at raster {line}")
-                self.assertEqual(mem[0xD021], BG0)
-                self.assertFalse(self._still_staged(mem), "ready flag survived a commit")
-
-    def test_a_late_irq_leaves_the_frame_staged(self):
-        for line in OUT_OF_WINDOW:
-            with self.subTest(line=line):
-                mem = self._memory()
-                self._stage(mem)
-                self._run_field(mem, line)
-                self.assertFalse(self._committed(mem), f"swap committed at raster {line}")
-                self.assertTrue(self._still_staged(mem), "a deferred frame was dropped")
-
-    def test_a_deferred_frame_waits_for_the_next_phase_zero(self):
-        """Both gates apply, so the retry is two fields out, not one."""
-        mem = self._memory()
-        self._stage(mem)
-        self._run_field(mem, 128)  # phase 0, but late — defer
-        self.assertFalse(self._committed(mem))
-        self._run_field(mem, RASTER_VBLANK_LINE)  # in window, but phase 1
-        self.assertFalse(self._committed(mem), "committed on the wrong phase")
-        self._run_field(mem, RASTER_VBLANK_LINE)  # phase 0, in window
-        self.assertTrue(self._committed(mem))
-
-    def test_the_alternation_free_runs_while_a_commit_is_deferred(self):
-        """The gate covers the commit only. If it ever caught the $D018 toggle,
-        a slow link would drop fields out of the fusion cadence and the blend
-        would break down exactly when the host is busiest."""
-        mem = self._memory()
-        self._stage(mem)
-        seen = []
-        for _ in range(6):
-            self._run_field(mem, 128)  # every field lands deep in the picture
-            seen.append(mem[0xD018])
-        self.assertEqual(
-            seen,
-            [D018_HIRES_PAGE_A, D018_HIRES_PAGE_B] * 3,
-            "the alternation stalled while a frame was deferred",
-        )
-        self.assertFalse(self._committed(mem), "a commit slipped through the gate")
-
-
 class _ReportsCommits:
     """The variants an Ultimate 64 runs (c64cast#834) store the bank they
     commit to $D7FF, where the host reads it back, and nothing else."""
@@ -352,19 +287,13 @@ class HostdmaReportingGateTest(_ReportsCommits, HostdmaGateTest):
     CODE = HOSTDMA_SWAP_REPORTING_IRQ_HANDLER
 
 
-class FlickerReportingGateTest(_ReportsCommits, FlickerGateTest):
-    CODE = FLICKER_SWAP_REPORTING_IRQ_HANDLER
-
-
 class GateShapeTest(unittest.TestCase):
     def test_every_branch_targets_the_kernal_chain(self):
         """Includes the gate's BCS. A branch that lands mid-handler instead of
         on the chain would skip the kernal's SCNKEY and kill the keyboard."""
         for name, code in (
             ("hostdma", HOSTDMA_SWAP_IRQ_HANDLER),
-            ("flicker", FLICKER_SWAP_IRQ_HANDLER),
             ("hostdma reporting", HOSTDMA_SWAP_REPORTING_IRQ_HANDLER),
-            ("flicker reporting", FLICKER_SWAP_REPORTING_IRQ_HANDLER),
         ):
             with self.subTest(handler=name):
                 targets, chain = exit_branches(code)

@@ -595,10 +595,15 @@ reports the same.)
 
 ## Flicker blending flashes at 25/30 Hz, and cameras can't see it
 
-`[color].flicker_tolerance` makes the bitmap modes hold two screen pages and
+`[color].flicker_tolerance` makes the `hires` and `mhires` modes hold two screen pages and
 alternate them at the VIC field rate, so the eye fuses each cell's pair of
 hardware colors into a shade the machine cannot draw. It is `"off"` by default,
 and there are two reasons worth reading before turning it on.
+
+It needs a RAM Expansion Unit that can hold the frames, which c64cast turns on
+for the run on an Ultimate 64. Without one, or with `[video].use_reu_staged =
+false`, the scene plays unblended and the log says so. The on-C64 menu's panel
+is not drawn over REU-staged pictures, so it is not drawn over a blended one.
 
 In mhires only two of a cell's four colors can blend — the two the screen byte
 carries. The third lives in color RAM at `$D800`, which both fields read from
@@ -667,14 +672,14 @@ Because of the second point, this also can't be checked the usual way with the
 `hw-visual-verify` skill. Capture at 60 fps and average consecutive frame pairs
 offline, then compare against the preview's render.
 
-**Two frames at once, on the Ultimate II+ and the TeensyROM+.** Flicker blending
-and the host-DMA `double_buffer` write each frame into the VIC bank off screen
-and let the C64 flip to it at the next safe vblank. On an Ultimate 64 the C64
+**Two frames at once, on the Ultimate II+ and the TeensyROM+.** The host-DMA
+`double_buffer` writes each frame into the VIC bank off screen and lets the C64
+flip to it at the next safe vblank. Flicker blending does not use it. On an Ultimate 64 the C64
 reports each flip back over the DMA link, and the next frame waits for it. The
 other machines cannot report one, so a frame that starts before the flip is
 written into the picture on screen, showing the frames before and after it
-together with a jagged seam: measured on an Ultimate 64 without the report, 1 to
-2% of flicker frames and almost none on the plain double buffer.
+together with a jagged seam. Measured on an Ultimate 64 without the report, that
+was at most 1 frame in about 940.
 
 ## Preview window fidelity + limits
 

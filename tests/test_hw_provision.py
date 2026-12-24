@@ -302,7 +302,7 @@ class GrowReuForAutoStagingTest(unittest.TestCase):
             ),
             "flicker blend": (
                 _muted_toml(_MUTED_VIDEO, more='[color]\nflicker_tolerance = "subtle"'),
-                [],
+                _GROWN,
             ),
         }
         for name, (toml, puts) in cases.items():

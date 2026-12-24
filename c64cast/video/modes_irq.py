@@ -37,6 +37,8 @@ from c64cast.hw.c64 import (
     CIA2,
     CYCLES_PER_FRAME_NTSC,
     CYCLES_PER_FRAME_PAL,
+    D018_HIRES_PAGE_A,
+    D018_HIRES_PAGE_B,
     KERNAL,
     NMI_SAFE_MIN_PERIOD_CYCLES,
     RASTER_COMMIT_LAST_SAFE_LINE,
@@ -115,6 +117,7 @@ REU_VIDEO_SCREEN_LEN = SCREEN.N_CELLS  # 1000 bytes of PETSCII screen codes
 # REU staging layout, one slot per frame (slot k at k * REU_VIDEO_SLOT_STRIDE):
 #   $E10000-$E11F3F  bitmap staging (8000 bytes)
 #   $E12000-$E123E7  screen staging (1000 bytes)
+#   $E123E8-$E127CF  second screen page (1000 bytes, flicker blend only)
 #   $E13000-$E133E7  color staging (1000 bytes, mhires only)
 #
 # The host rotates through REU_VIDEO_SLOTS slots and the tracker names the one
@@ -499,23 +502,38 @@ def reu_chunk_bytes(profile: HardwareProfile, *, nmi_audio: bool) -> int:
     return REU_CHUNK_BYTES_MAX
 
 
-def _chunk_loops(name: str, chunks: int, chunk_bytes: int, *, verify: bool) -> str:
+def _chunk_source(name: str, chunk_bytes: int, *, verify: bool) -> str:
+    """One REC trigger of `chunk_bytes`; the REC's addresses carry on from the
+    chunk before."""
+    return f"""
+            LDA #${chunk_bytes:02X}
+            {store_held(f"${REU.LENGTH_LO:04X}", f"{name}_lo", verify=verify)}
+            LDA #$00
+            {store_held(f"${REU.LENGTH_HI:04X}", f"{name}_hi", verify=verify)}
+            LDA #${REU.CMD_FETCH_EXEC:02X}
+            STA ${REU.COMMAND:04X}
+    """
+
+
+def _chunk_loops(
+    name: str, chunks: int, chunk_bytes: int, *, verify: bool, alternate: bool = False
+) -> str:
     """`chunks` REC triggers of `chunk_bytes` each, in runs the one-byte
-    counter can count."""
+    counter can count. `alternate` turns the flicker page between chunks: a
+    copy outlasts a field, and the raster IRQ that turns it cannot run inside
+    one."""
     loops = []
     for run, start in enumerate(range(0, chunks, 0xFF)):
         label = f"{name}_chunk{run}"
+        chunk = (
+            "JSR chunk_and_turn" if alternate else _chunk_source(label, chunk_bytes, verify=verify)
+        )
         loops.append(
             f"""
             LDA #${min(0xFF, chunks - start):02X}
             STA ${_CHUNK_COUNTER_ZP:02X}
         {label}:
-            LDA #${chunk_bytes:02X}
-            {store_held(f"${REU.LENGTH_LO:04X}", f"{label}_lo", verify=verify)}
-            LDA #$00
-            {store_held(f"${REU.LENGTH_HI:04X}", f"{label}_hi", verify=verify)}
-            LDA #${REU.CMD_FETCH_EXEC:02X}
-            STA ${REU.COMMAND:04X}
+            {chunk}
             DEC ${_CHUNK_COUNTER_ZP:02X}
             BNE {label}
             """
@@ -532,9 +550,15 @@ def _family_source(
     pump: bool,
     chunk_bytes: int,
     verify: bool,
+    alternate: bool = False,
+    page_b: bool = False,
 ) -> str:
     """One REC family: load its registers from the tracker, aim a banked
     family at the hidden bank, then copy it in `chunk_bytes` chunks.
+
+    `page_b` copies the flicker pair's second screen page after it. That page
+    is staged right behind the first, so the REC's REU address has already
+    reached it and only the C64 address is set again.
 
     The bitmap and screen destinations differ between bank 0 ($2000, $0400)
     and bank 2 ($A000, $8400) only in bit 7 of the high byte, so the handler
@@ -563,6 +587,18 @@ def _family_source(
         if pump
         else ""
     )
+    second_page = (
+        f"""
+            LDA #${VIC_BANK_0.SCREEN_ALT & 0xFF:02X}
+            {store_held(f"${REU.C64_ADDR_LO:04X}", f"{name}_b_lo", verify=verify)}
+            LDA #${VIC_BANK_0.SCREEN_ALT >> 8:02X}
+            ORA ${_HIDDEN_BANK_HI:04X}
+            {store_held(f"${REU.C64_ADDR_HI:04X}", f"{name}_b_hi", verify=verify)}
+            {_chunk_loops(f"{name}_b", chunks, chunk_bytes, verify=verify, alternate=alternate)}
+        """
+        if page_b
+        else ""
+    )
     return f"""
             LDX #$04
         {name}_regs:
@@ -571,8 +607,39 @@ def _family_source(
             DEX
             BPL {name}_regs
         {aim}
-        {_chunk_loops(name, chunks, chunk_bytes, verify=verify)}
+        {_chunk_loops(name, chunks, chunk_bytes, verify=verify, alternate=alternate)}
+        {second_page}
         {tick}
+    """
+
+
+# Flicker blend ([color].flicker_tolerance): the page every field shows.
+#
+# $D018 itself is the phase: the EOR turns the matrix nibble between the two
+# offsets and leaves the bitmap's alone, so there is no state to seed.
+#
+# The turn is ahead of the raster gate and of the copied flag, because the
+# alternation must keep the field rate whatever the host is doing. A late turn
+# mistimes the blended cells' colors for part of a field; a dropped one breaks
+# the fusion for two.
+#
+# A page is chosen by the field and a bank by the commit, so a flip on either
+# phase keeps the pair in step, and the commit need not wait for one phase.
+def _turn_page_source(chunk_bytes: int, *, verify: bool) -> str:
+    return f"""
+        chunk_and_turn:
+            {_chunk_source("turning", chunk_bytes, verify=verify)}
+            LDA ${VIC.D019_IRQ_FLAGS:04X}
+            LSR A
+            BCC turned
+            LDA #$01
+            STA ${VIC.D019_IRQ_FLAGS:04X}
+        turn_page:
+            LDA ${VIC.D018_MEMORY:04X}
+            EOR #${D018_HIRES_PAGE_A ^ D018_HIRES_PAGE_B:02X}
+            STA ${VIC.D018_MEMORY:04X}
+        turned:
+            RTS
     """
 
 
@@ -589,6 +656,7 @@ def _bank_swap_dispatcher(
     last_line: int,
     chunk_bytes: int,
     verify: bool,
+    flicker: bool = False,
 ) -> bytes:
     """Assemble a REU bank-swap dispatcher for $C500, copying in
     `chunk_bytes` REC chunks.
@@ -635,6 +703,9 @@ def _bank_swap_dispatcher(
     ``last_line`` is the last raster line the commit may start on, which a
     commit that writes or copies after the flip has to pull in (see
     HIRES_COMMIT_LAST_SAFE_LINE and MHIRES_COMMIT_LAST_SAFE_LINE).
+
+    ``flicker`` shows the other screen page every field, and copies a second
+    page behind the screen family, the last of ``hidden``.
     """
     assert tracker_len <= MHIRES_FRAME_TRACKER_LEN
     gate_limit = _RASTER_GATE_BIAS + last_line + 1
@@ -690,6 +761,8 @@ def _bank_swap_dispatcher(
             pump=pump,
             chunk_bytes=chunk_bytes,
             verify=verify,
+            alternate=flicker,
+            page_b=flicker and i == len(hidden) - 1,
         )
         for i, (off, n) in enumerate(hidden)
     )
@@ -700,6 +773,7 @@ def _bank_swap_dispatcher(
             JMP ${nonraster:04X}
         raster:
             STA $D019
+            {"JSR turn_page" if flicker else ""}
             LDA ${_COPIED:04X}
             BNE gate
             JMP copy
@@ -754,6 +828,7 @@ def _bank_swap_dispatcher(
             STA ${_COPIED:04X}
         chain:
             {_ACCEPT_ANSWER_SOURCE}
+            {_turn_page_source(chunk_bytes, verify=verify) if flicker else ""}
     """
     code = assemble(source, BANK_SWAP_IRQ_HANDLER_ADDR)
     assert BANK_SWAP_IRQ_HANDLER_ADDR + len(code) <= PALETTE_CUE_STATE_ADDR
@@ -777,7 +852,11 @@ HIRES_COMMIT_LAST_SAFE_LINE = RASTER_COMMIT_LAST_SAFE_LINE - 1
 
 
 def _hires_dispatcher(
-    *, pump: bool, chunk_bytes: int = BANK_SWAP_CHUNK_SIZE, verify: bool = False
+    *,
+    pump: bool,
+    chunk_bytes: int = BANK_SWAP_CHUNK_SIZE,
+    verify: bool = False,
+    flicker: bool = False,
 ) -> bytes:
     return _bank_swap_dispatcher(
         tracker_len=FRAME_TRACKER_LEN,
@@ -793,6 +872,7 @@ def _hires_dispatcher(
         last_line=HIRES_COMMIT_LAST_SAFE_LINE,
         chunk_bytes=chunk_bytes,
         verify=verify,
+        flicker=flicker,
     )
 
 
@@ -825,7 +905,11 @@ def _mhires_last_line(chunk_bytes: int, *, verify: bool) -> int:
 
 
 def _mhires_dispatcher(
-    *, pump: bool, chunk_bytes: int = BANK_SWAP_CHUNK_SIZE, verify: bool = False
+    *,
+    pump: bool,
+    chunk_bytes: int = BANK_SWAP_CHUNK_SIZE,
+    verify: bool = False,
+    flicker: bool = False,
 ) -> bytes:
     return _bank_swap_dispatcher(
         tracker_len=MHIRES_FRAME_TRACKER_LEN,
@@ -841,6 +925,7 @@ def _mhires_dispatcher(
         last_line=_mhires_last_line(chunk_bytes, verify=verify),
         chunk_bytes=chunk_bytes,
         verify=verify,
+        flicker=flicker,
     )
 
 
@@ -889,20 +974,52 @@ def dmcm_bank_swap_irq_handler(profile: HardwareProfile, *, pump: bool) -> bytes
 
 
 @cache
-def _dispatcher(*, mhires: bool, pump: bool, chunk_bytes: int, verify: bool) -> bytes:
+def _dispatcher(
+    *, mhires: bool, pump: bool, chunk_bytes: int, verify: bool, flicker: bool
+) -> bytes:
     build = _mhires_dispatcher if mhires else _hires_dispatcher
-    return build(pump=pump, chunk_bytes=chunk_bytes, verify=verify)
+    return build(pump=pump, chunk_bytes=chunk_bytes, verify=verify, flicker=flicker)
 
 
-def bank_swap_irq_handler(profile: HardwareProfile, *, mhires: bool, pump: bool) -> bytes:
+def bank_swap_irq_handler(
+    profile: HardwareProfile, *, mhires: bool, pump: bool, flicker: bool = False
+) -> bytes:
     """The REU bank-swap dispatcher a hires or mhires scene installs over
-    `profile`'s link, with the REU audio pump's routing when `pump`."""
+    `profile`'s link, with the REU audio pump's routing when `pump` and the
+    per-field page turn when `flicker`."""
     return _dispatcher(
         mhires=mhires,
         pump=pump,
         chunk_bytes=bank_swap_chunk_size(profile),
         verify=profile.reu_register_writes_unreliable,
+        flicker=flicker,
     )
+
+
+class SwapFlavor(NamedTuple):
+    mhires: bool
+    flicker: bool
+
+
+@cache
+def bank_swap_flavors() -> dict[bytes, SwapFlavor]:
+    """Every REU bank-swap dispatcher any link installs, for the software
+    mirror to recognize the one it sees written."""
+    links = (
+        (BANK_SWAP_CHUNK_SIZE, False),
+        (BANK_SWAP_CHUNK_SIZE_SHORT, False),
+        (BANK_SWAP_CHUNK_SIZE_SHORT, True),
+    )
+    found = {}
+    for (chunk_bytes, verify), pump in itertools.product(links, (False, True)):
+        dmcm = _dmcm_dispatcher(pump=pump, chunk_bytes=chunk_bytes, verify=verify)
+        found[dmcm] = SwapFlavor(mhires=True, flicker=False)
+        for mhires, flicker in itertools.product((False, True), repeat=2):
+            code = _dispatcher(
+                mhires=mhires, pump=pump, chunk_bytes=chunk_bytes, verify=verify, flicker=flicker
+            )
+            found[code] = SwapFlavor(mhires, flicker)
+    return found
 
 
 # Host-DMA double-buffer swap IRQ handler (bitmap scenes not staged in an REU).
@@ -995,120 +1112,6 @@ assert len(_HOSTDMA_SWAP_FLIP) == 45, (
 )
 
 
-# Flicker blend ([color].flicker_tolerance) — page-flip every field.
-#
-# The host-DMA sibling above, plus an unconditional per-field toggle of the
-# $D018 screen-matrix nibble between the two page offsets (c64.D018_HIRES_PAGE_A
-# / _B). Two screen pages holding different color nibbles over one shared
-# bitmap therefore alternate at the VIC field rate, and the eye fuses each cell's
-# pair into a color the VIC cannot draw. See video/flicker.py for which pairs
-# are eligible and why.
-#
-# The toggle is deliberately ahead of the ready-flag check, and ahead of the
-# raster gate: the alternation is the C64's job and must free-run at the field
-# rate whatever the host is doing, which is the whole reason this does not need
-# 50-60 fps over the link. Gating it would drop fields out of the fusion cadence
-# — a worse artifact than a late page flip, which only mistimes the blended
-# cells' colors rather than showing two frames of bitmap at once. Only the
-# double-buffer commit ($DD00 + $D021) waits on a staged frame and a safe raster.
-#
-# That commit is additionally gated on landing in phase 0, so a bank swap can
-# never transpose the A/B page roles — without it a swap arriving on an odd
-# field would put field A's nibbles on field B's slot for the rest of the scene,
-# which is invisible on a still frame and reads as a color shift on motion.
-#
-# X is used as the page index and is NOT saved here: kernal $FF48 pushed A/X/Y
-# before vectoring through $0314 and $EA81 pulls them back, the same reason the
-# handler above gets away with clobbering A.
-#
-# Tracker at $C700 (FRAME_TRACKER_ADDR), 6 bytes:
-#   $C700 : bg0 value to write to $D021
-#   $C701 : pending bank value ($97 = bank 0, $95 = bank 2)
-#   $C702 : ready flag (1 = frame staged) — host arms, handler clears
-#   $C703 : field phase, handler-owned (toggles 0/1 every raster IRQ)
-#   $C704 : $D018 for phase 0 (page A)
-#   $C705 : $D018 for phase 1 (page B)
-FLICKER_TRACKER_OFF_BG0 = 0  # $C700
-FLICKER_TRACKER_OFF_BANK = 1  # $C701
-FLICKER_TRACKER_OFF_READY = 2  # $C702
-FLICKER_TRACKER_OFF_PHASE = 3  # $C703
-FLICKER_TRACKER_OFF_D018 = 4  # $C704 / $C705, indexed by phase
-FLICKER_TRACKER_LEN = 6
-
-_FLICKER_SWAP_FLIP = bytes(
-    [
-        0xAD,
-        0x19,
-        0xD0,  # 0  LDA $D019         ; VIC IRQ status
-        0x29,
-        0x01,  # 3  AND #$01          ; raster bit
-        0xF0,
-        0x35,  # 5  BEQ +53 → 60      ; not raster → chain
-        0x8D,
-        0x19,
-        0xD0,  # 7  STA $D019         ; ack raster (A = $01)
-        0xAD,
-        0x03,
-        0xC7,  # 10 LDA $C703         ; field phase
-        0x49,
-        0x01,  # 13 EOR #$01          ; flip it
-        0x8D,
-        0x03,
-        0xC7,  # 15 STA $C703
-        0xAA,  # 18 TAX               ; X = new phase (0 or 1)
-        0xBD,
-        0x04,
-        0xC7,  # 19 LDA $C704,X       ; that phase's $D018
-        0x8D,
-        0x18,
-        0xD0,  # 22 STA $D018         ; commit in vblank — page flip, no tear
-        0xAD,
-        0x02,
-        0xC7,  # 25 LDA $C702         ; ready flag
-        0xF0,
-        0x1E,  # 28 BEQ +30 → 60      ; no new frame → chain
-        0x8A,  # 30 TXA               ; phase back into A (sets Z)
-        0xD0,
-        0x1B,  # 31 BNE +27 → 60      ; commit only on phase 0 → chain
-        0xAD,
-        0x12,
-        0xD0,  # 33 LDA $D012         ; where is the raster NOW?
-        0x18,  # 36 CLC
-        0x69,
-        _RASTER_GATE_BIAS,  # 37 ADC #$05         ; 251..255 → 0..4, 0..43 → 5..48
-        0xC9,
-        _PAGE_FLIP_GATE_LIMIT,  # 39 CMP #$30
-        0xB0,
-        0x11,  # 41 BCS +17 → 60      ; past the window → leave staged, chain
-        0xAD,
-        0x00,
-        0xC7,  # 43 LDA $C700         ; bg0
-        0x8D,
-        0x21,
-        0xD0,  # 46 STA $D021
-        0xAD,
-        0x01,
-        0xC7,  # 49 LDA $C701         ; pending bank value
-        0x8D,
-        0x00,
-        0xDD,  # 52 STA $DD00         ; swap bank (tear-free at vblank)
-        0xA9,
-        0x00,  # 55 LDA #$00
-        0x8D,
-        0x02,
-        0xC7,  # 57 STA $C702         ; clear ready flag
-        0x4C,
-        0x31,
-        0xEA,  # 60 JMP $EA31         ; chain to kernal
-    ]
-)
-assert len(_FLICKER_SWAP_FLIP) == 63, (
-    "_FLICKER_SWAP_FLIP length changed — the four branch offsets (+53, "
-    "+30, +27, +17, all targeting the JMP $EA31 chain at offset 60) must be "
-    "recomputed before changing. See the offsets in the byte-comment column."
-)
-
-
 # The Ultimate 64's FPGA debug register. The 6510 can write it and socket DMA
 # command 0xFF76 reads it back, which makes it the one byte of C64 state the
 # host can read over the DMA link while a stream runs: REST reads during a
@@ -1155,10 +1158,6 @@ def _hostdma_swap(inserted: bytes, *, last_line: int = PAGE_FLIP_COMMIT_LAST_SAF
     assert flip[_HOSTDMA_GATE_LIMIT_AT] == _PAGE_FLIP_GATE_LIMIT
     flip[_HOSTDMA_GATE_LIMIT_AT] = _RASTER_GATE_BIAS + last_line + 1
     return _after_flip(bytes(flip), inserted, flip_at=34, exit_branches=(6, 14, 24))
-
-
-def _flicker_swap(inserted: bytes) -> bytes:
-    return _after_flip(_FLICKER_SWAP_FLIP, inserted, flip_at=52, exit_branches=(6, 29, 32, 42))
 
 
 HOSTDMA_SWAP_IRQ_HANDLER = _hostdma_swap(_PAGE_FLIP_CUE)
@@ -1513,11 +1512,9 @@ def kawari_delta_tracker(shown: int) -> bytes:
     return bytes(tracker)
 
 
-FLICKER_SWAP_IRQ_HANDLER = _flicker_swap(_PAGE_FLIP_CUE)
 # The report is the bank value the flip just committed, still in A, so it
 # goes ahead of the cue, which clobbers A.
 HOSTDMA_SWAP_REPORTING_IRQ_HANDLER = _hostdma_swap(_STA_COMMIT_REPORT + _PAGE_FLIP_CUE)
-FLICKER_SWAP_REPORTING_IRQ_HANDLER = _flicker_swap(_STA_COMMIT_REPORT + _PAGE_FLIP_CUE)
 
 # dmcm's page flip: the host-DMA one, with $D022 and $D023 from two more bytes
 # at the end of its tracker. They go out right after the flip, in the border.
@@ -1581,29 +1578,6 @@ def mask_irq_sources(api: C64Backend, *, drain_reu_copy: bool = False) -> None:
         wait_out_reu_copy()
 
 
-class SwapFlavor(NamedTuple):
-    mhires: bool
-
-
-@cache
-def bank_swap_flavors() -> dict[bytes, SwapFlavor]:
-    """Every REU bank-swap dispatcher any link installs, for the software
-    mirror to recognize the one it sees written."""
-    links = (
-        (BANK_SWAP_CHUNK_SIZE, False),
-        (BANK_SWAP_CHUNK_SIZE_SHORT, False),
-        (BANK_SWAP_CHUNK_SIZE_SHORT, True),
-    )
-    found = {}
-    for (chunk_bytes, verify), pump in itertools.product(links, (False, True)):
-        dmcm = _dmcm_dispatcher(pump=pump, chunk_bytes=chunk_bytes, verify=verify)
-        found[dmcm] = SwapFlavor(mhires=True)
-        for mhires in (False, True):
-            code = _dispatcher(mhires=mhires, pump=pump, chunk_bytes=chunk_bytes, verify=verify)
-            found[code] = SwapFlavor(mhires)
-    return found
-
-
 def install_bank_swap_irq(
     api: C64Backend,
     handler_bytes: bytes = BANK_SWAP_IRQ_HANDLER,
@@ -1653,14 +1627,8 @@ def install_bank_swap_irq(
         api.write_memory_file(f"{AUDIO_HANDLER_INSTALL_ADDR:04X}", AUDIO_HANDLER_STUB)
     api.write_memory_file(f"{BANK_SWAP_IRQ_HANDLER_ADDR:04X}", handler_bytes)
     # Ready flag (last byte) = 0, so the first IRQ after install skips the DMA
-    # path until the host stages a real frame.
-    #
-    # `tracker_init` overrides those zeros for handlers with a field the IRQ
-    # *reads* unconditionally rather than only behind the ready flag — the
-    # flicker handler's $D018 page pair. Zeros there would point VIC at the
-    # $0000 matrix offset for the field or two before the first frame stages,
-    # so the seed has to be in place before the $D01A write below arms the
-    # raster source.
+    # path until the host stages a real frame. `tracker_init` is for a handler
+    # that reads a field ahead of any flag: the Kawari sequencer's shown block.
     api.write_memory_file(f"{FRAME_TRACKER_ADDR:04X}", tracker)
     # A cue an earlier scene left would start a copy on this scene's first
     # commit, of whatever the Kawari's ports then name.
@@ -1698,7 +1666,7 @@ def uninstall_bank_swap_irq(api: C64Backend, *, drain_reu_copy: bool = True) -> 
 
     `drain_reu_copy` waits out a REU dispatcher's in-flight copy between the
     masks and the vector restore. A caller whose installed handler is the
-    host-DMA or flicker swap, which copies nothing, passes False and skips
+    host-DMA swap, which copies nothing, passes False and skips
     the wait."""
     unhook_raster_irq(
         api,
@@ -1736,14 +1704,16 @@ def _rec_regs(c64_dest: int, reu_src: int, length: int) -> bytes:
 
 
 def _stage_bitmap_and_screen(
-    api: C64Backend, bitmap_bytes: bytes, screen_bytes: bytes, slot: int
+    api: C64Backend, bitmap_bytes: bytes, screen_bytes: bytes, slot: int, screen_b: bytes
 ) -> tuple[int, bytes]:
     """REUWRITE bitmap + screen into staging slot ``slot`` (bus-clean — no C64
-    halt). Returns the slot's REU offset and the two families' 14 tracker
-    bytes, aimed at bank 0 (the IRQ re-aims them)."""
+    halt), with a flicker pair's second page ``screen_b`` right behind the
+    first, where the dispatcher's copy carries on to it. Returns the slot's
+    REU offset and the two families' 14 tracker bytes, aimed at bank 0 (the
+    IRQ re-aims them)."""
     offset = (slot % REU_VIDEO_SLOTS) * REU_VIDEO_SLOT_STRIDE
     api.reu_write(REU_VIDEO_BITMAP_BASE + offset, bitmap_bytes)
-    api.reu_write(REU_VIDEO_BITMAP_SCREEN_BASE + offset, screen_bytes)
+    api.reu_write(REU_VIDEO_BITMAP_SCREEN_BASE + offset, screen_bytes + screen_b)
     regs = _rec_regs(
         VIC_BANK_0.BITMAP, REU_VIDEO_BITMAP_BASE + offset, len(bitmap_bytes)
     ) + _rec_regs(
@@ -1772,6 +1742,7 @@ def push_bitmap_via_reu(
     border: int,
     slot: int,
     *,
+    screen_b: bytes = b"",
     cue: int = 0,
 ) -> None:
     """REUWRITE bitmap + screen into REU staging slot ``slot``, then DMAWRITE
@@ -1782,12 +1753,13 @@ def push_bitmap_via_reu(
     ``slot`` is the caller's rotation through REU_VIDEO_SLOTS (see the REU
     staging layout). The destinations are bank 0's; the IRQ re-aims them.
     ``border`` is the frame's $D020 value, which the IRQ writes as it flips.
+    ``screen_b`` is a flicker pair's second screen page.
     ``cue`` is the palette cue byte that rides this frame (`arm_frame`).
 
     Per-frame host work: 2 REUWRITEs (bus-clean) + 1 DMAWRITE (16 bytes,
     halts C64 bus for ~16 cycles — negligible vs the ~9000 cycles the
     REU→main DMAs themselves consume)."""
-    offset, regs = _stage_bitmap_and_screen(api, bitmap_bytes, screen_bytes, slot)
+    offset, regs = _stage_bitmap_and_screen(api, bitmap_bytes, screen_bytes, slot, screen_b)
     # Order matches the IRQ handler's layout exactly, and the ready flag is the
     # LAST byte, so the regs are consistent before ready flips.
     tracker = regs + bytes([border & 0x0F, 0x01])  # border, ready flag
@@ -1804,6 +1776,7 @@ def push_mhires_via_reu(
     slot: int,
     *,
     bg1_bg2: int = 0,
+    screen_b: bytes = b"",
     cue: int = 0,
 ) -> None:
     """MultiHires bank-swap push. Extends push_bitmap_via_reu with a third
@@ -1815,7 +1788,7 @@ def push_mhires_via_reu(
     halts C64 bus ~24 cycles — negligible). The big halts (bitmap ~8000,
     screen ~1000, color ~1000 = ~10000 cycles total) happen on the C64
     side, triggered by the raster IRQ."""
-    offset, regs = _stage_bitmap_and_screen(api, bitmap_bytes, screen_bytes, slot)
+    offset, regs = _stage_bitmap_and_screen(api, bitmap_bytes, screen_bytes, slot, screen_b)
     api.reu_write(REU_VIDEO_BITMAP_COLOR_BASE + offset, color_bytes)
     # Order matches the IRQ handler's layout exactly, and the ready flag is the
     # LAST byte, so the regs are consistent whenever the handler sees ready=1.

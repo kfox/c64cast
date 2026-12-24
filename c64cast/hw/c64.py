@@ -675,14 +675,6 @@ class RegionID:
     BITMAP_BANK2: Final = 6000  # $A000 (8000 bytes), VIC bank 2
     SCREEN_BANK2: Final = 6001  # $8400 (1000 bytes), VIC bank 2
 
-    # Flicker blend ([color].flicker_tolerance). The field-B screen page is a
-    # second 1000-byte matrix per bank, alternating with the field-A page above
-    # at the VIC field rate. The two pages differ by construction (that
-    # difference IS the blend), so sharing one ID would make every frame look
-    # fully dirty on both.
-    SCREEN_ALT: Final = 6002  # $0C00 (1000 bytes), VIC bank 0
-    SCREEN_ALT_BANK2: Final = 6003  # $8C00 (1000 bytes), VIC bank 2
-
     # VIC color registers a display mode pushes every frame (video/modes/).
     # Through write_region rather than a mode-side "last value" check, so a
     # write the connection may have lost is resent with the rest of the frame.

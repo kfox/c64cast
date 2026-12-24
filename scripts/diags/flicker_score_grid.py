@@ -394,7 +394,7 @@ flicker_tolerance = "{SCORE_TOLERANCE}"
 flicker_score_pairs = {[f"{a}+{b}" for a, b in page_pairs(entries)]}
 
 [video]
-use_reu_staged = false
+use_reu_staged = true
 
 [playlist]
 loop = true

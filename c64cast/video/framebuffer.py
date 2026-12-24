@@ -24,10 +24,6 @@ from .modes_irq import (
     DMCM_HOSTDMA_SWAP_REPORTING_IRQ_HANDLER,
     DMCM_HOSTDMA_TRACKER_OFF_BG1,
     DMCM_HOSTDMA_TRACKER_OFF_BG2,
-    FLICKER_SWAP_IRQ_HANDLER,
-    FLICKER_SWAP_REPORTING_IRQ_HANDLER,
-    FLICKER_TRACKER_OFF_BANK,
-    FLICKER_TRACKER_OFF_D018,
     FRAME_TRACKER_ADDR,
     FRAME_TRACKER_LEN,
     HOSTDMA_SWAP_IRQ_HANDLER,
@@ -48,7 +44,6 @@ _HOSTDMA_HANDLERS = (
     HOSTDMA_SWAP_REPORTING_IRQ_HANDLER,
     *_DMCM_HANDLERS,
 )
-_FLICKER_HANDLERS = (FLICKER_SWAP_IRQ_HANDLER, FLICKER_SWAP_REPORTING_IRQ_HANDLER)
 _REC_REGS_LEN = REU.LENGTH_HI + 1 - REU.C64_ADDR_LO
 
 
@@ -159,11 +154,12 @@ class Framebuffer:
                 start - reu_offset : end - reu_offset
             ]
 
-    def _fetch(self, regs: bytes) -> None:
-        """The REU's copy into C64 memory for one set of $DF02-$DF08 bytes."""
-        dest = int.from_bytes(regs[0:2], "little")
+    def _fetch(self, regs: bytes, *, c64_addr: int | None = None, skip: int = 0) -> None:
+        """The REU's copy into C64 memory for one set of $DF02-$DF08 bytes,
+        `skip` bytes further into the REU and to `c64_addr` when given."""
+        dest = int.from_bytes(regs[0:2], "little") if c64_addr is None else c64_addr
         length = int.from_bytes(regs[5:7], "little")
-        start = int.from_bytes(regs[2:5], "little") - REU_VIDEO_SCREEN_BASE
+        start = int.from_bytes(regs[2:5], "little") + skip - REU_VIDEO_SCREEN_BASE
         if start >= 0 and start + length <= len(self._staged):
             self.ram[dest : dest + length] = self._staged[start : start + length]
 
@@ -183,6 +179,8 @@ class Framebuffer:
         )
         self._fetch(bitmap)
         self._fetch(screen)
+        if flavor.flicker:
+            self._fetch(screen, c64_addr=VIC_BANK_0.SCREEN_ALT, skip=SCREEN.N_CELLS)
         if flavor.mhires:
             self._fetch(color)
             bg0, bg1_bg2 = tracker[-3:-1]
@@ -221,34 +219,16 @@ class Framebuffer:
 
         Bank 0 whenever no host-DMA bank-swapping handler is installed: plain
         single-buffer, or a REU-staged mode (`_follow_staged_frame`)."""
-        if not _swap_handler_is_hooked(ram):
+        if not _swap_handler_is_hooked(ram) or not _installed_is_one_of(ram, _HOSTDMA_HANDLERS):
             return VIC_BANK_0.BASE
-        if _installed_is_one_of(ram, _HOSTDMA_HANDLERS):
-            bank_byte = ram[FRAME_TRACKER_ADDR + HOSTDMA_TRACKER_OFF_BANK]
-        elif _installed_is_one_of(ram, _FLICKER_HANDLERS):
-            bank_byte = ram[FRAME_TRACKER_ADDR + FLICKER_TRACKER_OFF_BANK]
-        else:
-            return VIC_BANK_0.BASE
+        bank_byte = ram[FRAME_TRACKER_ADDR + HOSTDMA_TRACKER_OFF_BANK]
         return VIC_BANK_2.BASE if bank_byte == DD00_BANK_2 else VIC_BANK_0.BASE
 
-    def _flicker_page_b(self, ram: bytes, bank_base: int) -> int | None:
-        """Address of the second screen page when flicker blending is live, else
-        None.
-
-        Detected purely from the outbound write stream — the IRQ vector points
-        at the swap handler AND the handler bytes at that address are the flicker
-        flavor — so the mirror keeps reconstructing rather than being told
-        anything out of band. Checking the vector matters: teardown unhooks
-        $0314 but leaves both the handler and its tracker in RAM, so the page
-        bytes alone would keep reporting a blend into the next scene."""
-        vector = ram[VECTORS.IRQ] | (ram[VECTORS.IRQ + 1] << 8)
-        if vector != BANK_SWAP_IRQ_HANDLER_ADDR:
-            return None
-        if not _installed_is_one_of(ram, _FLICKER_HANDLERS):
-            return None
-        page_b = ram[FRAME_TRACKER_ADDR + FLICKER_TRACKER_OFF_D018 + 1]
-        # $D018's matrix nibble is bank-relative, hence the bank_base addend.
-        return bank_base + ((page_b >> 4) & 0x0F) * 0x400
+    def _flicker_page_b(self, ram: bytes) -> int | None:
+        """Address of the second screen page when flicker blending is live,
+        else None."""
+        flavor = _reu_swap_flavor(ram)
+        return VIC_BANK_0.SCREEN_ALT if flavor is not None and flavor.flicker else None
 
     def _render_hires(self, ram: bytes) -> np.ndarray:
         """320×200 hires bitmap. Each 8×8 cell has FG (high nibble of screen
@@ -266,7 +246,7 @@ class Framebuffer:
         ).reshape(25, 40)
         fg = (screen >> 4) & 0x0F
         bg = screen & 0x0F
-        page_b = self._flicker_page_b(ram, bank_base)
+        page_b = self._flicker_page_b(ram)
         if page_b is None:
             fg_palette = C64_PALETTE_BGR[fg]
             bg_palette = C64_PALETTE_BGR[bg]
@@ -310,7 +290,7 @@ class Framebuffer:
             dtype=np.uint8,
         ).reshape(25, 40)
         bg0, _, _ = self._background_colors(ram)
-        page_b = self._flicker_page_b(ram, bank_base)
+        page_b = self._flicker_page_b(ram)
         if page_b is None:
             c1_palette = C64_PALETTE_BGR[(screen >> 4) & 0x0F]
             c2_palette = C64_PALETTE_BGR[screen & 0x0F]
@@ -387,7 +367,7 @@ class Framebuffer:
         on the C64 (see `_vic_bank_base`)."""
         bg0, bg1, bg2 = VIC.D021_BG0, VIC.D022_BG1, VIC.D023_BG2
         if _swap_handler_is_hooked(ram):
-            if _installed_is_one_of(ram, (*_HOSTDMA_HANDLERS, *_FLICKER_HANDLERS)):
+            if _installed_is_one_of(ram, _HOSTDMA_HANDLERS):
                 bg0 = FRAME_TRACKER_ADDR + HOSTDMA_TRACKER_OFF_BG0
             if _installed_is_one_of(ram, _DMCM_HANDLERS):
                 bg1 = FRAME_TRACKER_ADDR + DMCM_HOSTDMA_TRACKER_OFF_BG1

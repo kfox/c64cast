@@ -9,22 +9,19 @@ caught mid-flight has ~4000 bytes left on average = ~62 raster lines, landing
 the swap well inside the visible frame. The top band then still shows the
 PREVIOUS frame while the rest shows the new one.
 
-This is the acceptance test for the $D012 window gate in modes_irq's two
-host-DMA swap handlers, which declines to commit outside vblank rather than
-committing late. A pre-gate build measured 5.3% of flicker frames torn and 1.2%
-of plain ones. With the gate, over 1796 scored frames per phase: plain 0 of
-1796, flicker 0.28% with the seams scattered rather than at a fixed line, at
-unchanged throughput (~235 KiB/s, clock/wall 1.0000). Throughput is the other
-half of the result: a fix that trades frame rate for cleanliness is not the fix
-this is checking for, so read the fps in the phase logs too.
+This is the acceptance test for the $D012 window gate in modes_irq's swap
+handlers, which declines to commit outside vblank rather than committing late.
+A pre-gate build measured 1.2% of the host-DMA phase's frames torn, and the
+gate 0 of 1796, at unchanged throughput (~235 KiB/s, clock/wall 1.0000).
+Throughput is the other half of the result: a fix that trades frame rate for
+cleanliness is not the fix this is checking for, so read the fps in the phase
+logs too.
 
-The residual is flicker-only, which is what identifies it — the handler checks
-$D012 and writes $DD00 a few cycles later, and a halt beginning in that gap
-passes the check and commits late anyway. Most of that residual later proved to
-be a push into the bank on screen, which `--content position` names two-apart
-(c64cast#834). On an Ultimate 64 the C64 reports each flip and the next push
-waits for it, and 0 torn frames is the expected result there; the Ultimate II+
-and the TeensyROM+ keep the residual.
+On a link without the commit report (the Ultimate II+, the TeensyROM+) the
+host-DMA phase keeps a residual: the handler checks $D012 and writes $DD00 a few
+cycles later, and a halt beginning in that gap passes the check and commits
+late anyway. A push into the bank on screen is the other way it tears, which
+`--content position` names two-apart (c64cast#834).
 
 Method. A synthetic video cycles 8 states. Colors alternate every frame so
 consecutive displayed frames are always tellable apart, while the stripe phase
@@ -37,19 +34,14 @@ solid (c,c) pair and no cell blends: the $D018 alternation is armed and running
 but invisible, which separates the bank-swap timing from the color blending it
 normally rides with.
 
-The staging path is pinned, not left on auto — push() tests use_reu_staged
-before double_buffer, so on auto the control runs the REU pipeline and
-flicker_tolerance stops being the only variable between the phases. The REU path
-has its own, unrelated swap-timing defect; this script does not measure it.
+Three phases, each with its staging path pinned rather than left on auto:
 
-Two phases:
-
-  * flicker   — flicker_tolerance on. Commits only on phase 0, so it gets half as
-                many commit opportunities and was the louder of the two.
-  * plain     — flicker OFF, plain hires double-buffer. Control: that path
-                swaps banks from the same line-251 IRQ, so if it tears too the
-                fault is the host-DMA swap in general, not anything flicker
-                added. It did, which is why the fix went into both handlers.
+  * flicker   — flicker_tolerance on, frames staged through the REU, which is
+                the only way it runs.
+  * plain     — the same staging with flicker off, so blending is the one
+                thing that differs.
+  * hostdma   — flicker off, with the frames written into the hidden bank over
+                host DMA and flipped by the handler that copies nothing.
 
 A frame is torn when its picture holds a long run of state-A rows and a long run
 of state-B rows at once, classified per row against the known palette entries.
@@ -64,7 +56,7 @@ frame, stepping across four slots, so frames two apart differ in bitmap; each
 torn frame is then named adjacent (a late swap), two-apart (frames N-1 and N+1
 at once: a push into the displayed bank) or partial (a band caught mid-write).
 
-`--content planes` runs the same two phases in mhires, where a frame is four
+`--content planes` runs the same phases in mhires, where a frame is four
 planes the VIC reads from different places: the bitmap and screen RAM in the
 banked pair the page flip swaps, color RAM at the one shared $D800, and bg0 in
 $D021, which the swap IRQ writes. Compose cannot hold one plane still while
@@ -323,6 +315,9 @@ def build_test_video(
         )  # fmt: skip
 
 
+PHASES = ("flicker", "plain", "hostdma")
+
+
 def write_config(
     cfg_path: Path,
     video_path: Path,
@@ -330,6 +325,7 @@ def write_config(
     flicker: bool,
     audio: bool = True,
     display: str = "hires",
+    staged: bool = True,
 ) -> None:
     cfg_path.write_text(
         f"""
@@ -346,11 +342,7 @@ flicker_max_luma_delta = 0.075
 
 [video]
 double_buffer = true
-# Pinned, not left on auto. On auto this resolves to REU staging, and push()
-# tests use_reu_staged before double_buffer — so the "plain" control silently
-# ran the REU bank-swap pipeline instead of the host-DMA swap it is meant to
-# be the control for, leaving flicker_tolerance not the only variable between them.
-use_reu_staged = false
+use_reu_staged = {"true" if staged else "false"}
 
 [playlist]
 interleave_videos = false
@@ -668,8 +660,8 @@ def main() -> int:
     ap.add_argument("--no-audio", action="store_true", help="mute, isolating the video path")
     ap.add_argument(
         "--phases",
-        default="flicker,plain",
-        help="comma-separated subset of flicker,plain, run in that order",
+        default=",".join(PHASES),
+        help=f"comma-separated subset of {','.join(PHASES)}, run in that order",
     )
     args = ap.parse_args()
     d.resolve_capture(args.device)  # fail before c64cast touches the machine
@@ -690,8 +682,8 @@ def main() -> int:
 
     phases = []
     for label in args.phases.split(","):
-        if label not in ("flicker", "plain"):
-            ap.error(f"unknown phase {label!r}: choose from flicker, plain")
+        if label not in PHASES:
+            ap.error(f"unknown phase {label!r}: choose from {', '.join(PHASES)}")
         cfg = out / f"{label}.toml"
         write_config(
             cfg,
@@ -699,6 +691,7 @@ def main() -> int:
             flicker=label == "flicker",
             audio=audio,
             display="mhires" if planes else "hires",
+            staged=label != "hostdma",
         )
         phases.append((label, cfg))
     results: dict[str, list[np.ndarray]] = {}
