@@ -19,12 +19,17 @@ from unittest import mock
 import numpy as np
 from _fakes import mock_backend, quiet_logging
 
+from c64cast.app.config import ColorCfg
+from c64cast.audio.sampler import UltimateAudioSampler
+from c64cast.scenes import scenes
 from c64cast.scenes.scenes import VideoScene
+from c64cast.video.palette import FrameSampler
 from c64cast.video.video import (
     AVFileSource,
     ensure_pyav,
     open_split_streams,
     prescan_source_color,
+    scan_video_samples,
     split_stream_playlist,
 )
 
@@ -215,6 +220,95 @@ class PlaysAsOneTest(SplitStreamTest):
         self.assertEqual(pictures, {n: c for n, c in probing.items() if n.startswith("v")})
         self.assertEqual({n for n in self.server.hits if n.startswith("a")}, self._files("a"))
         self.assertAlmostEqual(src.audio_gain, 0.9 / 0.3, delta=0.4)
+
+    def test_the_peak_scan_reports_how_far_through_the_sound_it_is(self):
+        for start_s in (0.0, 3.0):
+            with self.subTest(start_s=start_s):
+                seen: list[float] = []
+                self._source(scan_audio_peak=True, start_s=start_s, on_scan_progress=seen.append)
+                self.assertEqual(seen[0], 0.0)
+                self.assertEqual(seen, sorted(seen))
+                self.assertAlmostEqual(seen[-1], 1.0, delta=0.05)
+                self.assertLess(max(np.diff(seen)), 0.05)
+
+    def test_the_peak_survives_a_length_that_gives_no_fraction(self):
+        source = self._source(scan_audio_peak=True)
+        peak = source._scan_audio_peak()
+        self.assertGreater(peak, 0)
+        for length_s in (None, 0.0):
+            with (
+                self.subTest(length_s=length_s),
+                mock.patch("c64cast.video.video._source_duration_s", return_value=length_s),
+                mock.patch("c64cast.video.video._is_local_file", return_value=True),
+            ):
+                self.assertEqual(source._scan_audio_peak(), peak)
+
+    def test_a_pre_scan_its_budget_cuts_short_reports_its_end(self):
+        seen: list[float] = []
+        scan_video_samples(self.video, [FrameSampler()], on_progress=seen.append, budget_s=0.01)
+        self.assertLess(len(seen), 120)
+        self.assertEqual(seen[-1], 1.0)
+
+    def test_the_setup_bar_moves_while_a_step_has_nothing_to_report(self):
+        shown = [0.0]
+        moved: dict[str, float] = {}
+
+        def wait(step: str) -> None:
+            before = shown[-1]
+            time.sleep(0.35)
+            moved[step] = shown[-1] - before
+
+        def open_source(*args, on_scan_progress, **kwargs):
+            wait("open")
+            before = shown[-1]
+            on_scan_progress(0.0)
+            moved["opened"] = shown[-1] - before
+            return mock.MagicMock()
+
+        def prescan(*args, **kwargs):
+            wait("prescan")
+            return None, None
+
+        audio = mock.MagicMock(spec=UltimateAudioSampler, effective_rate=SINK_RATE)
+        scene = VideoScene(
+            mock_backend(),
+            audio,
+            mock.MagicMock(),
+            self.video,
+            color=ColorCfg(force_palette=True, hardware_palette="off"),
+        )
+        self.addCleanup(scene.teardown)
+        with (
+            mock.patch.object(scenes, "make_setup_bar", return_value=mock.Mock(show=shown.append)),
+            mock.patch.object(scenes, "_scene_hardware_palette", return_value=None),
+            mock.patch.object(scenes, "AVFileSource", open_source),
+            mock.patch.object(scenes, "prescan_source_color", prescan),
+            mock.patch.object(VideoScene, "preloads_to_reu", False),
+        ):
+            scene.setup()
+        self.assertEqual(moved.keys(), {"open", "opened", "prescan"})
+        for step, distance in moved.items():
+            with self.subTest(step=step):
+                self.assertGreater(distance, 0.0)
+
+    def test_the_setup_bar_moves_through_the_peak_scan(self):
+        shown: list[float] = []
+        audio = mock.MagicMock(spec=UltimateAudioSampler, effective_rate=SINK_RATE)
+        scene = VideoScene(
+            mock_backend(), audio, mock.MagicMock(), self.video, audio_url=self.audio
+        )
+        self.addCleanup(scene.teardown)
+        with (
+            mock.patch.object(scenes, "make_setup_bar", return_value=mock.Mock(show=shown.append)),
+            mock.patch.object(scenes, "_scene_hardware_palette", return_value=None),
+            mock.patch.object(VideoScene, "preloads_to_reu", False),
+            mock.patch.object(AVFileSource, "start"),
+        ):
+            scene.setup()
+        self.assertIsNone(scene.setup_failure)
+        self.assertEqual(shown, sorted(shown))
+        self.assertEqual(shown[-1], 1.0)
+        self.assertLess(max(np.diff(shown)), 0.2)
 
     def test_the_color_pre_scan_reads_no_sound(self):
         fit, _ = prescan_source_color(self.video, fit_strength=1.0)

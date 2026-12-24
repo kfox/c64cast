@@ -1023,16 +1023,24 @@ def _decode_sample_frames(
 class _SampleProgressTap:
     """An accumulator that only counts: reports ``n / total`` to ``notify``
     per sampled frame, so a caller can show scan progress without the
-    sampling functions knowing anything beyond their accumulator list."""
+    sampling functions knowing anything beyond their accumulator list. Under a
+    ``budget_s``, running from here, a scan ends at whichever of its total and
+    its budget comes first (`_budget_spent`), and so does the fraction."""
 
-    def __init__(self, total: int, notify: Callable[[float], None]):
+    def __init__(self, total: int, notify: Callable[[float], None], budget_s: float | None = None):
         self._total = max(1, total)
         self._notify = notify
+        self._budget_s = budget_s
+        self._started = time.monotonic()
         self._n = 0
 
     def add(self, img: Any) -> None:
         self._n += 1
-        self._notify(self._n / self._total)
+        done = self._n / self._total
+        if self._budget_s is not None:
+            spent = (time.monotonic() - self._started) / self._budget_s
+            done = max(done, min(spent, self._n / _PRESCAN_MIN_SAMPLES, 1.0))
+        self._notify(done)
 
 
 def scan_video_samples(
@@ -1073,7 +1081,7 @@ def scan_video_samples(
     if not accumulators or not ensure_pyav():
         return False
     if on_progress is not None:
-        accumulators = [*accumulators, _SampleProgressTap(max_samples, on_progress)]
+        accumulators = [*accumulators, _SampleProgressTap(max_samples, on_progress, budget_s)]
     try:
         container = av_open(path)
         deadline = None if budget_s is None else time.monotonic() + budget_s
@@ -1327,6 +1335,7 @@ class AVFileSource:
     # Stream seconds of file position 0, None when neither stream says.
     _origin_s: float | None = None
     _audio_url: str | None = None
+    _on_scan_progress: Callable[[float], None] | None = None
 
     def __init__(
         self,
@@ -1340,8 +1349,12 @@ class AVFileSource:
         tempo_scale: float = 1.0,
         tempo_follow: bool = False,
         audio_url: str | None = None,
+        on_scan_progress: Callable[[float], None] | None = None,
     ):
-        """``audio_url`` is the HLS stream carrying the sound when ``path`` is
+        """``on_scan_progress`` is called through the peak scan with the
+        fraction of the sound it has read, from 0 once the scan starts.
+
+        ``audio_url`` is the HLS stream carrying the sound when ``path`` is
         one carrying only the picture (`open_split_streams`).
 
         ``tempo_follow`` builds the atempo graph even at ``tempo_scale``
@@ -1354,6 +1367,7 @@ class AVFileSource:
 
         self.path = path
         self._audio_url = audio_url
+        self._on_scan_progress = on_scan_progress
         self.target_sr = target_sample_rate
         self.max_video_buffer = max_video_buffer
         # The display mode's frame_target_size (or None). When set, the demux
@@ -1530,6 +1544,10 @@ class AVFileSource:
                 gate_str,
             )
 
+    def _report_scan(self, fraction: float) -> None:
+        if self._on_scan_progress is not None:
+            self._on_scan_progress(min(1.0, max(0.0, fraction)))
+
     def _scan_audio_peak(self) -> int:
         """Decode the audio stream end-to-end via a throwaway container +
         resampler (the main one is positioned for playback) and return the
@@ -1542,6 +1560,7 @@ class AVFileSource:
         its first frame."""
         peak = 0
         path = self._audio_url or self.path
+        self._report_scan(0.0)
         try:
             container = av_open(path)
             try:
@@ -1556,7 +1575,9 @@ class AVFileSource:
                         raise
                 resampler = av.AudioResampler(format="s16", layout="mono", rate=self.target_sr)
                 bounded = not _is_local_file(path)
-                live = _source_duration_s(container, a_stream) is None
+                length_s = _source_duration_s(container, a_stream)
+                live = length_s is None
+                first_s = timestamp_s(a_stream.start_time, a_stream.time_base) or 0.0
                 opened = last_sound = time.monotonic()
                 # Every stream, not just the audio: PyAV reads the packets of
                 # the others inside its generator, where no bound is checked,
@@ -1577,6 +1598,13 @@ class AVFileSource:
                             break
                     if packet.stream is not a_stream:
                         continue
+                    at_s = timestamp_s(packet.pts, packet.time_base)
+                    if length_s is None:
+                        if bounded:
+                            self._report_scan((now - opened) / _REMOTE_PEAK_SCAN_S)
+                    elif at_s is not None and length_s > self.start_s:
+                        read_s = at_s - first_s - self.start_s
+                        self._report_scan(read_s / (length_s - self.start_s))
                     for frame in packet.decode():
                         for resampled in resampler.resample(frame):
                             arr = resampled.to_ndarray().reshape(-1)

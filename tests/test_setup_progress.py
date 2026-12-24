@@ -7,6 +7,7 @@ writes."""
 # pyright: reportArgumentType=false
 from __future__ import annotations
 
+import time
 import unittest
 
 from _fakes import FakeAPI
@@ -139,6 +140,24 @@ class SegmentedProgressTest(unittest.TestCase):
         model, seen = self._model([("open", 1.0)])
         self.assertIsNone(model.reporter("prescan"))
         model.complete("prescan")
+        self.assertEqual(seen, [])
+
+    def test_a_step_with_nothing_to_count_creeps_until_it_is_done(self):
+        model, seen = self._model([("open", 1.0), ("upload", 1.0)])
+        with model.creeping("open", expected_s=0.2):
+            time.sleep(0.45)
+        self.assertGreaterEqual(len(seen), 3)
+        self.assertEqual(seen, sorted(seen))
+        self.assertGreater(seen[-1], 0.3)
+        self.assertLess(seen[-1], 0.5)
+        crept = len(seen)
+        time.sleep(0.15)
+        self.assertEqual(len(seen), crept)
+
+    def test_creeping_an_unknown_step_does_nothing(self):
+        model, seen = self._model([("upload", 1.0)])
+        with model.creeping("open", expected_s=0.01):
+            time.sleep(0.15)
         self.assertEqual(seen, [])
 
     def test_finish_forces_full(self):

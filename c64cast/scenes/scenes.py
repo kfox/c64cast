@@ -99,6 +99,12 @@ log = logging.getLogger(__name__)
 
 SceneAudio = AudioStreamer | UltimateAudioSampler
 
+# How long opening a URL usually takes, which paces the setup bar until the
+# open returns. A local file opens before the bar first moves.
+OPEN_ESTIMATE_S = 0.8
+# The same for the color pre-scan between its samples, each of which costs a
+# request on a URL: the scan's budget there.
+PRESCAN_ESTIMATE_S = 3.0
 # Opening frames folded into the online ColorFitAccumulator before the derived
 # fit freezes — ~2 s at 24 fps.
 ONLINE_FIT_WARMUP_FRAMES = 48
@@ -1744,17 +1750,26 @@ class VideoScene(MediaFileMixin, Scene):
         # demux thread's crop and the render's padding frame the same screen.
         self._aspect = self.fit_aspect()
         decode_target = self.decode_target(self._aspect)
+        scanned = progress.reporter("peak-scan")
+
+        def on_scan_progress(fraction: float) -> None:
+            progress.complete("open")
+            if scanned is not None:
+                scanned(fraction)
+
         try:
-            self.source = AVFileSource(
-                self.filepath,
-                target_sample_rate=sr,
-                scan_audio_peak=will_push_audio,
-                start_s=self.start_s,
-                decode_target=decode_target,
-                tempo_scale=self._starting_tempo(),
-                tempo_follow=self.tempo_follow,
-                audio_url=self.audio_url,
-            )
+            with progress.creeping("open", OPEN_ESTIMATE_S):
+                self.source = AVFileSource(
+                    self.filepath,
+                    target_sample_rate=sr,
+                    scan_audio_peak=will_push_audio,
+                    start_s=self.start_s,
+                    decode_target=decode_target,
+                    tempo_scale=self._starting_tempo(),
+                    tempo_follow=self.tempo_follow,
+                    audio_url=self.audio_url,
+                    on_scan_progress=on_scan_progress,
+                )
         except PermissionError as e:
             self.report_setup_failure(
                 log, "video: permission denied opening %s (%s)", self.filepath, e
@@ -1771,6 +1786,7 @@ class VideoScene(MediaFileMixin, Scene):
             self.is_done = True
             return
         progress.complete("open")
+        progress.complete("peak-scan")
 
         c = self._color
         # force_palette needs a blocking pre-scan: its k-means false-color map
@@ -1813,17 +1829,18 @@ class VideoScene(MediaFileMixin, Scene):
                     fit, cmap, sampled = cached.fit, None, cached.frames
                 else:
                     frames = FrameSampler() if self._hw_palette is not None else None
-                    fit, cmap = prescan_source_color(
-                        self.filepath,
-                        # Full strength: the mode lerps it by
-                        # [color].auto_fit_strength at apply time.
-                        fit_strength=1.0 if c.auto_fit else None,
-                        map_colors=map_colors,
-                        map_indices=map_indices,
-                        frames=frames,
-                        decode_target=decode_target,
-                        on_progress=progress.reporter("prescan"),
-                    )
+                    with progress.creeping("prescan", PRESCAN_ESTIMATE_S):
+                        fit, cmap = prescan_source_color(
+                            self.filepath,
+                            # Full strength: the mode lerps it by
+                            # [color].auto_fit_strength at apply time.
+                            fit_strength=1.0 if c.auto_fit else None,
+                            map_colors=map_colors,
+                            map_indices=map_indices,
+                            frames=frames,
+                            decode_target=decode_target,
+                            on_progress=progress.reporter("prescan"),
+                        )
                     # The sampled pixels rather than the frames: a run keeps one
                     # of these per video scene.
                     sampled = [frames.pixels()] if frames is not None and frames.frames else []
@@ -2050,17 +2067,19 @@ class VideoScene(MediaFileMixin, Scene):
     def _setup_segments(self) -> list[tuple[str, float]]:
         """The SegmentedProgress weights for this scene's blocking setup
         steps: coarse relative costs, decided from config before the
-        container opens. Only prescan and upload report real denominators;
-        the rest jump to done via complete(), and a segment that never runs
-        (e.g. the file turns out to have no audio stream) is absorbed by
-        finish()."""
-        segments = [("open", 1.0)]
+        container opens. "open" creeps on an estimate; the peak scan, the
+        prescan and the upload report real denominators; the rest jump to
+        done via complete(), and a segment that never runs (e.g. the file
+        turns out to have no audio stream) is absorbed by finish()."""
+        segments = [("open", 0.5)]
+        if self.audio is not None and not self.preloads_to_reu:
+            segments.append(("peak-scan", 3.0))
         if self.display_mode is not None and (
             self._color.force_palette or self.pushes_hardware_palette
         ):
             segments.append(("prescan", 3.0))
         if isinstance(self.audio, UltimateAudioSampler):
-            segments.append(("audio-start", 1.0))
+            segments.append(("audio-start", 0.25))
         elif self.audio is not None and self.preloads_to_reu:
             segments.extend((("encode", 1.0), ("upload", 4.0)))
         return segments
