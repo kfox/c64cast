@@ -3122,14 +3122,14 @@ class AudioStreamer:
 
     def pause_output(self) -> None:
         """Stop the sound and the playback clock where they are, until
-        :meth:`resume_output`; ``push_samples`` blocks meanwhile. A no-op while
-        the start is held or the output already paused. A live input's sound
-        is dropped until the resume, so it comes back no later than it was."""
+        :meth:`resume_output`; ``push_samples`` blocks meanwhile. A no-op
+        once paused. A live input's sound is dropped until the resume, so it
+        comes back no later than it was. Call :meth:`release_hold` first on a
+        held start."""
         if not self.running or self._listen_mode or self._output_paused:
             return
         if self._reu_pump_armed:
-            if self._pending_arm is None:
-                self._pause_pump()
+            self._pause_pump()
             return
         self._output_stopped.clear()
         self._output_running.clear()

@@ -470,7 +470,8 @@ the running scene, which is a pleasing thing to demonstrate.
 A pause freezes the picture and the sound where they are, and resuming picks
 up from the same moment. SID, MIDI, ASID and `launcher` scenes cannot be held
 that way yet: pausing one stops it and clears the screen, and resuming starts
-it again.
+it again. On an Ultimate, resume one of those with the Commodore key;
+<kbd>SPACE</kbd> does nothing there.
 
 **A small web service** can be enabled with the `[control]` section,
 offering endpoints to pause, resume, skip and reload. It is the practical

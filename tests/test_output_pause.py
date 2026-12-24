@@ -4,11 +4,13 @@ path, and the clocks of the scenes and overlays that a pause holds."""
 from __future__ import annotations
 
 import os
+import queue
 import tempfile
 import threading
 import time
 import unittest
 import wave
+from collections.abc import Callable
 from typing import Any, cast
 from unittest import mock
 
@@ -29,7 +31,7 @@ from c64cast.audio.audio_handlers import (
     RTS_OPCODE,
 )
 from c64cast.audio.audio_source import AudioFileSource, MicAudioSource
-from c64cast.hw.c64 import CIA2, KERNAL, VECTORS
+from c64cast.hw.c64 import CIA1, CIA2, KERNAL, VECTORS, kernal_cia1_latch
 from c64cast.scenes import scenes
 from c64cast.scenes.interstitial import InterstitialScene
 from c64cast.scenes.overlays.big_text import BigTextOverlay
@@ -208,6 +210,22 @@ class WorkerPauseTest(HeardAssertions):
             time.sleep(0.002)
         self.assertTrue(notes[-1])
 
+    def test_a_producer_waits_out_a_pause_for_a_queue_slot(self):
+        self.s.pause_output()
+        self.s.q = queue.Queue(maxsize=1)
+        self.s.q.put_nowait((self.s._flush_epoch, b""))
+        clock = SleepDrivenClock(100.0)
+        real_sleep = clock.sleep
+
+        def sleep(_seconds: float) -> None:
+            real_sleep(1.0)
+            if clock.monotonic() == 110.0:
+                self.s.q.get_nowait()
+
+        clock.sleep = sleep  # type: ignore[method-assign]
+        with mock.patch.object(audio_mod, "time", clock):
+            self.assertEqual(self.s.push_samples(np.zeros(32, dtype=np.int16)), 32)
+
     def test_a_microphone_is_not_heard_from_while_paused(self):
         self.s.pause_output()
         queued = self.s._pushed_count
@@ -222,6 +240,30 @@ class WorkerPauseTest(HeardAssertions):
         worker.join(timeout=2.0)
         self.assertFalse(worker.is_alive())
         self.assertFalse(self.s._output_paused)
+
+
+class HeldStartPauseTest(HeardAssertions):
+    def test_a_pause_as_the_start_is_released_keeps_the_consumer_off(self):
+        st = _streamer()
+        start = mock.Mock()
+        st.nmi.start = start  # type: ignore[method-assign]
+        with quiet_logging():
+            st.start_for_external_source(hold=True)
+        self.addCleanup(PumpPauseTest._stop, st)
+        st.push_samples(_pcm(HIGH, PREBUFFER_CHUNKS * CHUNK).astype(np.int16))
+        self._until(lambda: st._worker_parked)
+        st.pause_output()
+        st.release_hold()
+        time.sleep(0.2)
+        start.assert_not_called()
+        st.resume_output()
+        self._until(lambda: start.called)
+
+    def _until(self, reached: Callable[[], bool]) -> None:
+        deadline = time.monotonic() + 5.0
+        while not reached() and time.monotonic() < deadline:
+            time.sleep(0.002)
+        self.assertTrue(reached())
 
 
 class PumpPauseTest(HeardAssertions):
@@ -262,6 +304,34 @@ class PumpPauseTest(HeardAssertions):
         self.assertEqual(self._vector(st), tuple(KERNAL.IRQ_HANDLER.to_bytes(2, "little")))
         st.resume_output()
         self.assertEqual(self._vector(st), tuple(REU_PUMP_HANDLER_ADDR.to_bytes(2, "little")))
+
+    def test_the_kernal_gets_its_own_irq_rate_while_the_pump_is_off(self):
+        st = self._staged(skip_hook=False)
+        memories = cast(FakeAPI, st.api).memories
+        latch = f"{CIA1.TIMER_A_LO:04X}"
+        pumping = memories[latch]
+        st.pause_output()
+        kernal = kernal_cia1_latch(st.system).to_bytes(2, "little").hex().upper()
+        self.assertEqual(memories[latch], kernal)
+        self.assertNotEqual(pumping, kernal)
+        st.resume_output()
+        self.assertEqual(memories[latch], pumping)
+
+    def test_a_microphone_on_the_pump_waits_with_its_servo(self):
+        st = self._staged(skip_hook=False)
+        servo = mock.Mock(paused=False)
+        st._mic_lead = servo
+        block = np.full((CHUNK, 1), 0.5, dtype=np.float32)
+        with mock.patch.object(st.api, "reu_write") as reu_write:
+            st.pause_output()
+            self.assertTrue(servo.paused)
+            st._mic_callback_reu(block, CHUNK, None, None)
+            reu_write.assert_not_called()
+            st.resume_output()
+            self.assertFalse(servo.paused)
+            st._mic_callback_reu(block, CHUNK, None, None)
+            reu_write.assert_called()
+        st._mic_lead = None
 
     def test_a_pump_behind_a_dispatcher_returns_at_once(self):
         st = self._staged(skip_hook=True)

@@ -129,8 +129,9 @@ class CommodoreKeyPoller:
                       on-C64 menu when running, closes it when open. If None,
                       SPACE pauses and resumes instead.
         menu_active   (optional) set by the Playlist while the menu overlay is
-                      open. While set, the whole pause/skip/cycle branch is
-                      suspended and cursor/RETURN codes are enqueued for nav.
+                      open. While set and not paused, the whole
+                      pause/skip/cycle branch is suspended and cursor/RETURN
+                      codes are enqueued for nav.
         menu_eligible (optional) set by the Playlist when the current scene can
                       host the menu. Gates buffer access: the poller only
                       drains/clears NDX ($00C6) when the menu is open or this
@@ -301,7 +302,7 @@ class CommodoreKeyPoller:
         if self._menu_event is not None and (menu_open or eligible):
             keys = self._drain_kbbuf()
 
-        if menu_open:
+        if menu_open and not self._pause_event.is_set():
             self._tick_menu_open(st, keys, cbm, ctrl, shift)
             return
         self._maybe_open_menu(st, keys)

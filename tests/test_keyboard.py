@@ -453,6 +453,17 @@ class MenuInputTest(unittest.TestCase):
         self.assertFalse(skip.is_set(), "menu open: CTRL must not skip")
         self.assertFalse(cycle.is_set(), "menu open: SHIFT must not cycle")
 
+    def test_a_press_resumes_a_pause_that_came_while_the_menu_was_open(self):
+        # From the web console or a gesture: the run loop holds the scene with
+        # the menu still open over it.
+        api = MenuKeyApi(mod_seq=[b"\x00", b"\x00", b"\x02"])
+        poller = _menu_poller(api)
+        pause, resume, menu_event, menu_active = (threading.Event() for _ in range(4))
+        pause.set()
+        menu_active.set()
+        _drive_ticks(poller, 4, pause, resume, menu_event=menu_event, menu_active=menu_active)
+        self.assertTrue(resume.is_set())
+
     def test_space_while_active_toggles_menu_closed(self):
         api = MenuKeyApi()
         api.inject([KEYBUF.SPACE])

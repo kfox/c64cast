@@ -34,7 +34,8 @@ A pause, wherever it comes from, holds the scene in place: the picture stays up,
 the sound stops, and a resume carries on from the same moment. Skipping, jumping
 to a scene or reloading ends it. SID, MIDI, ASID and `launcher` scenes cannot be
 held yet. A pause tears one of those down and idles the machine, and the resume
-sets it up again from its start.
+sets it up again from its start. On an Ultimate, only C= resumes one of those from
+the keyboard, not <kbd>SPACE</kbd>.
 
 Chords are resolved rather than combined. C= and CTRL in the same tick means
 pause, with the skip dropped; SHIFT held alongside either is ignored, because a

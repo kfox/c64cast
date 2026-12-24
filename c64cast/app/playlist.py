@@ -233,8 +233,8 @@ class Playlist:
         # `set_profiler()`, so `scenes._render_with_overlays`' sub-stages land in
         # this same instance.
         self.profiler: FrameProfiler | NullProfiler = profiler or NullProfiler()
-        # The poller sets `pause_event` on C=, `resume_event` after the held-key
-        # check, `skip_event` on CTRL (as does the control plane's POST /skip) and
+        # The poller sets `pause_event` on C=, `resume_event` on C= while paused,
+        # `skip_event` on CTRL (as does the control plane's POST /skip) and
         # `cycle_event` on SHIFT. The run loop forces `is_done` on a skip and calls
         # `display_mode.cycle_style()` on a cycle.
         self.pause_event = threading.Event()
@@ -1711,7 +1711,7 @@ class Playlist:
         self._release_leaked_irq_if_owed()
         try:
             # Leaves the kernal keyboard scan alive so $028D keeps updating for the
-            # resume-hold detection. Backend-specific: the Ultimate resets to the
+            # press that resumes. Backend-specific: the Ultimate resets to the
             # BASIC READY banner; the TeensyROM clears the screen but keeps the
             # display ON, since a bare reset lands at the TR menu and freezes $028D,
             # and blanking wedges the DMA on TR firmware before v0.9.

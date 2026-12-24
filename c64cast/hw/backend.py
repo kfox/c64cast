@@ -703,9 +703,9 @@ class C64Backend(ABC):
 
         The Playlist calls this on a C= pause (after tearing down the scene):
         the machine is left showing a static "paused" screen while the keyboard
-        poller waits for the resume-hold. The contract that matters is that the
+        poller waits for the press that resumes. The contract that matters is that the
         **kernal keyboard scan stays alive** so $028D keeps updating — otherwise
-        the C=-held-to-resume gesture can never be detected and the stream is
+        the C= press that resumes can never be detected and the stream is
         stranded paused.
 
         Default: a hard `reset()`, which on the Ultimate lands in BASIC (READY
