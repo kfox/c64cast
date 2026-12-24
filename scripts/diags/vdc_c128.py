@@ -2,11 +2,11 @@
 """Launch the C128-mode VDC cartridge on real hardware and measure the resident
 blit path — the thing that makes a VDC display target viable.
 
-Everything up to now drove the VDC from the host, one porthole access per byte,
-at 5.5 KB/s. This launches ``hw/vdc_rom.py``'s cartridge instead: the C128 boots
-into **native 128 mode**, the resident 8502 loop takes over, and the host's job
-becomes a bulk DMA into C128 RAM plus a one-byte command. The 8502 does the
-porthole work locally.
+Everything up to now drove the VDC from the host, a status poll and a data access
+per byte, at under 5.5 KB/s (the rate without the poll). This launches
+``hw/vdc_rom.py``'s cartridge instead: the C128 boots into **native 128 mode**,
+the resident 8502 loop takes over, and the host's job becomes a bulk DMA into
+C128 RAM plus a one-byte command. The 8502 does the porthole work locally.
 
 **No capture card needed for the pass/fail parts.** The ROM increments a
 heartbeat byte in the mailbox on every idle pass, so a pair of reads proves the
@@ -338,7 +338,7 @@ def stage_blit_rate(client: TRClient, port: vdc.VdcPorthole, payload: bytes) -> 
     )
     dt = wait_done(client, before)
     print(f"    {nbytes / dt:9.0f} B/s   ({dt * 1000:.0f} ms +/- {POLL_INTERVAL * 1000:.0f} ms)")
-    print(f"    -> versus 5500 B/s host-driven: {(nbytes / dt) / 5500:.0f}x")
+    print(f"    -> versus 5500 B/s host-driven without the ready poll: {(nbytes / dt) / 5500:.0f}x")
 
     # A blit timed but not read back can clock a corrupt frame as a fast one.
     # Read the whole region twice (a single read is ~1-in-20 lossy) and count

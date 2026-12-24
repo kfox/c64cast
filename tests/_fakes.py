@@ -747,7 +747,7 @@ class FakeVdc:
 
     def _pass_time(self) -> None:
         self._accesses_left -= 1
-        if self._accesses_left <= 0:
+        if self._accesses_left < 0:
             self._finish_write()
 
     # -- the porthole --
