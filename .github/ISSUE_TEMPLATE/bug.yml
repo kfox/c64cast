@@ -101,11 +101,14 @@ body:
   - type: textarea
     id: logs
     attributes:
-      label: Logs
+      label: Log output
       description: >
-        Re-run with `-v` (and `--log-file run.log` for a long run) and paste
-        the relevant part — especially anything logged around the moment it went
-        wrong.
+        If c64cast ran at all, re-run it with `-v --log-file run.log` and paste
+        the log from the first line through the problem. Please include the
+        startup lines even when they look unrelated: they show which video and
+        audio paths c64cast picked on your machine. For a long run, the startup
+        and the part around the problem are enough. Check it for anything
+        private before posting.
       render: text
 
   - type: textarea
