@@ -1175,12 +1175,12 @@ class AsidRingPlayer:
             self._lead_max = lead if self._lead_max is None else max(self._lead_max, lead)
             if self._write_cut():
                 continue
-            if lead < 0:
-                # A link stall let the C64 read past the write head. A slot
-                # written behind it is not played until the ring comes round,
-                # and one written at it arrives too late, so holds go first.
-                self._write_pos = read_head
-                self._write_slots(read_head, [hold_slot(self.slot_size)] * self._lead_panic)
+            if lead <= self._lead_panic // 4:
+                # A link stall let the C64 reach the write head, or come so close
+                # that a slot written there arrives after its turn. A late slot is
+                # not played until the ring comes round, so holds go first.
+                self._write_pos = max(self._write_pos, read_head)
+                self._write_slots(self._write_pos, [hold_slot(self.slot_size)] * self._lead_panic)
                 self._write_pos += self._lead_panic
                 self._underrun_pads += self._lead_panic
                 continue

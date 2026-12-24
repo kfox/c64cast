@@ -1457,7 +1457,43 @@ class BringUpTeardownTest(unittest.TestCase):
             p._write_pos = p._lead_target
             p._writer_loop(stop)
         assert p._lead_min is not None
-        self.assertGreaterEqual(p._lead_min, 0)
+        self.assertGreater(p._lead_min, p._lead_panic // 4)
+
+    def test_a_stall_that_ends_as_the_lead_runs_out_does_not_lose_the_next_frame(self):
+        for rate in (15.0, 60.0, 960.0):
+            with self.subTest(rate=rate):
+                api, fake = _fake_backend()
+                now = [100.0]
+                stop = threading.Event()
+                p = ap.AsidRingPlayer(api, system="NTSC", n_chips=1)
+                frame = bytes([7]) + bytes(p.slot_size - 1)
+                ahead: list[int] = []
+
+                def spend(seconds: float, now=now) -> None:
+                    now[0] += seconds
+
+                def slow_reu_write(
+                    offset, data, p=p, frame=frame, ahead=ahead, stop=stop, spend=spend
+                ) -> None:
+                    spend(0.005)
+                    at = data.find(frame)
+                    if at >= 0:
+                        slot = (offset - ap.RING_BASE + at) // p.slot_size
+                        ahead.append(slot - p._read_head())
+                        stop.set()
+
+                fake.reu_write = slow_reu_write
+                p._rate = rate
+                p._recompute_lead()
+                p._armed = True
+                p._write_pos = 10
+                # The C64 reads slot 10 one millisecond from now.
+                p._rate_anchor = now[0] - (11 / rate - 0.001)
+                p.push_frame(frame)
+                clock = FakeTime(monotonic=lambda now=now: now[0], sleep=spend)
+                with mock.patch.object(ap, "time", clock):
+                    p._writer_loop(stop)
+                self.assertGreaterEqual(ahead[0], 0, "landed behind the read head")
 
     def test_a_frame_queued_behind_a_link_stall_lands_ahead_of_the_read_head(self):
         p, fake, delays = self._run_on_a_slow_link()
