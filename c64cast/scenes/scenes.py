@@ -1772,7 +1772,10 @@ class VideoScene(MediaFileMixin, Scene):
                 )
         except PermissionError as e:
             self.report_setup_failure(
-                log, "video: permission denied opening %s (%s)", self.filepath, e
+                log,
+                "video: permission denied opening %s (%s)",
+                media_log_name(self.filepath),
+                media_error_text(e),
             )
             self.is_done = True
             return

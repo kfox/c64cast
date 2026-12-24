@@ -12,7 +12,7 @@ import threading
 import time
 import unittest
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from unittest import mock
 
@@ -108,7 +108,7 @@ class _HlsHandler(http.server.BaseHTTPRequestHandler):
         if fault == "stall":
             self.server.released.wait(20.0)
             return
-        if fault == "refuse" or (fault == "fail once" and self.server.hits[name] == 1):
+        if fault == "refuse" or (isinstance(fault, int) and self.server.hits[name] <= fault):
             self.send_response(403 if fault == "refuse" else 503)
             self.end_headers()
             return
@@ -125,7 +125,7 @@ class _HlsServer(http.server.ThreadingHTTPServer):
         super().__init__(("127.0.0.1", 0), _HlsHandler)
         self.root = root
         self.hits: Counter[str] = Counter()
-        self.faults: dict[str, str] = {}
+        self.faults: Mapping[str, str | int] = {}
         self.released = threading.Event()
 
     def url(self, name: str) -> str:
@@ -183,7 +183,7 @@ class SplitStreamTest(unittest.TestCase):
                 shown.append((pts, float(img.mean())))
             with src._lock:
                 del src._video_buf[:1]
-        return np.concatenate(heard), shown
+        return np.concatenate([np.zeros(0, np.int16), *heard]), shown
 
 
 class PlaysAsOneTest(SplitStreamTest):
@@ -317,11 +317,30 @@ class PlaysAsOneTest(SplitStreamTest):
         self.assertFalse([n for n in self.server.hits if n.startswith("a")])
 
     def test_a_segment_that_fails_once_is_asked_for_again(self):
-        self.server.faults = {"a2.ts": "fail once", "v3.ts": "fail once"}
+        self.server.faults = {"a2.ts": 1, "v3.ts": 1}
         sound, pictures = self._play(self._source())
         self.assertEqual(self.server.hits["a2.ts"], 2)
         self.assertEqual(len(pictures), SECONDS * FPS)
         self.assertGreater(np.abs(sound[int(2.2 * SINK_RATE) : int(2.8 * SINK_RATE)]).max(), 100)
+
+    def test_a_start_or_a_seek_at_or_past_the_end_lands_on_the_last_picture(self):
+        for start_s in (SECONDS, SECONDS + 60.0):
+            with self.subTest(start_s=start_s):
+                src = self._source(start_s=start_s, scan_audio_peak=True)
+                _, pictures = self._play(src)
+                self.assertAlmostEqual(pictures[-1][1], 220.0, delta=8.0)
+                self.assertGreater(src.audio_gain, 1.0)
+        src = self._source()
+        self._play(src)
+        for target_s in (src.duration_s, SECONDS + 60.0):
+            with self.subTest(target_s=target_s):
+                assert target_s is not None
+                src.request_seek(target_s)
+                deadline = time.monotonic() + 5.0
+                while src.next_frame_pts is None and time.monotonic() < deadline:
+                    time.sleep(0.005)
+                self.assertIsNotNone(src.next_frame_pts)
+                self.assertTrue(src.accepts_seeks)
 
     def test_a_playlist_cannot_name_a_local_file(self):
         import av.error
@@ -335,6 +354,128 @@ class PlaysAsOneTest(SplitStreamTest):
 
     def _files(self, prefix: str) -> set[str]:
         return {p.name for p in self.root.iterdir() if p.name.startswith(prefix)}
+
+
+def _segments_from(first: int, *streams: str) -> set[str]:
+    return {f"{stream}{n}.ts" for stream in streams for n in range(first, SECONDS + 1)}
+
+
+#: Requests one pass makes for a failing segment before FFmpeg skips it.
+TRIES_PER_PASS = 4
+
+
+@mock.patch("c64cast.video.video._LOST_READ_RETRIES_S", (0.05, 0.05, 0.05))
+class OutageTest(SplitStreamTest):
+    def _fail(self, names: set[str], fault: str | int) -> None:
+        self.server.hits.clear()
+        self.server.faults = dict.fromkeys(names, fault)
+
+    def _play_logged(self, src: AVFileSource):
+        with self.assertLogs("c64cast.video.video", logging.WARNING) as logs:
+            played = self._play(src)
+        text = "\n".join(logs.output)
+        self.assertNotIn(SIGNATURE, text)
+        return *played, text
+
+    def test_playback_goes_on_from_where_an_outage_cut_it(self):
+        for lost in ("v", "a", "va"):
+            with self.subTest(lost=lost):
+                src = self._source(scan_audio_peak=True)
+                self._fail(_segments_from(3, *lost), 2 * TRIES_PER_PASS)
+                sound, pictures, log_text = self._play_logged(src)
+                self.assertEqual(log_text.count("asking for them again"), 2)
+                self.assertEqual(len(pictures), SECONDS * FPS)
+                stamps = [pts for pts, _ in pictures]
+                self.assertEqual(stamps, sorted(set(stamps)))
+                self.assertAlmostEqual(sound.size / SINK_RATE, SECONDS, delta=0.1)
+                beep_s = int(np.argmax(np.abs(sound.astype(int)) > 6000)) / SINK_RATE
+                self.assertAlmostEqual(beep_s, BEEP_S, delta=0.1)
+                self.assertGreater(np.abs(sound[int(4.5 * SINK_RATE) : -SINK_RATE]).max(), 6000)
+
+    def test_a_lost_picture_is_asked_for_before_the_sound_plays_on_without_it(self):
+        src = self._source()
+        self._fail(_segments_from(1, "v"), TRIES_PER_PASS)
+        retry = src._retry_lost_read
+        fed_s: list[float | None] = []
+
+        def note_then_retry() -> None:
+            fed_s.append(src._audio_fed_s)
+            retry()
+
+        with mock.patch.object(src, "_retry_lost_read", note_then_retry):
+            _, pictures, _ = self._play_logged(src)
+        self.assertEqual(len(pictures), SECONDS * FPS)
+        assert fed_s[0] is not None
+        self.assertLess(fed_s[0], 4.0)
+
+    def test_a_live_stream_is_not_held_to_an_end(self):
+        for name in ("v", "a"):
+            text = (self.root / f"{name}.m3u8").read_text()
+            text = text.replace("#EXT-X-PLAYLIST-TYPE:VOD\n", "").replace("#EXT-X-ENDLIST\n", "")
+            (self.root / f"live-{name}.m3u8").write_text(text)
+        self.video = self.server.url("live-v.m3u8")
+        self.audio = self.server.url("live-a.m3u8")
+        src = self._source()
+        self.assertIsNone(src.duration_s)
+        self.assertIsNotNone(src.a_stream)
+
+    def test_a_scan_outlives_a_last_segment_that_never_comes(self):
+        """FFmpeg aborts the interpreter where this regresses."""
+        src = self._source()
+        self._fail(_segments_from(3, "v", "a"), "refuse")
+        self.assertGreater(src._scan_audio_peak(), 0)
+        fit, _ = prescan_source_color(self.video, fit_strength=1.0)
+        self.assertIsNotNone(fit)
+
+    def test_a_scan_asks_again_for_a_segment_that_fails_once(self):
+        src = self._source()
+        self._fail({"a5.ts"}, 1)
+        src._scan_audio_peak()
+        self.assertEqual(self.server.hits["a5.ts"], 2)
+
+    def test_a_loss_that_never_clears_ends_playback_and_names_expiry(self):
+        src = self._source()
+        self._fail(_segments_from(3, "v", "a"), "refuse")
+        _, pictures, log_text = self._play_logged(src)
+        self.assertEqual(len(pictures), 3 * FPS)
+        self.assertEqual(log_text.count("asking for them again"), 3)
+        self.assertIn("expired signature", log_text)
+
+    def test_what_follows_a_segment_that_never_comes_still_plays(self):
+        src = self._source()
+        self._fail({"v2.ts", "v3.ts", "v4.ts"}, "refuse")
+        _, pictures, _ = self._play_logged(src)
+        self.assertEqual(len(pictures), (SECONDS - 3) * FPS)
+        self.assertAlmostEqual(pictures[-1][1], 220.0, delta=8.0)
+
+    def test_a_seek_ends_the_wait_for_lost_segments(self):
+        src = self._source()
+        self._fail(_segments_from(3, "v", "a"), "refuse")
+        with (
+            mock.patch("c64cast.video.video._LOST_READ_RETRIES_S", (30.0,)),
+            self.assertLogs("c64cast.video.video", logging.WARNING) as logs,
+        ):
+            src.start(lambda samples: None)
+            deadline = time.monotonic() + 5.0
+            while not logs.output and time.monotonic() < deadline:
+                time.sleep(0.005)
+            self.server.faults = {}
+            src.request_seek(5.0)
+            while not src.demux_ended and time.monotonic() < deadline:
+                time.sleep(0.005)
+        self.assertTrue(src.demux_ended)
+        landed = src.next_frame_pts
+        assert landed is not None
+        self.assertAlmostEqual(landed, 5.0, delta=0.05)
+
+    def test_a_sound_shorter_than_its_picture_is_not_a_loss(self):
+        lines = (self.root / "a.m3u8").read_text().splitlines()
+        end = next(n for n, line in enumerate(lines) if line == "a2.ts") + 1
+        (self.root / "short.m3u8").write_text("\n".join([*lines[:end], "#EXT-X-ENDLIST"]) + "\n")
+        self.audio = self.server.url("short.m3u8")
+        with self.assertNoLogs("c64cast.video.video", logging.WARNING):
+            _, pictures = self._play(self._source(scan_audio_peak=True))
+        self.assertEqual(len(pictures), SECONDS * FPS)
 
 
 class RefusalTest(SplitStreamTest):
@@ -382,6 +523,19 @@ class RefusalTest(SplitStreamTest):
                     scene.setup()
                 self.assertIn("failed to open", scene.setup_failure or "")
                 self.assertNotIn(SIGNATURE, "\n".join(logs.output))
+
+    def test_a_scene_denied_its_streams_reports_no_signature(self):
+        import av.error
+
+        scene = VideoScene(mock_backend(), None, mock.MagicMock(), self.video, setup_progress=False)
+        denied = av.error.PermissionError(1, "Operation not permitted", self.video)
+        with (
+            mock.patch.object(scenes, "AVFileSource", side_effect=denied),
+            self.assertLogs("c64cast.scenes.scenes", logging.ERROR) as logs,
+        ):
+            scene.setup()
+        self.assertIn("permission denied", scene.setup_failure or "")
+        self.assertNotIn(SIGNATURE, "\n".join(logs.output))
 
     def test_a_failed_peak_scan_logs_no_signature(self):
         src = self._source()

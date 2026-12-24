@@ -196,6 +196,12 @@ _HTTP_RECONNECT_OPTIONS = {
     "reconnect_delay_max": "5",
 }
 
+# For FFmpeg's HLS demuxer, which passes the options above to no segment.
+# `seg_max_retry` is its own retry, 0 by default, which skips the segment.
+# `http_persistent`, on by default, aborts the whole process on a failed
+# assertion when a playlist's last segment cannot be fetched.
+_HLS_OPTIONS = {"seg_max_retry": "3", "http_persistent": "0"}
+
 # Remote inputs only, passed as PyAV's `timeout=(open, read)`. Without them a
 # server that accepts the connection and then stops answering blocks the
 # opening thread forever: FFmpeg's own socket timeouts default to none, and
@@ -344,7 +350,7 @@ def av_open(path: str):
     try:
         return av.open(
             path,
-            options={**_HTTP_RECONNECT_OPTIONS, **_protocol_options(path)},
+            options={**_HTTP_RECONNECT_OPTIONS, **_HLS_OPTIONS, **_protocol_options(path)},
             timeout=(_REMOTE_OPEN_TIMEOUT_S, _REMOTE_READ_TIMEOUT_S),
         )
     except av.error.HTTPClientError as e:
@@ -352,14 +358,13 @@ def av_open(path: str):
 
 
 # The HLS demuxer opens each segment itself and hands those connections neither
-# `_HTTP_RECONNECT_OPTIONS` nor, for a playlist held in memory, `rw_timeout`;
-# `seg_max_retry` is its own retry, 0 by default, which skips the segment. The
-# whitelist is FFmpeg's own for an http input less its UDP protocols: a
+# `_HTTP_RECONNECT_OPTIONS` nor, for a playlist held in memory, `rw_timeout`.
+# The whitelist is FFmpeg's own for an http input less its UDP protocols: a
 # playlist opened from memory has none, and the default would let the remote
 # playlists it names read local files.
 _SPLIT_STREAM_OPTIONS = {
+    **_HLS_OPTIONS,
     "protocol_whitelist": "http,https,httpproxy,tls,tcp,crypto,data",
-    "seg_max_retry": "3",
 }
 
 
@@ -416,6 +421,70 @@ def _packets_until_stall(packets: Any) -> Iterator[Any]:
             yield packet
 
 
+# A split stream read this far short of its end has lost segments: FFmpeg asks
+# for a failing one again at once, then skips it, and an outage of a second
+# skips every segment left. A muxer's rounding and the packets of a slow
+# picture stay well inside it.
+_LOST_READ_S = 2.0
+# Waits before each new try at lost segments. Together about as long as
+# `reconnect_delay_max` rides out an outage on a single stream.
+_LOST_READ_RETRIES_S = (1.0, 2.0, 4.0)
+# How far before the loss a new try starts reading. The first frame an audio
+# decoder gives after a seek is faded in; this puts it in sound already fed.
+_LOST_READ_OVERLAP_S = 0.1
+
+
+class _SplitReadWatch:
+    """How far the picture and the sound of a split container have been read,
+    in stream seconds, to tell segments FFmpeg skipped from a stream's end."""
+
+    def __init__(self, starts: dict[int, float], ends: dict[int, float]) -> None:
+        self._starts = starts
+        self._ends = ends
+        self._read = dict(starts)
+        self._lost_at_s: float | None = None
+        self._tries = 0
+
+    def restart(self, at_s: float) -> None:
+        """A seek to ``at_s``: nothing read there yet."""
+        self._read = {index: max(at_s, start) for index, start in self._starts.items()}
+        self._lost_at_s, self._tries = None, 0
+
+    def _lost(self, reached_s: float) -> list[float]:
+        """Where each stream stops that is behind ``reached_s`` and its end."""
+        return [
+            read
+            for index, read in self._read.items()
+            if index in self._ends and min(reached_s, self._ends[index]) - read > _LOST_READ_S
+        ]
+
+    def lost_before(self, packet: Any) -> bool:
+        """Whether segments are missing ahead of ``packet``; notes it if not."""
+        stamp = timestamp_s(packet.pts, packet.time_base)
+        if stamp is None or packet.stream.index not in self._read:
+            return False
+        if self._lost(stamp):
+            return True
+        self._read[packet.stream.index] = max(self._read[packet.stream.index], stamp)
+        return False
+
+    def lost_at_eof(self) -> bool:
+        return bool(self._lost(math.inf))
+
+    def next_try(self) -> tuple[float, float] | None:
+        """The wait before the next try and where it starts reading, or None
+        once the same loss has had them all."""
+        at_s = min(self._lost(math.inf))
+        if self._lost_at_s is None or at_s > self._lost_at_s + _LOST_READ_S:
+            self._tries = 0
+        self._lost_at_s = at_s
+        if self._tries == len(_LOST_READ_RETRIES_S):
+            return None
+        wait_s = _LOST_READ_RETRIES_S[self._tries]
+        self._tries += 1
+        return wait_s, at_s - _LOST_READ_OVERLAP_S
+
+
 class RemoteSeekStalled(RuntimeError):
     """A seek on a network input got no answer within the read bound.
 
@@ -467,6 +536,20 @@ class _ContainerCloser:
             log.debug("container close: %s", e)
 
 
+# How far short of an HLS playlist's end a seek is held, in microseconds.
+_HLS_SEEK_END_MARGIN_US = 1_000_000
+
+
+def _within_hls_length(container: Any, offset: int) -> int:
+    """``offset`` (microseconds), held inside an HLS input: its demuxer refuses
+    a seek at or past the end with EPERM, where others land on the last
+    keyframe."""
+    if container.format.name != "hls" or not container.duration:
+        return offset
+    start: int = container.start_time or 0
+    return max(start, min(offset, start + container.duration - _HLS_SEEK_END_MARGIN_US))
+
+
 def _seek(
     container: Any,
     path: str,
@@ -491,6 +574,8 @@ def _seek(
     the container while this seek runs; the owner then releases it as usual.
     Without one, a stall releases the container here, so the caller must not
     touch it again."""
+    if "stream" not in kwargs:
+        offset = _within_hls_length(container, offset)
     if _is_local_file(path):
         container.seek(offset, **kwargs)
         return
@@ -1341,6 +1426,13 @@ class AVFileSource:
     _origin_s: float | None = None
     _audio_url: str | None = None
     _on_scan_progress: Callable[[float], None] | None = None
+    # Stream seconds of the last sound the peak scan read, None unless it read
+    # them all.
+    _sound_end_s: float | None = None
+    _read_watch: _SplitReadWatch | None = None
+    # Content time up to which a new try at lost segments decodes pictures
+    # already queued.
+    _requeued_to_s: float | None = None
 
     def __init__(
         self,
@@ -1548,6 +1640,26 @@ class AVFileSource:
                 self.audio_gain,
                 gate_str,
             )
+        if audio_url is not None:
+            self._read_watch = self._watch_split_reads()
+
+    def _watch_split_reads(self) -> _SplitReadWatch | None:
+        """None for a live stream, which has no end to fall short of."""
+        if self.duration_s is None:
+            return None
+        assert self.a_stream is not None  # open_split_streams refuses one without
+        origin = self._origin_s or 0.0
+        starts = {
+            s.index: timestamp_s(s.start_time, s.time_base) or origin
+            for s in (self.v_stream, self.a_stream)
+        }
+        # The container's length is that of the picture's playlist.
+        ends = {self.v_stream.index: starts[self.v_stream.index] + self.duration_s}
+        if self._sound_end_s is not None:
+            ends[self.a_stream.index] = self._sound_end_s
+        watch = _SplitReadWatch(starts, ends)
+        watch.restart(origin + self.start_s)
+        return watch
 
     def _report_scan(self, fraction: float) -> None:
         if self._on_scan_progress is not None:
@@ -1584,6 +1696,7 @@ class AVFileSource:
                 live = length_s is None
                 first_s = timestamp_s(a_stream.start_time, a_stream.time_base) or 0.0
                 opened = last_sound = time.monotonic()
+                sound_end_s: float | None = None
                 # Every stream, not just the audio: PyAV reads the packets of
                 # the others inside its generator, where no bound is checked,
                 # and a stream can carry no audio at all.
@@ -1604,6 +1717,8 @@ class AVFileSource:
                     if packet.stream is not a_stream:
                         continue
                     at_s = timestamp_s(packet.pts, packet.time_base)
+                    if at_s is not None:
+                        sound_end_s = at_s
                     if length_s is None:
                         if bounded:
                             self._report_scan((now - opened) / _REMOTE_PEAK_SCAN_S)
@@ -1617,6 +1732,8 @@ class AVFileSource:
                                 local_peak = int(np.abs(arr).max())
                                 if local_peak > peak:
                                     peak = local_peak
+                else:
+                    self._sound_end_s = sound_end_s
             finally:
                 if container is not None:
                     container.close()
@@ -1842,6 +1959,9 @@ class AVFileSource:
         self._pts_anchor_target = target
         self._pre_target = None
         self._released_s = None
+        self._requeued_to_s = None
+        if self._read_watch is not None:
+            self._read_watch.restart((self._origin_s or 0.0) + target)
         self._audio_fed_s = None
         self._audio_trim = 0
         self._video_read_s = None
@@ -1905,6 +2025,12 @@ class AVFileSource:
         (stop demuxing)."""
         pts_s = timestamp_s(frame.pts, self.video_time_base)
         content = None if pts_s is None else self._content_time(pts_s)
+        if (
+            content is not None
+            and self._requeued_to_s is not None
+            and content <= self._requeued_to_s + _ON_TARGET_S
+        ):
+            return True
         if content is not None and content < self._pts_anchor_target - _ON_TARGET_S:
             if self._released_s is None:
                 self._pre_target = frame
@@ -2404,6 +2530,8 @@ class AVFileSource:
                     log.debug("demux %s: EOF", media_log_name(self.path))
                     if not self._await_seek_after_eof():
                         return
+                elif end == "lost":
+                    self._retry_lost_read()
                 self._apply_pending_seek()
         except RemoteSeekStalled as e:
             log.error("demux %s: %s; ending playback", media_log_name(self.path), e)
@@ -2431,6 +2559,35 @@ class AVFileSource:
                 self._eof = True
                 self._demux_exited = True
             self._closer.leave()
+
+    def _retry_lost_read(self) -> None:
+        """Wait, then put the container back where segments went missing, on
+        the same timeline: what was already fed is read again and dropped. A
+        seek or a close ends the wait. After the last try, playback goes on
+        with whatever the server still sends."""
+        assert self._read_watch is not None
+        retry = self._read_watch.next_try()
+        if retry is None:
+            self._read_watch = None
+            log.error(
+                "av %s: the media server stopped serving part of this stream; playing what "
+                "it still sends. %s",
+                media_short_name(self.path),
+                _EXPIRED_SIGNATURE_ADVICE,
+            )
+            return
+        wait_s, at_s = retry
+        log.warning(
+            "av %s: segments missing at %.1fs; asking for them again in %g s",
+            media_short_name(self.path),
+            at_s - (self._origin_s or 0.0),
+            wait_s,
+        )
+        with self._lock:
+            if self._wake.wait_for(lambda: self._closed or self._pending_seek is not None, wait_s):
+                return
+        _seek(self.container, self.path, int(at_s * 1_000_000), closer=self._closer)
+        self._requeued_to_s = self._video_read_s
 
     def _fill_to_last_picture(self) -> None:
         """At EOF, feed silence up to the end of the newest picture still
@@ -2474,9 +2631,9 @@ class AVFileSource:
             return
         self._audio_end()
 
-    def _demux_pass(self) -> Literal["eof", "seek", "closed"]:
+    def _demux_pass(self) -> Literal["eof", "seek", "lost", "closed"]:
         """Demux from the container's current position until EOF, a pending
-        seek, or close. A seek ends the pass, and `_demux_loop` applies it
+        seek, segments a split stream lost, or close. A seek ends the pass, and `_demux_loop` applies it
         between passes, with no `demux()` generator live: once a generator
         has read EOF it yields only flush packets, which would drain the
         decoders the seek just reset, and a seek inside one is timed against
@@ -2494,6 +2651,8 @@ class AVFileSource:
                     return "closed"
                 if self.seek_pending:
                     return "seek"
+                if self._read_watch is not None and self._read_watch.lost_before(packet):
+                    return "lost"
                 if self._pending_tempo is not None:
                     self._apply_pending_tempo()
                 if not self._release_held_picture(packet):
@@ -2519,6 +2678,8 @@ class AVFileSource:
         # A seek requested after the last packet would otherwise park with it.
         if self.seek_pending:
             return "seek"
+        if self._read_watch is not None and self._read_watch.lost_at_eof():
+            return "lost"
         # A target past the last picture still shows that picture.
         held, self._pre_target = self._pre_target, None
         if held is not None and not self._enqueue_decoded(held):

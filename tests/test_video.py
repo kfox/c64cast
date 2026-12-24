@@ -698,6 +698,8 @@ class _FakePacket:
 
 
 class _FakeContainer:
+    format = SimpleNamespace(name="matroska")
+
     def __init__(self, packets: list[_FakePacket]):
         # One read head shared by every demux() call, as a real container's
         # is: a pass that ends on a seek and the next pass read on from it.

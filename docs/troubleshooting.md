@@ -424,6 +424,12 @@ transient drop resumes automatically instead of crashing. If a stream still fail
 expired (yt-dlp URLs carry an `expire=` timestamp) — re-run to re-resolve
 it, or play a local copy of the file.
 
+A YouTube link usually plays from separate picture and sound streams. There
+the log says `segments missing at <time>; asking for them again` when the
+connection drops, and playback goes on from that point once it is back. If the
+stream stays unavailable for several seconds, the log says `the media server
+stopped serving part of this stream`, and the same advice applies.
+
 ### "A YouTube link fails with `Requested format is not available`"
 
 Most YouTube links play from separate picture and sound streams, which need
