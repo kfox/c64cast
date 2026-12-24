@@ -17,7 +17,6 @@ behavior, log lines and event semantics are unchanged.
 
 from __future__ import annotations
 
-import contextlib
 import logging
 import os
 import time
@@ -31,6 +30,7 @@ from .orchestrator import OrchestratorError
 
 if TYPE_CHECKING:
     from c64cast.control.keyboard import CommodoreKeyPoller
+    from c64cast.scenes.overlays.menu import MenuOverlay
     from c64cast.scenes.scenes import Scene
     from c64cast.video.modes import DisplayMode
 
@@ -186,7 +186,7 @@ class PlaylistMenu:
 
     def __init__(self, playlist: Playlist) -> None:
         self._pl = playlist
-        self.overlay: object | None = None
+        self.overlay: MenuOverlay | None = None
         # The background is frozen while the menu is open, so the panel cannot
         # flicker against a per-frame redraw; this requests the one-shot
         # re-render that keeps the live preview current. See `service()` and the
@@ -212,16 +212,16 @@ class PlaylistMenu:
             pl.menu_eligible.set()
         else:
             pl.menu_eligible.clear()
-        # The scene can change out from under an open menu (reload, broadcast).
-        if self.overlay is not None and self.overlay not in getattr(scene, "overlays", ()):
-            self.overlay = None
-            pl.menu_active.clear()
         if pl.menu_event.is_set():
             pl.menu_event.clear()
             if self.overlay is None:
                 self.open()
-            elif self.overlay.on_toggle():  # type: ignore[attr-defined]
+            elif self.overlay.on_toggle():
                 self.close()
+            else:
+                # The save prompt is shorter than the panel it replaces, and a
+                # still picture's unchanged cells would not be sent over the rest.
+                pl.api.invalidate_cache()
             self.repaint = True  # open / close / confirm changed the view
         if self.overlay is not None:
             while pl.nav_queue:
@@ -229,9 +229,9 @@ class PlaylistMenu:
                     code = pl.nav_queue.popleft()
                 except IndexError:
                     break
-                self.overlay.on_key(code)  # type: ignore[attr-defined]
+                self.overlay.on_key(code)
                 self.repaint = True  # nav / value change → preview update
-            if self.overlay.closed:  # type: ignore[attr-defined]
+            if self.overlay.closed:
                 self.close()
                 self.repaint = True
 
@@ -267,15 +267,20 @@ class PlaylistMenu:
 
     def close(self) -> None:
         pl = self._pl
-        scene = pl.current
-        if scene is not None and self.overlay is not None:
-            with contextlib.suppress(ValueError, AttributeError):
-                scene.overlays.remove(self.overlay)  # type: ignore[arg-type]
-        self.overlay = None
+        overlay, self.overlay = self.overlay, None
+        if overlay is None:
+            return
+        overlay.scene.overlays.remove(overlay)
         pl.menu_active.clear()
         # The scene's delta cache is unaware the menu overwrote these cells.
         pl.api.invalidate_cache()
         pl.log.info("menu: closed")
+
+    def close_over(self, scene: Scene) -> None:
+        """Close the menu if it is open over `scene`, whose next setup may
+        build another display mode than the one the panel is bound to."""
+        if self.overlay is not None and self.overlay.scene is scene:
+            self.close()
 
     def save_config(self) -> bool:
         """Write the (menu-mutated) Config back to its source path, preserving
