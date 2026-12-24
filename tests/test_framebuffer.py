@@ -8,7 +8,13 @@ import tempfile
 import unittest
 from typing import Any
 
+import numpy as np
 from _fakes import FakeAPI
+
+from c64cast.video.modes.dmcm import DMCMDisplayMode
+from c64cast.video.modes.hires import HiresDisplayMode
+from c64cast.video.modes.mhires import MultiHiresDisplayMode
+from scripts.diags.render_offline import RenderBackend
 
 
 def _replay(api, fb):
@@ -23,6 +29,42 @@ def _replay(api, fb):
             fb.on_write(int(addr, 16), bytes(v & 0xFF for v in rest[0]))
         elif op == "write_region":
             fb.on_write(addr, rest[0])
+
+
+class FrameDeliveryTest(unittest.TestCase):
+    """Preview and recording show the same picture however a frame reaches
+    the C64: written in place or page-flipped."""
+
+    def _shown(self, make, frames):
+        from c64cast.video.framebuffer import Framebuffer
+
+        api = RenderBackend()
+        fb = Framebuffer()
+        api.add_write_listener(fb.on_write)
+        mode = make()
+        mode.setup(api)
+        for frame in frames:
+            mode.push(api, mode.compose(frame))
+        return fb.render()
+
+    def _frames(self):
+        rng = np.random.default_rng(5)
+        return [
+            np.repeat(np.repeat(rng.integers(0, 256, (25, 40, 3), np.uint8), 8, 0), 8, 1)
+            for _ in range(3)
+        ]
+
+    def _assert_same_picture(self, make, delivery):
+        in_place = self._shown(make, self._frames())
+        self.assertGreater(len(np.unique(in_place.reshape(-1, 3), axis=0)), 3)
+        np.testing.assert_array_equal(
+            self._shown(lambda: make(**{delivery: True}), self._frames()), in_place
+        )
+
+    def test_a_page_flipped_scene_shows_what_writing_in_place_shows(self):
+        for mode in (HiresDisplayMode, MultiHiresDisplayMode, DMCMDisplayMode):
+            with self.subTest(mode=mode.__name__):
+                self._assert_same_picture(mode, "double_buffer")
 
 
 class FramebufferTest(unittest.TestCase):

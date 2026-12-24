@@ -241,7 +241,7 @@ class Framebuffer:
             ram[SCREEN.COLOR_RAM : SCREEN.COLOR_RAM + SCREEN.N_CELLS],
             dtype=np.uint8,
         ).reshape(25, 40)
-        bg0 = ram[VIC.D021_BG0] & 0x0F
+        bg0, _, _ = self._background_colors(ram)
         page_b = self._flicker_page_b(ram, bank_base)
         if page_b is None:
             c1_palette = C64_PALETTE_BGR[(screen >> 4) & 0x0F]
@@ -314,19 +314,18 @@ class Framebuffer:
                             img[cy * 8 + row, cx * 8 + col] = fg_col
         return img
 
-    def _mcm_shared_colors(self, ram: bytes) -> tuple[int, int, int]:
-        """$D021-$D023, from the tracker where dmcm's page flip writes them on
-        the C64 (see `_vic_bank_base`)."""
-        sources = (VIC.D021_BG0, VIC.D022_BG1, VIC.D023_BG2)
+    def _background_colors(self, ram: bytes) -> tuple[int, int, int]:
+        """$D021-$D023, from the tracker where a host-DMA page flip writes them
+        on the C64 (see `_vic_bank_base`)."""
+        bg0, bg1, bg2 = VIC.D021_BG0, VIC.D022_BG1, VIC.D023_BG2
         vector = ram[VECTORS.IRQ] | (ram[VECTORS.IRQ + 1] << 8)
-        if vector == BANK_SWAP_IRQ_HANDLER_ADDR and _installed_is_one_of(ram, _DMCM_HANDLERS):
-            sources = (
-                FRAME_TRACKER_ADDR + HOSTDMA_TRACKER_OFF_BG0,
-                FRAME_TRACKER_ADDR + DMCM_HOSTDMA_TRACKER_OFF_BG1,
-                FRAME_TRACKER_ADDR + DMCM_HOSTDMA_TRACKER_OFF_BG2,
-            )
-        bg0, bg1, bg2 = (ram[source] & 0x0F for source in sources)
-        return bg0, bg1, bg2
+        if vector == BANK_SWAP_IRQ_HANDLER_ADDR:
+            if _installed_is_one_of(ram, (*_HOSTDMA_HANDLERS, *_FLICKER_HANDLERS)):
+                bg0 = FRAME_TRACKER_ADDR + HOSTDMA_TRACKER_OFF_BG0
+            if _installed_is_one_of(ram, _DMCM_HANDLERS):
+                bg1 = FRAME_TRACKER_ADDR + DMCM_HOSTDMA_TRACKER_OFF_BG1
+                bg2 = FRAME_TRACKER_ADDR + DMCM_HOSTDMA_TRACKER_OFF_BG2
+        return ram[bg0] & 0x0F, ram[bg1] & 0x0F, ram[bg2] & 0x0F
 
     def _render_mcm(self, ram: bytes) -> np.ndarray:
         """Multicolor text. If color RAM bit 3 = 0, behave as standard text
@@ -337,7 +336,7 @@ class Framebuffer:
             ram[SCREEN.COLOR_RAM : SCREEN.COLOR_RAM + SCREEN.N_CELLS],
             dtype=np.uint8,
         ).reshape(25, 40)
-        bg0, bg1, bg2 = self._mcm_shared_colors(ram)
+        bg0, bg1, bg2 = self._background_colors(ram)
         img = np.empty((200, 320, 3), dtype=np.uint8)
         img[:, :] = C64_PALETTE_BGR[bg0]
         for cy in range(25):
