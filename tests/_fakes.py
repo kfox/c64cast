@@ -417,6 +417,28 @@ class FakeAPI:
         pass
 
 
+def sid_images(api: FakeAPI, base: int = 0xD400) -> Iterator[bytes]:
+    """The SID's 25 registers at `base` after each write in `api.ops` that
+    reached any of them."""
+    chip = bytearray(25)
+    for op, addr, *rest in api.ops:
+        if op == "write_regs":
+            values = bytes(rest[0])
+        elif op == "write_memory":
+            values = bytes.fromhex(rest[0])
+        else:
+            continue
+        start = int(addr, 16) - base
+        if 0 <= start < len(chip):
+            chip[start : start + len(values)] = values
+            yield bytes(chip)
+
+
+def sid_is_audible(image: bytes) -> bool:
+    waveforms = (image[0x04] | image[0x0B] | image[0x12]) & 0xF0
+    return bool(waveforms or image[0x18])
+
+
 def mock_backend(**attrs: Any) -> mock.MagicMock:
     """A MagicMock backend with a real `HardwareProfile`: a scene looks its
     screen aspect up by `profile.system`, which a MagicMock attribute is not

@@ -41,6 +41,8 @@ from _fakes import (  # noqa: E402
     FakeMidiPort,
     FakeTime,
     FrozenClock,
+    sid_images,
+    sid_is_audible,
     wait_for,
 )
 
@@ -1434,6 +1436,126 @@ class LifecycleTests(_MidiTestCase):
         scene._note_on(60, 100)
         unbent = _note_to_sid_freq(60, "NTSC")
         self.assertEqual(api.regs["D400"][:2], (unbent & 0xFF, unbent >> 8))
+
+
+class FreezeTests(_MidiTestCase):
+    """A paused scene plays on unheard, so a resume sounds as if there had been
+    no pause."""
+
+    CHORD = [
+        lambda: mido.Message("note_on", note=60, velocity=100),
+        lambda: mido.Message("note_on", note=64, velocity=80),
+    ]
+    WHILE_PAUSED = [
+        lambda: mido.Message("note_off", note=60),
+        lambda: mido.Message("note_on", note=67, velocity=127),
+        lambda: mido.Message("note_on", note=67, velocity=90),
+        lambda: mido.Message("control_change", control=7, value=80),
+        lambda: mido.Message("control_change", control=1, value=30),
+        lambda: mido.Message("control_change", control=74, value=50),
+        lambda: mido.Message("control_change", control=71, value=90),
+        lambda: mido.Message("control_change", control=72, value=20),
+        lambda: mido.Message("program_change", program=1),
+        lambda: mido.Message("pitchwheel", pitch=4000),
+    ]
+
+    def _held_chord(self, **kwargs) -> tuple[MidiScene, FakeAPI]:
+        scene, api = _make_scene(**kwargs)
+        scene._preprogram_voices()
+        scene._program_global_sid()
+        for message in self.CHORD:
+            scene._handle_msg(message())
+        return scene, api
+
+    def test_a_freeze_cuts_a_held_chord_and_leaves_its_gates_on(self):
+        scene, api = self._held_chord()
+        self.assertTrue(sid_is_audible(list(sid_images(api))[-1]))
+        self.assertTrue(scene.freeze())
+        chip = list(sid_images(api))[-1]
+        self.assertFalse(sid_is_audible(chip))
+        self.assertEqual([chip[c] & SID.GATE for c in (0x04, 0x0B, 0x12)], [1, 1, 0])
+
+    def test_nothing_played_during_the_pause_is_heard(self):
+        for message in self.WHILE_PAUSED:
+            with self.subTest(message=message()):
+                scene, api = self._held_chord()
+                scene.freeze()
+                before = len(list(sid_images(api)))
+                scene._handle_msg(message())
+                paused = list(sid_images(api))[before:]
+                self.assertTrue(paused, "the message never reached the chip")
+                self.assertFalse(any(map(sid_is_audible, paused)))
+
+    def test_a_lost_port_during_the_pause_stays_silent(self):
+        scene, api = self._held_chord()
+        scene.freeze()
+        scene._release_all_voices()
+        self.assertFalse(sid_is_audible(list(sid_images(api))[-1]))
+        scene.unfreeze(1.0)
+        chip = list(sid_images(api))[-1]
+        self.assertFalse(any(chip[c] & SID.GATE for c in (0x04, 0x0B, 0x12)))
+
+    def test_a_resume_leaves_the_chip_as_if_there_had_been_no_pause(self):
+        paused, paused_api = self._held_chord()
+        played, played_api = self._held_chord()
+        paused.freeze()
+        for message in self.WHILE_PAUSED:
+            paused._handle_msg(message())
+            played._handle_msg(message())
+        paused.unfreeze(5.0)
+        self.assertEqual(list(sid_images(paused_api))[-1], list(sid_images(played_api))[-1])
+        self.assertEqual({v.note for v in paused.voices if v.on}, {64, 67})
+
+    def test_a_resume_does_not_count_the_pause_against_the_duration(self):
+        scene, _ = _make_scene()
+        _bring_up_display(scene)
+        scene.start_time = 100.0
+        scene.duration_s = 30.0
+        scene.freeze()
+        scene.unfreeze(50.0)
+        self.assertTrue(scene.process_frame(179.0))
+        self.assertFalse(scene.process_frame(180.0))
+
+    def test_a_note_landing_with_the_freeze_is_not_left_sounding(self):
+        scene, api = _make_scene()
+        write_regs = api.write_regs
+        freezer = threading.Thread(target=scene.freeze)
+
+        def freeze_mid_write(base, *values):
+            if not freezer.ident:
+                freezer.start()
+                freezer.join(timeout=0.1)
+            write_regs(base, *values)
+
+        api.write_regs = freeze_mid_write
+        scene._note_on(60, 100)
+        freezer.join()
+        self.assertFalse(sid_is_audible(list(sid_images(api))[-1]))
+
+    def _lap(self, scene, port) -> None:
+        with mock.patch.object(
+            scene, "_open_port", side_effect=lambda: setattr(scene, "_midi_port", port)
+        ):
+            scene.setup()
+        self.addCleanup(scene.teardown)
+
+    def test_the_reader_drains_the_port_while_frozen(self):
+        scene, _ = _make_scene()
+        port = FakeMidiPort()
+        self._lap(scene, port)
+        scene.freeze()
+        port.feed(mido.Message("note_on", note=60, velocity=100))
+        self.assertTrue(wait_for(lambda: scene.voices[0].on))
+        self.assertEqual(len(port._queue), 0)
+
+    def test_a_scene_torn_down_while_frozen_sounds_on_its_next_lap(self):
+        scene, api = _make_scene()
+        for _ in range(2):
+            self._lap(scene, _FakePort())
+            scene._note_on(60, 100)
+            self.assertTrue(sid_is_audible(list(sid_images(api))[-1]))
+            scene.freeze()
+            scene.teardown()
 
 
 if __name__ == "__main__":

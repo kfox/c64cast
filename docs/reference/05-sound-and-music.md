@@ -770,6 +770,11 @@ window per chip. `asid_multi_sid` and `asid_max_sids` gate and cap it. The
 FM-synthesis command is recognized and dropped, there being no OPL chip
 involved.
 
+Pausing the show silences the chips and holds the picture, but it does not stop
+the host: on resume you join its stream where it has got to. With the buffered
+player the sound returns about a third of a second after the resume. To pause
+the tune itself, pause it in the host.
+
 ### MIDI
 
 The `midi` scene turns the Commodore into a three-voice synthesizer. Notes set
@@ -801,6 +806,12 @@ In the default `shared` voice mode one MIDI channel spreads across all three
 voices. With `multitimbral`, `midi_voice_channels` routes channels to fixed
 voices, each monophonic with last-note priority, and notes on unmapped channels
 are ignored.
+
+Pausing the show silences the voices and holds the picture, while the scene
+goes on following the keyboard. What is held when you resume is what sounds: a
+note held right through the pause carries on, one you let go of stays silent,
+and a program change or a controller you moved in the meantime has taken
+effect.
 
 ## Listening Back
 

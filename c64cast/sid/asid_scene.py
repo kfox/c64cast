@@ -45,6 +45,7 @@ from .emusid_mixer import apply_emusid_routing
 from .sid_hw_config import SidHwSession, apply_sid_map, detect_socket_models
 from .sid_panning import apply_panning, sources_for_addresses
 from .sid_resolved import log_resolved_audio
+from .sid_silence import silenced, silenced_run
 from .sid_volume import apply_volume
 from .sidemu import SID_REG_COUNT, SIDEmulator, primary_waveform
 from .voice_scope import (
@@ -156,6 +157,10 @@ class AsidScene(VoiceScopeRenderer, Scene):
         self.emulator = self._emulators[0]  # scope mixin's primary source
         self._sid_shadows = [bytearray(SID_REG_COUNT) for _ in range(MAX_SIDS)]
         self._reg_lock = threading.Lock()
+        # Held by the reader for each message and flush, so a freeze falls
+        # between two frames and not inside one.
+        self._stream_lock = threading.Lock()
+        self._silent = False
         self._video_hz = 50.0 if system.upper() == "PAL" else 60.0
         self._poll_dt = 1.0 / self._video_hz
         self._poll: PollThread | None = None
@@ -239,7 +244,9 @@ class AsidScene(VoiceScopeRenderer, Scene):
         # Its queue accepts pushes before the writer thread is armed, so the
         # reader can enqueue from its first pass; setup() arms it.
         if self._use_buffered_player:
-            self._player = AsidRingPlayer(api, system=system, n_chips=1)
+            self._player = AsidRingPlayer(
+                api, system=system, n_chips=1, on_rejoin=self._rejoin_stream
+            )
 
     def _open_port(self):
         self._midi_port, self._opened_port_name = open_input_port(self.port_name, label="AsidScene")
@@ -258,13 +265,16 @@ class AsidScene(VoiceScopeRenderer, Scene):
                 port = self._midi_port = reopen(port)
                 for msg in poll_pending(port, stop) if port is not None else ():
                     if msg.type == "sysex":
-                        self._handle_sysex(msg.data)
+                        with self._stream_lock:
+                            self._handle_sysex(msg.data)
                 if self._port_lost.is_set():
                     self._port_lost.clear()
-                    self._gate_off_all_voices()
+                    with self._stream_lock:
+                        self._gate_off_all_voices()
                 now = time.time()
                 if self._pending_flush and now - last_flush >= _FLUSH_INTERVAL_S:
-                    self._flush_to_sid()
+                    with self._stream_lock:
+                        self._flush_to_sid()
                     last_flush = now
                 # A 0x31 inside the retune window is latched, not dropped, so
                 # this loop is what applies it once the window opens.
@@ -329,9 +339,9 @@ class AsidScene(VoiceScopeRenderer, Scene):
     def _handle_sysex(self, data) -> None:
         """Decode one ASID SysEx message and fold it into the pending state.
 
-        Runs on the reader thread. The per-chip register shadows + frame
-        accumulators are only ever touched here (single-threaded), so they need
-        no lock; the emulators (shared with the render + envelope threads) are
+        Runs on the reader thread, under `_stream_lock`, which is what a freeze
+        on the render thread takes to read the per-chip register shadows and
+        frame accumulators; the emulators (shared with the render + envelope threads) are
         guarded in _flush_to_sid / _emit_buffered_frame."""
         update = asid.decode(data, recipe_log=self._recipe_log)
         if update is None:
@@ -476,7 +486,7 @@ class AsidScene(VoiceScopeRenderer, Scene):
                     continue
                 base = self._chip_addresses[chip]
                 ctrl_first = self._frame_ctrl_first.get(chip, {})
-                all_ops.extend(serialize_frame(regs, ctrl_first, base, self._recipe))
+                all_ops.extend(self._frame_ops(regs, ctrl_first, base, self._recipe))
                 retrigger = None
                 if ctrl_first:
                     mask = [False] * SID.N_VOICES
@@ -503,6 +513,32 @@ class AsidScene(VoiceScopeRenderer, Scene):
             self._frame_regs.clear()
             self._frame_ctrl_first.clear()
         self._frame_has_data = bool(self._frame_regs)
+
+    def _frame_ops(
+        self,
+        regs: dict[int, int],
+        ctrl_first: dict[int, int],
+        base: int,
+        recipe: list[tuple[int, int]] | None = None,
+    ) -> list[tuple[int, int, int]]:
+        if self._silent:
+            regs = {offset: silenced(offset, value) for offset, value in regs.items()}
+            ctrl_first = {
+                voice: silenced(voice * SID.BYTES_PER_VOICE + SID.OFF_CONTROL, value)
+                for voice, value in ctrl_first.items()
+            }
+        return serialize_frame(regs, ctrl_first, base, recipe)
+
+    def _image_slot(self, player: AsidRingPlayer) -> bytes:
+        """Every register of every active chip, as one ring slot."""
+        ops: list[tuple[int, int, int]] = []
+        for base, shadow in self._active_images():
+            ops.extend(self._frame_ops(dict(enumerate(shadow)), {}, base))
+        return pack_slot(ops, player.slot_size, truncation_log=self._truncation_log)
+
+    def _active_images(self) -> list[tuple[int, bytearray]]:
+        active = self._chip_addresses[: self._active_chips]
+        return list(zip(active, self._sid_shadows, strict=False))
 
     def _fit_to_frame_budget(
         self, ops: list[tuple[int, int, int]], player: AsidRingPlayer
@@ -554,17 +590,52 @@ class AsidScene(VoiceScopeRenderer, Scene):
             retrigger: tuple[bool, ...] | None = None
             if ctrl_first:
                 for voice, fval in ctrl_first.items():
-                    addr = base + voice * SID.BYTES_PER_VOICE + SID.OFF_CONTROL
-                    self.api.write_memory(f"{addr:04X}", f"{fval & 0xFF:02X}")
+                    offset = voice * SID.BYTES_PER_VOICE + SID.OFF_CONTROL
+                    heard = silenced(offset, fval) if self._silent else fval & 0xFF
+                    self.api.write_memory(f"{base + offset:04X}", f"{heard:02X}")
                 mask = [False] * SID.N_VOICES
                 for voice in ctrl_first:
                     mask[voice] = True
                 retrigger = tuple(mask)
-            self.api.write_regs(f"{base:04X}", *shadow)
+            self._write_image(base, shadow)
             with self._reg_lock:
                 self._emulators[chip].update_registers(bytes(shadow), retrigger=retrigger)
         self._dirty_chips -= flushed
         self._pending_flush = bool(self._dirty_chips) or bool(self._pending_ctrl_first)
+
+    def _write_image(self, base: int, shadow: bytearray) -> None:
+        self.api.write_regs(f"{base:04X}", *(silenced_run(0, shadow) if self._silent else shadow))
+
+    def freeze(self) -> bool:
+        """Cut the sound and leave everything else running: the reader keeps
+        decoding the stream, and a buffered player keeps playing its ring, so
+        neither path has anything to catch up on afterwards."""
+        with self._stream_lock:
+            self._silent = True
+            for base, shadow in self._active_images():
+                self._write_image(base, shadow)
+            if self._player is not None:
+                self._player.cut_to(self._image_slot(self._player))
+        return True
+
+    def unfreeze(self, held_s: float) -> None:
+        """Let the stream be heard from where it has got to. A buffered player
+        sounds one ring lead later, in order with the frames still ahead of it."""
+        self.start_time += held_s
+        with self._stream_lock:
+            self._silent = False
+            if self._player is not None:
+                self._player.push_frame(self._image_slot(self._player))
+            else:
+                for base, shadow in self._active_images():
+                    self._write_image(base, shadow)
+
+    def _rejoin_stream(self) -> None:
+        """Queue one image of where the stream has got to, in place of the frames
+        still queued: they are deltas, and useless once any before them is lost."""
+        with self._stream_lock:
+            if self._player is not None:
+                self._player.replace_queue(self._image_slot(self._player))
 
     def _reconfigure_chips(self, n: int) -> None:
         """Grow the active SID map to `n` chips: configure the U64 address map
@@ -618,6 +689,8 @@ class AsidScene(VoiceScopeRenderer, Scene):
         # playlist retires a scene that keeps raising.
         self._set_window_count(sid_map.n)
         self._active_chips = sid_map.n
+        # The re-init dropped the frames not yet played, a resume's image included.
+        self._rejoin_stream()
         self._apply_sid_mixer(sid_map)
         self.api.invalidate_cache()
         self._apply_vic_hires_bank()
@@ -735,6 +808,7 @@ class AsidScene(VoiceScopeRenderer, Scene):
         self._chip_addresses = [SID.BASE]
         self._max_chip_seen = 0
         self._set_window_count(1)
+        self._silent = False
         self._reset_stream_state()
         if self._multi_sid:
             self._socket_models = detect_socket_models(self.api)

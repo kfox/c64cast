@@ -24,10 +24,12 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).parent))
 from _fakes import (  # noqa: E402
     FakeAPI,
+    FakeTime,
     frozen_throttle,
     frozen_throttles,
     lose_reu_writes_to,
     lose_writes_to,
+    wait_for,
 )
 
 from c64cast.hw.backend import C64Backend  # noqa: E402
@@ -890,6 +892,102 @@ class ArmGateTest(unittest.TestCase):
         self.assertNotIn("0314", fake.regs)
 
 
+class CutTest(unittest.TestCase):
+    """`cut_to` replaces what is queued and unplayed, for a pause."""
+
+    def _armed(self) -> tuple[ap.AsidRingPlayer, Any, list[str]]:
+        """A player well into its ring, and the order its cut does things in."""
+        api, fake = _fake_backend()
+        p = ap.AsidRingPlayer(api, system="NTSC", n_chips=1)
+        p._recompute_lead()
+        p._armed = True
+        p._consumed_base, p._write_pos = 100, 118
+        self.addCleanup(setattr, p, "_armed", False)
+        events: list[str] = []
+        vector = {ap.KERNAL.IRQ_HANDLER: "unhook", ap.HANDLER_ADDR: "hook"}
+        write_regs, write_memory, reu_write = fake.write_regs, fake.write_memory, fake.reu_write
+
+        def log_regs(addr, lo, hi):
+            events.append(vector[hi << 8 | lo] if addr == "0314" else addr)
+            return write_regs(addr, lo, hi)
+
+        def log_memory(addr, data):
+            events.append("rewind" if addr == f"{ap.TRACKER_ADDR:04X}" else addr)
+            return write_memory(addr, data)
+
+        def log_reu(offset, data):
+            events.append("slots")
+            return reu_write(offset, data)
+
+        fake.write_regs, fake.write_memory, fake.reu_write = log_regs, log_memory, log_reu
+        patcher = mock.patch.object(
+            ap, "time", FakeTime(monotonic=50.0, sleep=lambda s: events.append(f"wait {s:.3f}"))
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return p, fake, events
+
+    def _slot(self, p, n: int) -> bytes:
+        return bytes([n]) + bytes(p.slot_size - 1)
+
+    def test_it_restarts_the_c64_on_the_slot(self):
+        p, fake, events = self._armed()
+        for _ in range(3):
+            p.push_frame(self._slot(p, 5))
+        cut = self._slot(p, 9)
+        p.cut_to(cut)
+        self.assertTrue(p._write_cut())
+        holds = ap.hold_slot(p.slot_size) * (p._lead_target - 1)
+        *cleared, restart = fake.socket_dma.reuwrites
+        self.assertEqual(restart, (ap.RING_BASE, cut + holds))
+        self.assertEqual(b"".join(data for _, data in cleared), bytes(ap.RING_SLOTS * p.slot_size))
+        self.assertEqual(
+            events, ["unhook", "wait 0.033", "rewind", *["slots"] * len(cleared), "slots", "hook"]
+        )
+        self.assertEqual((p._read_head(), p._write_pos), (0, p._lead_target))
+        self.assertTrue(p._q.empty(), "a frame from before the cut is still queued")
+        self.assertFalse(p._write_cut(), "a cut is written once")
+
+    def test_a_refused_step_is_tried_again_before_the_ring_restarts(self):
+        for refused in ("write_regs", "write_memory", "reu_write"):
+            with self.subTest(refused=refused):
+                p, fake, _ = self._armed()
+                p.cut_to(self._slot(p, 9))
+                with mock.patch.object(fake, refused, side_effect=OSError):
+                    self.assertFalse(p._write_cut())
+                self.assertEqual(fake.socket_dma.reuwrites, [])
+                self.assertTrue(p._write_cut())
+
+    def test_before_arming_the_slot_replaces_the_prebuffer(self):
+        api, fake = _fake_backend()
+        p = ap.AsidRingPlayer(api, system="NTSC", n_chips=1)
+        p._prebuffer_target = 2
+        p.push_frame(self._slot(p, 5))
+        cut, after = self._slot(p, 9), self._slot(p, 6)
+        p.cut_to(cut)
+        p.push_frame(after)
+        self.assertTrue(p._try_arm())
+        self.assertEqual(fake.socket_dma.reuwrites, [(ap.RING_BASE, cut + after)])
+
+    def test_a_cut_does_not_outlive_the_layout_it_was_packed_for(self):
+        p, _, _ = self._armed()
+        p.cut_to(self._slot(p, 9))
+        p._set_layout(2)
+        self.assertFalse(p._write_cut())
+
+    def test_the_running_writer_plays_it(self):
+        api, fake = _fake_backend()
+        p = ap.AsidRingPlayer(api, system="NTSC", n_chips=1, prebuffer_seconds=0.0)
+        p.push_frame(ap.hold_slot(p.slot_size))
+        p.start(60.0)
+        self.addCleanup(p.stop)
+        cut = self._slot(p, 9)
+        p.cut_to(cut)
+        self.assertTrue(
+            wait_for(lambda: any(cut in payload for _, payload in list(fake.socket_dma.reuwrites)))
+        )
+
+
 class BringUpTeardownTest(unittest.TestCase):
     def _player(self, system="NTSC", **kw):
         api, fake = _fake_backend()
@@ -1296,6 +1394,118 @@ class BringUpTeardownTest(unittest.TestCase):
         self.assertGreater(p._underrun_pads, 0, "the pad branch never ran")
         # ~3 paced against this 1 ms link; unpaced it was ~200, i.e. flat out.
         self.assertLess(pad_writes, 30, f"{pad_writes} pad writes in 0.2 s")
+
+    def _run_on_a_slow_link(self) -> tuple[ap.AsidRingPlayer, Any, list[float]]:
+        """A 16x player, and the delays its next ring writes each take before
+        the link settles to 5 ms a write."""
+        api, fake = _fake_backend()
+        direct = fake.reu_write
+        delays: list[float] = []
+
+        def slow_reu_write(offset, data):
+            time.sleep(delays.pop() if delays else 0.005)
+            direct(offset, data)
+
+        fake.reu_write = slow_reu_write
+        p = ap.AsidRingPlayer(api, system="NTSC", n_chips=1, prebuffer_seconds=0.0)
+        p.push_frame(ap.hold_slot(p.slot_size))
+        p.start(960.0)
+        self.addCleanup(p.stop)
+        return p, fake, delays
+
+    def _assert_lands_ahead_of_the_read_head(self, p, fake, frame: bytes) -> None:
+        def landed_at() -> int | None:
+            for offset, payload in reversed(list(fake.socket_dma.reuwrites)):
+                at = payload.find(frame)
+                if at >= 0:
+                    return (offset - ap.RING_BASE + at) // p.slot_size
+            return None
+
+        self.assertTrue(wait_for(lambda: landed_at() is not None))
+        slot = landed_at()
+        assert slot is not None
+        ahead = (slot - p._read_head()) % ap.RING_SLOTS
+        self.assertLessEqual(ahead, 2 * p._lead_panic, "landed behind the read head")
+
+    # A frame written behind the read head plays a whole ring lap later, and the
+    # C64 replays the previous lap until then.
+
+    def test_a_frame_after_a_quiet_spell_lands_ahead_of_the_read_head(self):
+        p, fake, _ = self._run_on_a_slow_link()
+        time.sleep(0.6)
+        frame = bytes([7]) + bytes(p.slot_size - 1)
+        p.push_frame(frame)
+        self._assert_lands_ahead_of_the_read_head(p, fake, frame)
+
+    def test_a_quiet_host_never_lets_the_c64_past_the_holds(self):
+        api, fake = _fake_backend()
+        now = [100.0]
+        stop = threading.Event()
+
+        def spend(seconds: float) -> None:
+            now[0] += seconds
+            if now[0] > 105.0:
+                stop.set()
+
+        def monotonic() -> float:
+            spend(0.0005)
+            return now[0]
+
+        fake.reu_write = lambda offset, data: spend(0.005)
+        p = ap.AsidRingPlayer(api, system="NTSC", n_chips=1)
+        p._take_slot = lambda timeout=0.0: spend(timeout)  # type: ignore[method-assign]
+        with mock.patch.object(ap, "time", FakeTime(monotonic=monotonic, sleep=spend)):
+            p._recompute_lead()
+            p._armed = True
+            p._rate_anchor = now[0]
+            p._write_pos = p._lead_target
+            p._writer_loop(stop)
+        assert p._lead_min is not None
+        self.assertGreater(p._lead_min, p._lead_panic // 4)
+
+    def test_a_stall_that_ends_as_the_lead_runs_out_does_not_lose_the_next_frame(self):
+        for rate in (15.0, 60.0, 960.0):
+            with self.subTest(rate=rate):
+                api, fake = _fake_backend()
+                now = [100.0]
+                stop = threading.Event()
+                p = ap.AsidRingPlayer(api, system="NTSC", n_chips=1)
+                frame = bytes([7]) + bytes(p.slot_size - 1)
+                ahead: list[int] = []
+
+                def spend(seconds: float, now=now) -> None:
+                    now[0] += seconds
+
+                def slow_reu_write(
+                    offset, data, p=p, frame=frame, ahead=ahead, stop=stop, spend=spend
+                ) -> None:
+                    spend(0.005)
+                    at = data.find(frame)
+                    if at >= 0:
+                        slot = (offset - ap.RING_BASE + at) // p.slot_size
+                        ahead.append(slot - p._read_head())
+                        stop.set()
+
+                fake.reu_write = slow_reu_write
+                p._rate = rate
+                p._recompute_lead()
+                p._armed = True
+                p._write_pos = 10
+                # The C64 reads slot 10 one millisecond from now.
+                p._rate_anchor = now[0] - (11 / rate - 0.001)
+                p.push_frame(frame)
+                clock = FakeTime(monotonic=lambda now=now: now[0], sleep=spend)
+                with mock.patch.object(ap, "time", clock):
+                    p._writer_loop(stop)
+                self.assertGreaterEqual(ahead[0], 0, "landed behind the read head")
+
+    def test_a_frame_queued_behind_a_link_stall_lands_ahead_of_the_read_head(self):
+        p, fake, delays = self._run_on_a_slow_link()
+        delays.append(0.4)
+        self.assertTrue(wait_for(lambda: not delays))
+        frame = bytes([7]) + bytes(p.slot_size - 1)
+        p.push_frame(frame)
+        self._assert_lands_ahead_of_the_read_head(p, fake, frame)
 
     def test_reinit_keeps_the_writer_object_so_a_duplicate_is_refused(self):
         # PollThread's "already running" guard lives on the object: discarding it
