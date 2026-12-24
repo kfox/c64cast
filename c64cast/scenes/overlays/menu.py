@@ -14,7 +14,8 @@ auto-derived (it calls the display-mode live setters factored out of
 
 Rendering is mode-dispatched:
   * petscii/blank — screen codes to $0400 + color nibbles to $D800.
-  * hires/mhires (single-buffer) — bitmap glyphs via `bitmap_text`.
+  * hires/mhires (host DMA) — bitmap glyphs via `bitmap_text`, into the bank a
+    page flip shows.
 REU-staged bitmap scenes are skipped for the panel glyphs (the live preview
 still applies through the staged path); see `_render`.
 
@@ -31,7 +32,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from c64cast.app import introspect
 from c64cast.hw.c64 import KEYBUF, SCREEN, RegionID
@@ -42,6 +43,7 @@ from . import Overlay, ascii_to_screen
 if TYPE_CHECKING:
     from c64cast.hw.backend import C64Backend
     from c64cast.scenes.scenes import Scene
+    from c64cast.video.modes.bitmap import BitmapDisplayMode
 
 log = logging.getLogger("c64cast.menu")
 
@@ -222,6 +224,7 @@ class MenuOverlay(Overlay):
         self.save_fn = save_fn
         self.log = logger or log
         mode = getattr(scene, "display_mode", None)
+        self._mode = mode
         self._is_bitmap = getattr(mode, "name", None) in _BITMAP_DISPLAYS
         self._staged = bool(getattr(mode, "use_reu_staged", False))
         self._glyphs = bitmap_text.load_glyphs() if self._is_bitmap else None
@@ -336,20 +339,22 @@ class MenuOverlay(Overlay):
         self, api: C64Backend, cell_row: int, idx: int, text: str, fg: int
     ) -> None:
         assert self._glyphs is not None
-        # Force the repaint over the scene's per-frame bitmap redraw, as in
-        # _paint_char_row.
-        api.invalidate_region(RegionID.MENU_ROW_BITMAP + idx)
-        api.invalidate_region(RegionID.MENU_ROW_SCREEN + idx)
-        bitmap_text.paint_text_row(
-            api,
-            self._glyphs,
-            cell_row=cell_row,
-            text=text,
-            fg=fg,
-            bg=_PANEL_BG,
-            col=_PANEL_COL,
-            bitmap_base=SCREEN.BITMAP,
-            screen_base=SCREEN.RAM,
-            bitmap_region_id=RegionID.MENU_ROW_BITMAP + idx,
-            screen_region_id=RegionID.MENU_ROW_SCREEN + idx,
-        )
+        bitmap_base, screen_bases = cast("BitmapDisplayMode", self._mode).shown_pages()
+        for screen_base in screen_bases:
+            # Force the repaint over the scene's per-frame bitmap redraw, as in
+            # _paint_char_row.
+            api.invalidate_region(RegionID.MENU_ROW_BITMAP + idx)
+            api.invalidate_region(RegionID.MENU_ROW_SCREEN + idx)
+            bitmap_text.paint_text_row(
+                api,
+                self._glyphs,
+                cell_row=cell_row,
+                text=text,
+                fg=fg,
+                bg=_PANEL_BG,
+                col=_PANEL_COL,
+                bitmap_base=bitmap_base,
+                screen_base=screen_base,
+                bitmap_region_id=RegionID.MENU_ROW_BITMAP + idx,
+                screen_region_id=RegionID.MENU_ROW_SCREEN + idx,
+            )

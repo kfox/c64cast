@@ -212,7 +212,7 @@
         },
         "auto_reu": {
           "type": "boolean",
-          "description": "Auto-enable + size the U64 REU (live, volatile, restored at teardown) for runs that hard-require it ([audio].use_reu_pump or explicit [video].use_reu_staged = true). Removes the manual F2 enable step. false = manage the REU yourself. No effect on no-REU backends or under --skip-probe.",
+          "description": "Auto-enable + size (16 MB) the U64 REU (live, volatile, restored at teardown) for runs that hard-require it, such as [audio].use_reu_pump, sampler audio or an explicit [video].use_reu_staged = true. For bitmap scenes under use_reu_staged = \"auto\", grows an REU that is already on but never turns one on. false = manage the REU yourself. No effect on no-REU backends or under --skip-probe.",
           "default": true
         },
         "sid_model": {
@@ -256,7 +256,7 @@
             "boolean",
             "string"
           ],
-          "description": "REU bank-swap double-buffer for video push. \"auto\" (default) stages bitmap modes (hires/mhires) and dmcm when the startup probe finds the U64's REU enabled, leaving char modes on the cheaper host-DMA path; true forces it on for every mode, false off. auto silently falls back to host-DMA when REU isn't confirmed. With [audio].use_reu_pump on, petscii and blank scenes stay on host-DMA even when true (logged): their REU push and the audio pump would both drive the REU controller.",
+          "description": "REU bank-swap double-buffer for video push. \"auto\" (default) stages bitmap modes (hires/mhires) and dmcm when the startup probe finds an REU large enough (16 MB on an Ultimate, see [ultimate64].auto_reu), leaving char modes on the cheaper host-DMA path; true turns it on for every mode, false off. Both auto and true fall back to host-DMA, with a log line, when the REU is off or too small. With [audio].use_reu_pump on, petscii and blank scenes stay on host-DMA even when true (logged): their REU push and the audio pump would both drive the REU controller.",
           "default": "auto"
         },
         "double_buffer": {
@@ -264,7 +264,7 @@
             "boolean",
             "string"
           ],
-          "description": "Host-DMA double-buffer (page flip) for tear-free bitmap video where REU staging can't help. \"auto\" (default) enables it for bitmap modes (hires/mhires) and dmcm when REU staging is off and the backend has no REU (e.g. TeensyROM). true forces it on for bitmap modes, false off; gated off when the REU mic pump is active (shared $0314). Independent of [video].use_reu_staged (the REU path).",
+          "description": "Host-DMA double-buffer (page flip) for tear-free bitmap video where REU staging is off. \"auto\" (default) enables it there for bitmap modes (hires/mhires) and dmcm on any backend. true forces it on for bitmap modes, false off; gated off when the REU audio pump is active or a SID tune plays (shared $0314), and by [video].use_reu_staged, which flips the same banks.",
           "default": "auto"
         },
         "setup_progress_bar": {
@@ -2915,7 +2915,7 @@
           },
           "asid_buffered_player": {
             "type": "string",
-            "description": "Cycle-accurate buffered playback: consume ASID frames on a C64-side REU ring player (CIA #1 Timer A IRQ) instead of coalescing block writes on the host. Fixes dropped frames on multispeed tunes (0x31 up to 16x) \u2014 arps/vibrato/hard restarts survive \u2014 and honors the 0x30 write-order/wait recipe. U64 only (needs a bus-clean REU): 'auto' = on when the backend has an REU, else the coalesced path; 'on' = force it (warns + falls back on a no-REU backend); 'off' = always coalesce.",
+            "description": "Cycle-accurate buffered playback: consume ASID frames on a C64-side REU ring player (CIA #1 Timer A IRQ) instead of coalescing block writes on the host. Fixes dropped frames on multispeed tunes (0x31 up to 16x) \u2014 arps/vibrato/hard restarts survive \u2014 and honors the 0x30 write-order/wait recipe. Needs a bus-clean REU, on an Ultimate or a TeensyROM+ running REU emulation: 'auto' = on when the REU holds the ring (4 MB or more on an Ultimate), else the coalesced path; 'on' = the same, with a warning when it falls back; 'off' = always coalesce.",
             "enum": [
               "auto",
               "on",

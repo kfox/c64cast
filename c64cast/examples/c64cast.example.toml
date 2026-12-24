@@ -242,9 +242,12 @@ dma_port = 64                       # TCP port for the Ultimate DMA Service
 auto_reu = true                     # auto-enable + size (16 MB) the U64 REU,
                                     # live + volatile (reverts on power-cycle,
                                     # restored at teardown), for runs that
-                                    # hard-require it ([audio].use_reu_pump or
-                                    # explicit [video].use_reu_staged = true).
-                                    # Removes the manual F2 enable step. false =
+                                    # hard-require it ([audio].use_reu_pump,
+                                    # sampler audio, or an explicit
+                                    # [video].use_reu_staged = true). For
+                                    # bitmap scenes under use_reu_staged =
+                                    # "auto" it grows an REU that is already
+                                    # on, but never turns one on. false =
                                     # manage the REU yourself. No effect without
                                     # an REU (TeensyROM) or under --skip-probe.
 sid_model = "auto"                  # auto | 6581 | 8580 | off — match a .sid
@@ -311,21 +314,25 @@ use_reu_staged = "auto"             # REU-staged video push. Tri-state:
                                     # true | false | "auto" (default).
                                     #   "auto" stages BITMAP modes
                                     #     (hires/hires_edges/mhires) when the
-                                    #     startup probe finds the U64's REU
-                                    #     Enabled — the double-buffer kills the
-                                    #     whole-screen tearing on scene cuts.
+                                    #     startup probe finds an REU large
+                                    #     enough (16 MB on an Ultimate; see
+                                    #     auto_reu) — the double-buffer kills
+                                    #     the whole-screen tearing on scene cuts.
                                     #     Char modes (petscii/blank) stay on
                                     #     host-DMA under auto (their delta cache
                                     #     makes staging a net regression), and
                                     #     auto falls back to host-DMA entirely
                                     #     when REU isn't confirmed (--skip-probe,
-                                    #     REU disabled, or a no-REU backend) so
-                                    #     video never silently freezes.
+                                    #     REU disabled or too small, or a
+                                    #     no-REU backend) so video never
+                                    #     silently freezes.
                                     #   true forces staging on for every mode
                                     #     but petscii/blank while
                                     #     [audio].use_reu_pump is on (they stay
                                     #     on host-DMA and log a warning — see
-                                    #     Caveats); false forces it off
+                                    #     Caveats), and falls back to host-DMA
+                                    #     with a warning when the REU is off or
+                                    #     too small; false forces it off
                                     #     everywhere.
                                     # Two pipelines, picked by the scene's
                                     # display mode:
@@ -378,14 +385,13 @@ use_reu_staged = "auto"             # REU-staged video push. Tri-state:
                                     #     touches shared $D800, after the
                                     #     flip and ahead of the raster.
                                     #   * mcm silently ignores the flag.
-                                    #   * Requires REU enabled on the U64 (F2
-                                    #     → C64 and Cartridge Settings → RAM
-                                    #     Expansion Unit: Enabled).
+                                    #   * Requires a 16 MB REU enabled on the
+                                    #     U64 (F2 → C64 and Cartridge Settings →
+                                    #     RAM Expansion Unit: Enabled, REU
+                                    #     Size: 16 MB).
 double_buffer = "auto"              # Host-DMA double-buffer (page flip) for
-                                    # tear-free bitmap video on backends WITHOUT
-                                    # a usable REU — the TeensyROM, whose slow
-                                    # cycle-clean bus DMA tears a single-buffered
-                                    # mhires frame (the per-cell "sparkle").
+                                    # tear-free bitmap video where use_reu_staged
+                                    # is off or has no usable REU.
                                     # The host writes each frame's bitmap+screen
                                     # into the OFF-screen VIC bank, then a tiny
                                     # raster IRQ flips $DD00 at vblank — so the
@@ -395,20 +401,17 @@ double_buffer = "auto"              # Host-DMA double-buffer (page flip) for
                                     #   "auto" enables it for bitmap modes
                                     #     (hires/mhires) and dmcm when use_reu_staged is
                                     #     NOT active (mutually exclusive — both
-                                    #     flip $DD00) AND the backend has no REU
-                                    #     at all (e.g. TeensyROM — its only
-                                    #     tear-free path). Bitmap video on a REU
-                                    #     backend stays on the REU path (the
-                                    #     better option there).
+                                    #     flip $DD00), on any backend.
                                     #   true forces it on for bitmap modes (any
                                     #     backend); false off. Gated off when the
-                                    #     REU mic pump is active (shared $0314).
+                                    #     REU audio pump is active or a SID tune
+                                    #     plays (shared $0314).
                                     # Residual: mhires color RAM ($D800) is not
                                     # VIC-banked, so the c3 slot still tears;
                                     # bitmap+screen go
                                     # tear-free. Hires (no color RAM) and static-
                                     # palette mhires (cheap/grayscale) are fully
-                                    # tear-free. Independent of use_reu_staged.
+                                    # tear-free.
 setup_progress_bar = true           # Diagonal-striped bar along screen row 22
                                     # while a video scene buffers (container
                                     # open, color pre-scan, audio encode, REU

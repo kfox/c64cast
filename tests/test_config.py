@@ -417,7 +417,7 @@ class HostSidChipsConfigTest(unittest.TestCase):
 
 
 class DoubleBufferTest(unittest.TestCase):
-    """[video].double_buffer — the host-DMA page-flip path for no-REU backends."""
+    """[video].double_buffer — the host-DMA page flip for bitmaps not staged in an REU."""
 
     def _load(self, toml):
         with tempfile.NamedTemporaryFile("w", suffix=".toml", delete=False) as f:
@@ -431,21 +431,17 @@ class DoubleBufferTest(unittest.TestCase):
     def test_default_is_auto(self):
         self.assertEqual(cfgmod.VideoCfg().double_buffer, "auto")
 
-    def test_auto_enables_on_no_reu_bitmap_only(self):
+    def test_auto_flips_every_bitmap_mode_that_is_not_staged(self):
         r = scene_factory.resolve_double_buffer
-        # No-REU backend (TeensyROM), bitmap, REU staging off → auto enables.
-        self.assertTrue(r("auto", "mhires", use_reu_staged=False, backend_supports_reu=False))
-        self.assertTrue(r("auto", "hires", use_reu_staged=False, backend_supports_reu=False))
+        self.assertTrue(r("auto", "mhires", use_reu_staged=False))
+        self.assertTrue(r("auto", "hires", use_reu_staged=False))
         # Char modes never (no second VIC bank to flip).
-        self.assertFalse(r("auto", "petscii", use_reu_staged=False, backend_supports_reu=False))
+        self.assertFalse(r("auto", "petscii", use_reu_staged=False))
 
-    def test_auto_off_on_reu_backend_and_when_staged(self):
+    def test_auto_off_when_staged(self):
         r = scene_factory.resolve_double_buffer
-        # U64 (has REU), bitmap: auto leaves it off — the REU path
-        # is the better tear-free option there.
-        self.assertFalse(r("auto", "mhires", use_reu_staged=False, backend_supports_reu=True))
         # Mutually exclusive with REU staging (both flip $DD00).
-        self.assertFalse(r("auto", "mhires", use_reu_staged=True, backend_supports_reu=False))
+        self.assertFalse(r("auto", "mhires", use_reu_staged=True))
 
     def test_reu_mic_pump_gates_double_buffer_off(self):
         r = scene_factory.resolve_double_buffer
@@ -456,7 +452,6 @@ class DoubleBufferTest(unittest.TestCase):
                 "auto",
                 "mhires",
                 use_reu_staged=False,
-                backend_supports_reu=False,
                 audio_reu_pump_active=True,
             )
         )
@@ -465,17 +460,16 @@ class DoubleBufferTest(unittest.TestCase):
                 True,
                 "mhires",
                 use_reu_staged=False,
-                backend_supports_reu=True,
                 audio_reu_pump_active=True,
             )
         )
 
     def test_explicit_scoped_to_bitmap_and_loses_to_reu(self):
         r = scene_factory.resolve_double_buffer
-        self.assertTrue(r(True, "mhires", use_reu_staged=False, backend_supports_reu=True))
-        self.assertFalse(r(True, "petscii", use_reu_staged=False, backend_supports_reu=False))
-        self.assertFalse(r(True, "mhires", use_reu_staged=True, backend_supports_reu=False))
-        self.assertFalse(r(False, "mhires", use_reu_staged=False, backend_supports_reu=False))
+        self.assertTrue(r(True, "mhires", use_reu_staged=False))
+        self.assertFalse(r(True, "petscii", use_reu_staged=False))
+        self.assertFalse(r(True, "mhires", use_reu_staged=True))
+        self.assertFalse(r(False, "mhires", use_reu_staged=False))
 
     def test_bad_string_rejected_at_load(self):
         with self.assertRaises(ValueError) as ctx:

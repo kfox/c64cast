@@ -13,6 +13,7 @@ separately by a Tier-2 smoke run against an ASID host, not here.
 
 from __future__ import annotations
 
+import dataclasses
 import sys
 import threading
 import unittest
@@ -685,6 +686,17 @@ class AsidBufferedPlayerTest(unittest.TestCase):
         with self.assertLogs("c64cast.sid.asid_scene", level="WARNING"):
             scene = AsidScene(api, None, buffered_player="on")
         self.assertFalse(scene._use_buffered_player)
+
+    def test_a_reu_that_ends_below_the_ring_flushes_from_the_host(self):
+        from c64cast.hw.backend import ULTIMATE_PROFILE
+        from c64cast.sid.asid_scene import AsidScene
+
+        for size, buffered in ((2 << 20, False), (4 << 20, True)):
+            with self.subTest(size=size):
+                api = FakeAPI()
+                api.profile = dataclasses.replace(ULTIMATE_PROFILE, reu_size_bytes=size)
+                scene = AsidScene(api, None, buffered_player="auto")
+                self.assertIs(scene._use_buffered_player, buffered)
 
     def test_frame_boundary_pushes_a_slot(self):
         scene, _ = self._make()

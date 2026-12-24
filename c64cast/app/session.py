@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from c64cast.audio import dac_curve_resolve
 from c64cast.audio.audio import AUDIO_AVAILABLE, AudioStreamer
+from c64cast.audio.audio_handlers import REU_AUDIO_BASE, REU_AUDIO_REGION_END
 from c64cast.control.keyboard import CommodoreKeyPoller
 from c64cast.control.vision import MediaPipeHandRecognizer, VisionController
 from c64cast.hw import char_rom, hardware_palette, hw_provision
@@ -42,7 +43,7 @@ from c64cast.hw.teensyrom_dma import TRError
 from c64cast.scenes.interstitial import default_factory as interstitial_factory
 from c64cast.scenes.scenes import Scene
 from c64cast.sid.sid_hw_config import restore_sid_config
-from c64cast.video.modes_irq import REU_VIDEO_BITMAP_SPAN, reu_stages_bitmap
+from c64cast.video.modes_irq import reu_bytes_to_stage_bitmap, reu_stages_bitmap
 from c64cast.video.video import WebcamSource
 
 from . import config as cfgmod
@@ -159,70 +160,35 @@ def _log_dma_setup_error(cfg: cfgmod.Config, e: SocketDMAError, *, role: str) ->
 
 
 def _resolve_reu_available(cfg: cfgmod.Config, api: C64Backend) -> bool:
-    """Decide whether [video].use_reu_staged = "auto" should enable REU
-    bank-swap staging for this system, by asking the U64 if its REU is on.
-
-    Returns False (auto → host-DMA everywhere) unless the setting is literally
-    "auto" AND the backend has a REU AND either the link reported its size
-    (the TeensyROM's bring-up, which --skip-probe does not skip) and it holds
-    the staging slots, or a probe is allowed and the firmware reports the REU
-    Enabled. Any uncertainty (explicit setting, --skip-probe,
-    no-REU backend, failed query, REU disabled) degrades to host-DMA so video
-    never silently freezes. Logs the verdict so the chosen path is visible."""
-    if cfg.video.use_reu_staged != "auto":
-        return False  # explicit true/false ignores the probe entirely
-    if not api.profile.supports_reu:
-        return False  # backend (e.g. TeensyROM) has no REU to stage into
-    if api.profile.reu_size_bytes is not None:
-        return _link_reu_stages_bitmap(api.profile)
-    if cfg.debug.skip_probe:
+    """Decide whether [video].use_reu_staged = "auto" stages bitmap scenes
+    through this system's REU: only when the setting is "auto" and the REU's
+    size is known and holds the staging slots. The size comes from the
+    TeensyROM's bring-up, or from `hw_provision.settle_reu` on an Ultimate,
+    which --skip-probe skips. Logs the verdict so the chosen path is visible."""
+    if cfg.video.use_reu_staged != "auto" or not api.profile.supports_reu:
+        return False
+    size = api.profile.reu_size_bytes
+    if size is None:
         log.info(
             "[video].use_reu_staged = auto, but --skip-probe is set — "
-            "keeping video on the host-DMA path (REU undetected)."
+            "keeping video on the host-DMA path (REU size unknown)."
         )
         return False
-
-    enabled = hw_provision.reu_is_enabled(api)
-    if enabled:
-        log.info(
-            "[video].use_reu_staged = auto: U64 REU is enabled — "
-            "double-buffering bitmap (hires/mhires) scenes via REU "
-            "bank-swap; char modes stay on host-DMA."
-        )
-        return True
-    if enabled is None:
-        log.warning(
-            "[video].use_reu_staged = auto: could not read the U64 REU "
-            "state — keeping video on the host-DMA path."
-        )
-    else:
-        log.info(
-            "[video].use_reu_staged = auto: U64 REU is disabled — "
-            "keeping video on the host-DMA path (enable it at F2 -> C64 "
-            "and Cartridge Settings -> RAM Expansion Unit to "
-            "double-buffer bitmap scenes)."
-        )
-    return False
-
-
-def _link_reu_stages_bitmap(profile: HardwareProfile) -> bool:
-    """For a REU whose size the link reported (the TeensyROM's, found running
-    by `run_basic_clear_loop`): whether it holds the bitmap staging slots."""
-    if reu_stages_bitmap(profile):
+    if reu_stages_bitmap(api.profile):
         log.info(
             "[video].use_reu_staged = auto: %s REU (%d KiB) is running — "
             "double-buffering bitmap (hires/mhires) scenes via REU bank-swap; "
             "char modes stay on host-DMA.",
-            profile.name,
-            (profile.reu_size_bytes or 0) >> 10,
+            api.profile.name,
+            size >> 10,
         )
         return True
     log.info(
         "[video].use_reu_staged = auto: the %d KiB %s REU is smaller than the "
         "%d KiB the bitmap staging slots need — keeping video on the host-DMA path.",
-        (profile.reu_size_bytes or 0) >> 10,
-        profile.name,
-        REU_VIDEO_BITMAP_SPAN >> 10,
+        size >> 10,
+        api.profile.name,
+        reu_bytes_to_stage_bitmap(api.profile) >> 10,
     )
     return False
 
@@ -293,22 +259,40 @@ def _coerce_reu_for_backend(cfg: cfgmod.Config, api: C64Backend) -> None:
     _coerce_reu_staged_for_backend(cfg, api)
 
 
+def _describe_reu(profile: HardwareProfile) -> str:
+    if profile.reu_size_bytes is None:
+        return "is off or could not be read"
+    return f"has {profile.reu_size_bytes >> 10} KiB"
+
+
 def _coerce_reu_pump_for_backend(cfg: cfgmod.Config, api: C64Backend) -> None:
     """Turn `[audio].use_reu_pump` off (in place — config dataclasses are
-    mutable) where the backend has no REU, or one whose registers the host
-    cannot program: the pump's bring-up sets its first transfer up over host
-    DMA, and the TeensyROM's REU emulation never sees those writes. The
-    host-DMA NMI DAC path is used instead. Runs before the audio streamer is
-    built, so it reads capabilities that do not wait on the bring-up."""
-    if not cfg.audio.use_reu_pump or api.profile.reu_host_rec:
+    mutable) where the pump cannot run, for the host-DMA NMI DAC path instead:
+    a REU whose registers the host cannot program (the pump's bring-up sets its
+    first transfer up over host DMA, which the TeensyROM's REU emulation never
+    sees), or one that is off or smaller than the region a track is preloaded
+    into. Runs before the audio streamer is built, so it reads capabilities
+    that do not wait on the bring-up."""
+    if not cfg.audio.use_reu_pump:
         return
-    log.warning(
-        "[audio].use_reu_pump needs REU registers the host can program; the "
-        "%s backend's REU answers only the C64 — using the host-DMA NMI DAC "
-        "path instead",
-        cfg.hardware.backend,
-    )
-    cfg.audio.use_reu_pump = False
+    if not api.profile.reu_host_rec:
+        log.warning(
+            "[audio].use_reu_pump needs REU registers the host can program; the "
+            "%s backend's REU answers only the C64 — using the host-DMA NMI DAC "
+            "path instead",
+            cfg.hardware.backend,
+        )
+    elif not api.profile.reu_holds(REU_AUDIO_BASE, REU_AUDIO_REGION_END):
+        log.warning(
+            "[audio].use_reu_pump needs %d KiB of REU; the %s backend's REU %s — "
+            "using the host-DMA NMI DAC path instead",
+            api.profile.reu_bytes_needed(REU_AUDIO_BASE, REU_AUDIO_REGION_END) >> 10,
+            cfg.hardware.backend,
+            _describe_reu(api.profile),
+        )
+    else:
+        return
+    cfg.override_for_run("audio", "use_reu_pump", False)
 
 
 def _coerce_reu_staged_for_backend(cfg: cfgmod.Config, api: C64Backend) -> None:
@@ -323,30 +307,22 @@ def _coerce_reu_staged_for_backend(cfg: cfgmod.Config, api: C64Backend) -> None:
     after `run_basic_clear_loop`."""
     if cfg.video.use_reu_staged is not True:
         return
-    if not api.profile.supports_reu:
-        log.warning(
-            "[video].use_reu_staged = true needs an REU; the %s backend has "
-            "none — using the host-DMA video path instead",
-            cfg.hardware.backend,
-        )
-        cfg.video.use_reu_staged = False
-    elif not reu_stages_bitmap(api.profile):
+    if not reu_stages_bitmap(api.profile):
         log.warning(
             "[video].use_reu_staged = true needs %d KiB of REU for its staging "
-            "slots; the %s backend's REU has %d KiB — using the host-DMA video "
-            "path instead",
-            REU_VIDEO_BITMAP_SPAN >> 10,
+            "slots; the %s backend's REU %s — using the host-DMA video path instead",
+            reu_bytes_to_stage_bitmap(api.profile) >> 10,
             cfg.hardware.backend,
-            (api.profile.reu_size_bytes or 0) >> 10,
+            _describe_reu(api.profile),
         )
-        cfg.video.use_reu_staged = False
+        cfg.override_for_run("video", "use_reu_staged", False)
     elif not api.profile.reu_host_rec:
         log.info(
             "[video].use_reu_staged = true: the %s backend's REU answers only the "
             "C64, so bitmap modes stage through it and char modes stay on host DMA",
             cfg.hardware.backend,
         )
-        cfg.video.use_reu_staged = "auto"
+        cfg.override_for_run("video", "use_reu_staged", "auto")
 
 
 def _coerce_reu_for_transport(cfg: cfgmod.Config, midi_cfg: cfgmod.MidiControlCfg) -> None:
@@ -394,7 +370,7 @@ def _coerce_reu_for_transport(cfg: cfgmod.Config, midi_cfg: cfgmod.MidiControlCf
             "actions (no seek/splice support) — using the host-DMA NMI DAC "
             "path instead"
         )
-        cfg.audio.use_reu_pump = False
+        cfg.override_for_run("audio", "use_reu_pump", False)
 
 
 def _open_backend(cfg: cfgmod.Config, name: str) -> C64Backend:
@@ -918,15 +894,13 @@ def _provision_stack(
     def release_on_failure(label: str, fn: Callable[[], object]) -> None:
         unwind.callback(release.step, name, label, fn)
 
-    # Drop the REU pump where the backend can't run it, before the AudioStreamer
-    # is built (so the host-DMA NMI DAC is used instead).
-    _coerce_reu_pump_for_backend(cfg, api)
-
-    # Enable + size the U64 REU, live and volatile, for runs that hard-require it.
-    # Before `_resolve_reu_available`, so that probe sees the now-enabled REU;
-    # restored in `teardown_stack`.
+    # Enable or grow the U64 REU, live and volatile, for runs that use it;
+    # restored in `teardown_stack`. Before `settle_reu`, whose read-back is what
+    # the pump check here and the staging decisions below go by.
     reu_restore = hw_provision.provision_reu(api, cfg)
     release_on_failure("REU restore", lambda: hw_provision.restore_reu(api, reu_restore))
+    hw_provision.settle_reu(api, cfg)
+    _coerce_reu_pump_for_backend(cfg, api)
     # Map $DF20 + unmute the Sampler mixer, live and volatile, when a video scene
     # will use it. Before `_resolve_sampler_available`; restored at teardown.
     sampler_restore = hw_provision.provision_sampler(api, cfg)

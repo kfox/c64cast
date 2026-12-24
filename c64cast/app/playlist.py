@@ -1180,6 +1180,7 @@ class Playlist:
 
     def safe_teardown(self, scene: Scene) -> None:
         self.transport.end_toggled_holds()
+        self.menu.close_over(scene)
         # A disabled overlay is torn down too: disabling stops its per-frame
         # work, but what its setup hooked or started (a raster IRQ, a poll
         # thread) is still live until its teardown undoes it.
@@ -1237,7 +1238,7 @@ class Playlist:
 
     def _idle_pace(self, scene: Scene, next_deadline: float) -> float:
         """Pace one frame WITHOUT rendering — holds the current (frozen) frame
-        while the menu is open and idle. Single-buffer VIC RAM retains the last
+        while the menu is open and idle. VIC RAM retains the last
         scene+panel, so skipping the re-render keeps the panel rock-steady;
         events (nav keys, close, pause/skip) are still serviced each loop. The
         deadline advances by one frame_time so cadence resumes cleanly when the

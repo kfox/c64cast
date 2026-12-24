@@ -4,15 +4,19 @@ state machine, live-apply wiring, save flow, and mode-dispatched rendering."""
 from __future__ import annotations
 
 import unittest
+from types import SimpleNamespace
 from typing import cast
 
-from _fakes import FakeAPI
+import numpy as np
+from _fakes import FakeAPI, quiet_logging
 
-from c64cast.app.config import SceneCfg
-from c64cast.hw.backend import C64Backend
+from c64cast.app.config import Config, SceneCfg
+from c64cast.app.playlist import Playlist
+from c64cast.hw.backend import BufferedWriteBackend, C64Backend
 from c64cast.hw.c64 import KEYBUF, SCREEN
 from c64cast.scenes.overlays.menu import MenuItem, MenuOverlay, build_menu_items, can_show_menu
 from c64cast.scenes.scenes import Scene
+from c64cast.video.modes import MultiHiresDisplayMode
 
 
 class BitmapMode:
@@ -29,6 +33,9 @@ class BitmapMode:
         self.palette_mode = v
         self.calls.append(v)
         return f"palette_mode={v}"
+
+    def shown_pages(self):
+        return SCREEN.BITMAP, (SCREEN.RAM,)
 
 
 class PetsciiMode:
@@ -53,6 +60,10 @@ class FakeScene:
         self.overlays: list = []
         self.duration_s = duration_s
         self.target_fps = target_fps
+        self.name = "scene"
+
+    def teardown(self):
+        pass
 
 
 def _api():
@@ -289,6 +300,35 @@ class RenderTest(unittest.TestCase):
         ov.process_frame(cast(C64Backend, api), cast(Scene, scene), 0.0)
         self.assertTrue(any(SCREEN.BITMAP <= a < SCREEN.BITMAP + 8000 for a in api.regions))
 
+    def _painted(self, mode: MultiHiresDisplayMode) -> set[int]:
+        scene = FakeScene(SceneCfg(type="generative", display="mhires", source="plasma"), mode)
+        api = FakeAPI()
+        ov = MenuOverlay(
+            cast(Scene, scene),
+            cast(C64Backend, api),
+            can_save=True,
+            prompt_to_save=True,
+            save_fn=lambda: True,
+        )
+        ov.process_frame(cast(C64Backend, api), cast(Scene, scene), 0.0)
+        # The 1 KB pages the panel wrote, which tell the banks and screens apart.
+        return {addr & 0xFC00 for addr in api.regions}
+
+    def test_page_flipped_scene_gets_the_panel_in_the_bank_it_shows(self):
+        mode = MultiHiresDisplayMode(double_buffer=True)
+        for bank, screen, bitmap in ((0, 0x0400, 0x2000), (1, 0x8400, 0xA000)):
+            with self.subTest(bank=bank):
+                mode._displayed_bank = bank
+                painted = self._painted(mode)
+                self.assertIn(screen, painted)
+                self.assertIn(bitmap, painted)
+                self.assertEqual({page & 0x8000 for page in painted}, {screen & 0x8000})
+
+    def test_flicker_blended_scene_gets_the_panel_on_both_screen_pages(self):
+        mode = MultiHiresDisplayMode(flicker_tolerance="subtle")
+        mode._displayed_bank = 1
+        self.assertLessEqual({0x8400, 0x8C00}, self._painted(mode))
+
     def test_staged_bitmap_skips_panel(self):
         mode = BitmapMode()
         mode.use_reu_staged = True
@@ -354,6 +394,81 @@ class RenderTest(unittest.TestCase):
             self.assertGreaterEqual(
                 api.region_pushes[region], 2, f"region {region} not repainted on frame 2"
             )
+
+
+class PanelLifetimeTest(unittest.TestCase):
+    """The playlist's half of the menu: which scene the panel belongs to and
+    what of it is left on the screen."""
+
+    def _open_over(self, scene, api) -> Playlist:
+        self.enterContext(quiet_logging())
+        pl = Playlist(
+            [cast(Scene, scene)],
+            cast(C64Backend, api),
+            target_fps=30.0,
+            menu_cfg=SimpleNamespace(enabled=True, prompt_to_save=True),
+            config=Config(),
+            config_path="show.toml",
+        )
+        pl.current = cast(Scene, scene)
+        pl.menu_event.set()
+        pl.menu.service()
+        self.assertTrue(pl.menu_active.is_set())
+        return pl
+
+    def test_a_scene_torn_down_under_the_menu_keeps_no_panel(self):
+        scene = FakeScene(SceneCfg(type="slideshow", display="mhires"), BitmapMode())
+        pl = self._open_over(scene, FakeAPI())
+        pl.safe_teardown(cast(Scene, scene))
+        self.assertEqual(scene.overlays, [])
+        self.assertFalse(pl.menu_active.is_set())
+        self.assertIsNone(pl.menu.overlay)
+
+    def test_the_save_prompt_wipes_the_longer_panel_over_a_still_picture(self):
+        class Ram(BufferedWriteBackend):
+            """The real region cache over 64 KB of C64 memory."""
+
+            def __init__(self):
+                super().__init__()
+                self.ram = bytearray(0x10000)
+
+            def _emit(self, addr, payload):
+                self.ram[addr : addr + len(payload)] = payload
+
+            def flush(self):
+                pass
+
+            def close(self):
+                pass
+
+            def format_write_latency(self):
+                return None
+
+        api = Ram()
+        mode = MultiHiresDisplayMode()
+        scene = FakeScene(SceneCfg(type="slideshow", display="mhires"), mode)
+        still = mode.compose(np.zeros((200, 320, 3), dtype=np.uint8))
+
+        def frame():
+            mode.push(cast(C64Backend, api), still)
+            for ov in scene.overlays:
+                ov.process_frame(api, scene, 0.0)
+
+        pl = self._open_over(scene, api)
+        frame()
+        rows_browsing = len(pl.menu.overlay._panel_lines())  # type: ignore[union-attr]
+        pl.nav_queue.append(KEYBUF.CRSR_RIGHT)
+        pl.menu.service()
+        frame()
+        pl.menu_event.set()
+        pl.menu.service()
+        frame()
+        rows_confirming = len(pl.menu.overlay._panel_lines())  # type: ignore[union-attr]
+        self.assertLess(rows_confirming, rows_browsing)
+        below = SCREEN.RAM + (2 + rows_confirming) * SCREEN.W_CHARS
+        end = SCREEN.RAM + (2 + rows_browsing) * SCREEN.W_CHARS
+        screen = still["screen"].tobytes()
+        self.assertEqual(bytes(api.ram[below:end]), screen[below - SCREEN.RAM : end - SCREEN.RAM])
 
 
 if __name__ == "__main__":

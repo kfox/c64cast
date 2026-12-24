@@ -822,14 +822,11 @@ def _validate_scenes(loaded: LoadResult) -> list[Diagnostic]:
                 role = " (follower-only)" if s.follower_only else ""
                 extra = ""
                 if s.type == "asid":
-                    mode = s.asid_buffered_player
                     extra = (
-                        ", buffered ring player (REU)"
-                        if mode in ("auto", "on")
+                        ", buffered ring player when the REU holds its ring"
+                        if s.asid_buffered_player in ("auto", "on")
                         else ", coalesced flush"
                     )
-                    if mode == "auto":
-                        extra += " when REU present"
                 display = resolve_scene_display(s.display, s.type)
                 out.append(
                     Diagnostic(
@@ -2331,7 +2328,8 @@ def _probe_reu_status(name: str, cfg: Config, api: object) -> list[Diagnostic]:
     """If the config wants REU, check the U64's REU setting via REST.
     Returns an empty list when REU isn't requested. Emits:
       * ok    — REU enabled, with the configured size
-      * error — REU disabled (the staged-path opt-ins won't work)
+      * warn  — REU enabled but too small, and [ultimate64].auto_reu is off
+      * error — REU disabled and [ultimate64].auto_reu is off
       * warn  — REST query failed; can't tell either way
     """
     wants, reasons = hw_provision.wants_reu(
@@ -2375,7 +2373,12 @@ def _probe_reu_status(name: str, cfg: Config, api: object) -> list[Diagnostic]:
 
     enabled = section.get(hw_provision.REU_ENABLED_FIELD)
     size = section.get(hw_provision.REU_SIZE_FIELD, "?")
-    if enabled == "Enabled":
+    auto_reu = cfg.ultimate64.auto_reu
+    too_small = (
+        hw_provision.REU_SIZE_BYTES.get(str(size), 0)
+        < hw_provision.REU_SIZE_BYTES[hw_provision.REU_PROVISION_SIZE]
+    )
+    if enabled == "Enabled" and not too_small:
         return [
             Diagnostic(
                 level="ok",
@@ -2384,10 +2387,39 @@ def _probe_reu_status(name: str, cfg: Config, api: object) -> list[Diagnostic]:
                 message=f"REU enabled, size {size} ({reason_str})",
             )
         ]
+    if enabled == "Enabled" and auto_reu:
+        return [
+            Diagnostic(
+                level="ok",
+                category="connectivity",
+                subject=subject,
+                message=(
+                    f"REU enabled, size {size}; [ultimate64].auto_reu will grow it to "
+                    f"{hw_provision.REU_PROVISION_SIZE} live for this run ({reason_str})."
+                ),
+            )
+        ]
+    if enabled == "Enabled":
+        return [
+            Diagnostic(
+                level="warn",
+                category="connectivity",
+                subject=subject,
+                message=(
+                    f"REU enabled, size {size}, with [ultimate64].auto_reu off "
+                    f"({reason_str}). REU-staged video and [audio].use_reu_pump need "
+                    f"{hw_provision.REU_PROVISION_SIZE} and fall back to host DMA."
+                ),
+                hint=(
+                    "Set [ultimate64].auto_reu = true to grow it for the run, or on the "
+                    "U64: F2 Menu -> C64 and Cartridge Settings -> REU Size -> "
+                    f"{hw_provision.REU_PROVISION_SIZE}."
+                ),
+            )
+        ]
     # REU off. With [ultimate64].auto_reu on, the run provisions it live at
     # startup, so this is informational; it is a hard error only for a user who
     # opted out. Reached only on a REST-reachable Ultimate, so supports_reu holds.
-    auto_reu = cfg.ultimate64.auto_reu
     if auto_reu:
         return [
             Diagnostic(
@@ -2412,9 +2444,9 @@ def _probe_reu_status(name: str, cfg: Config, api: object) -> list[Diagnostic]:
             subject=subject,
             message=(
                 f"REU is {enabled!r} but config requests REU ({reason_str}) and "
-                "[ultimate64].auto_reu is off. REU-staged audio/video paths fail "
-                "silently when REU is off: audio plays silence, video stays "
-                "unchanged."
+                "[ultimate64].auto_reu is off. REU-staged video and the REU audio "
+                "pump fall back to host DMA, and the Ultimate Audio sampler plays "
+                "silence."
             ),
             hint=(
                 "Set [ultimate64].auto_reu = true to enable it automatically, or "

@@ -252,24 +252,26 @@ On the video path, `start_for_reu_staged(..., on_progress=)` reports the whole-t
 
 Default `true`, so the REU paths that hard-require it work without the manual F2 enable step.
 
-*When it fires.* Only when the config **hard**-requires the REU: `[audio].use_reu_pump`, an explicit `[video].use_reu_staged = true`, the sampler backend, or a buffered `asid` scene. This is the same `hw_provision.wants_reu` condition the doctor's REU probe checks. The `"auto"` default is deliberately excluded, because it self-heals to the host-DMA double-buffer path, which is also tear-free.
+*When it fires.* Only when the config **hard**-requires the REU: `[audio].use_reu_pump`, an explicit `[video].use_reu_staged = true`, the sampler backend, or a buffered `asid` scene. This is the same `hw_provision.wants_reu` condition the doctor's REU probe checks. The `"auto"` default never turns a disabled REU on, because it falls back to the host-DMA double-buffer path, which is also tear-free. It does grow one that is already on: when a scene would stage a bitmap (`scene_factory.stages_a_bitmap`, which asks the same `resolve_frame_delivery` the scene build does), an REU below 16 MB is sized up, provided its present size is one that can be put back.
 
-*What it does.* `session.build_stack` calls `hw_provision.provision_reu(api, cfg)` after the probe and **before** `_resolve_reu_available`, so that probe sees the now-enabled REU. It enables `"RAM Expansion Unit"` and grows `"REU Size"` to `16 MB` via `api.put_config_item` (`PUT /v1/configs/<cat>/<item>?value=…`, verified live and no-reboot in the firmware's `effectuate_settings`). 16 MB covers every c64cast REU offset — the audio ring near 1 MB, the video staging region near 14 MB — and is both the maximum and FPGA-backed, so it costs nothing.
+*What it does.* `session.build_stack` calls `hw_provision.provision_reu(api, cfg)` after the probe, then `hw_provision.settle_reu`, which reads the settings back into `api.profile` (`supports_reu`, `reu_size_bytes`). What may use the REU follows that read-back, so a refused resize is treated as the small REU it leaves. Provisioning enables `"RAM Expansion Unit"` and grows `"REU Size"` to `16 MB` via `api.put_config_item` (`PUT /v1/configs/<cat>/<item>?value=…`, verified live and no-reboot in the firmware's `effectuate_settings`). 16 MB covers every c64cast REU offset — the audio ring near 1 MB, the video staging region near 14 MB — and is both the maximum and FPGA-backed, so it costs nothing.
 
 *Restoring.* The change is live and **volatile**, never saved to flash, so it reverts on the next power-cycle even if teardown's restore is missed. `teardown_stack` calls `hw_provision.restore_reu` while the REST session is still open to put the originals back; those originals ride on `SystemStack.reu_restore`, which survives SIGHUP and control-plane reloads since they reuse the same `api`.
 
-*When it is skipped.* Backends with no REST config surface (`profile.supports_config`, i.e. TeensyROM, whose REU is set in its own menu); under `--skip-probe`, since we never write config we could not first read back; and when `auto_reu = false`, meaning you manage the REU yourself. It is best-effort throughout — any REST failure logs a warning and leaves the existing doctor/probe degradation in place.
+*When it is skipped.* Backends with no REST config surface (`profile.supports_config`, i.e. TeensyROM, whose REU is set in its own menu); under `--skip-probe`, since we never write config we could not first read back; and when `auto_reu = false`, meaning you manage the REU yourself. It is best-effort throughout — any REST failure logs a warning, and the paths below fall back.
+
+*An REU left too small.* C64-side transfers wrap at the configured size and the host's writes do not ([why](video-color.md#videouse_reu_staged)), so each path the C64 reads back checks that its region fits. Staged video returns to host DMA. `_coerce_reu_pump_for_backend` turns the pump off unless the REU reaches `REU_AUDIO_REGION_END`, the end of the region a track may be preloaded into. A buffered `asid` scene needs its ring to fit, which 4 MB does. The sampler ring is not checked: the FPGA reads it from REU memory by absolute address, without the C64's wrap.
 
 ### `--doctor`: REU enable check
 
 When the config opts into a REU-staged path as a **hard** requirement (`[audio].use_reu_pump`, `[video].use_reu_staged = true`, the sampler backend, or a buffered `asid` scene; the `"auto"` default is excluded, as above), the connectivity probe also GETs `/v1/configs/C64 and Cartridge Settings` to confirm `"RAM Expansion Unit": "Enabled"`.
 
-If it is disabled the severity depends on `auto_reu`:
+If it is disabled or below 16 MB the severity depends on `auto_reu`:
 
 * `auto_reu` on → **ok**, because the run will provision it live.
-* `auto_reu = false` → **error**. Without it the staged paths silently produce silent audio or unchanged video, with no host-side error at all: REUWRITE succeeds and the REU→main DMA simply reads zeroes.
+* `auto_reu = false` → **error** for a disabled REU, since the sampler would play silence, and **warn** for a small one. Staged video and the pump fall back to host DMA in both cases.
 
-The hint points at both `auto_reu` and the F2 menu path. `hw_provision.reu_is_enabled(api)` and `read_reu_config(api)` share one REST query (`fetch_config_section`), and feed session.py's `"auto"` resolution and the provisioner.
+The hint points at both `auto_reu` and the F2 menu path. `read_reu_config(api)` is the one REST query (`fetch_config_section`) behind the provisioner and `settle_reu`.
 
 ### `--doctor`: REST-probe severity
 

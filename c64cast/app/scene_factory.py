@@ -30,7 +30,7 @@ import random
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, fields
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 from urllib.parse import urlsplit, urlunsplit
 
 from c64cast._redact import REDACTED, redact_secrets
@@ -103,7 +103,6 @@ from c64cast.video.modes.base import (
     VIDEO_SHARPEN,
 )
 from c64cast.video.modes.dmcm import DMCM_DITHER
-from c64cast.video.modes_irq import reu_stages_bitmap
 from c64cast.video.palette import (
     CELL_STRATEGIES,
     COLOR_MATCH_MODES,
@@ -233,7 +232,6 @@ def resolve_double_buffer(
     display: str,
     *,
     use_reu_staged: bool,
-    backend_supports_reu: bool = False,
     audio_reu_pump_active: bool = False,
 ) -> bool:
     """Resolve the [video].double_buffer tri-state to a concrete bool for one
@@ -244,17 +242,14 @@ def resolve_double_buffer(
     with REU staging (both drive $DD00), so a resolved use_reu_staged always
     wins.
 
-    "auto" enables it where REU offers no tear-free alternative for the scene:
-    a backend with NO REU at all (the TeensyROM), where single-buffered
-    host-DMA visibly tears. Bitmap video on a REU backend stays untouched (the
-    REU path is the better tear-free option there). Explicit true/false pass through (still
-    scoped to bitmap modes — true on a char mode is a no-op).
+    "auto" enables it wherever REU staging resolved off, since the alternative
+    is a single buffer that visibly tears. Explicit true/false pass through
+    (still scoped to bitmap modes — true on a char mode is a no-op).
 
     Gated off when the scene runs the REU mic pump (audio_reu_pump_active): the
     host-DMA swap installs a plain $0314 raster IRQ (chains to $EA31) and the
     pump owns $0314 too, with no merged dispatcher for this pair (unlike the REU
-    bank-swap path). Two $0314 owners would collide, so we stay single-buffer.
-    Never reached on a no-REU backend — use_reu_pump is coerced off there."""
+    bank-swap path). Two $0314 owners would collide, so we stay single-buffer."""
     if display not in _REU_BITMAP_MODES:
         return False
     if use_reu_staged:
@@ -262,7 +257,7 @@ def resolve_double_buffer(
     if audio_reu_pump_active:
         return False
     if isinstance(setting, str):  # "auto"
-        return not backend_supports_reu
+        return True
     return bool(setting)
 
 
@@ -762,7 +757,6 @@ class DisplayWiring:
     use_reu_staged: bool | str = "auto"
     double_buffer: bool | str = "auto"
     reu_available: bool = False
-    backend_supports_reu: bool = False
     audio_reu_pump_active: bool = False
     has_buffer_overlays: bool = False
     force_host_dma: bool = False
@@ -773,7 +767,6 @@ def display_wiring_for_scene(
     cfg: Config,
     *,
     reu_available: bool = False,
-    backend_supports_reu: bool = False,
     force_host_dma: bool = False,
 ) -> DisplayWiring:
     """The :class:`DisplayWiring` for one scene — the (SceneCfg, Config) half
@@ -790,13 +783,79 @@ def display_wiring_for_scene(
         use_reu_staged=cfg.video.use_reu_staged,
         double_buffer=cfg.video.double_buffer,
         reu_available=reu_available,
-        backend_supports_reu=backend_supports_reu,
         audio_reu_pump_active=cfg.audio.use_reu_pump,
         has_buffer_overlays=any(
             paints_into_buffers(ov.get("type", "")) for ov in s.overlays if isinstance(ov, dict)
         ),
         force_host_dma=force_host_dma,
     )
+
+
+class FrameDelivery(NamedTuple):
+    """How a display mode's frames reach the screen, each setting resolved."""
+
+    use_reu_staged: bool
+    double_buffer: bool
+    flicker_tolerance: str
+
+
+def resolve_frame_delivery(display: str, wiring: DisplayWiring) -> FrameDelivery:
+    """Resolve `wiring`'s staging, page-flip and flicker settings against the
+    concrete mode `display`. At most one of the three is on: each needs the
+    $0314 raster IRQ to itself.
+
+    `wiring.force_host_dma` turns all three off, an explicit `= true` included.
+    Used for SID-audio scenes, whose player owns $0314 for PLAY."""
+    if wiring.force_host_dma:
+        return FrameDelivery(False, False, "off")
+    color = wiring.color if wiring.color is not None else ColorCfg()
+    flicker_tolerance = resolve_flicker_tolerance(
+        color.flicker_tolerance,
+        display,
+        has_buffer_overlays=wiring.has_buffer_overlays,
+        audio_reu_pump_active=wiring.audio_reu_pump_active,
+    )
+    if flicker_tolerance != "off":
+        return FrameDelivery(False, False, flicker_tolerance)
+    use_reu_staged = resolve_use_reu_staged(
+        wiring.use_reu_staged,
+        display,
+        reu_available=wiring.reu_available,
+        audio_reu_pump_active=wiring.audio_reu_pump_active,
+    )
+    double_buffer = resolve_double_buffer(
+        wiring.double_buffer,
+        display,
+        use_reu_staged=use_reu_staged,
+        audio_reu_pump_active=wiring.audio_reu_pump_active,
+    )
+    return FrameDelivery(use_reu_staged, double_buffer, flicker_tolerance)
+
+
+def _stages_a_bitmap_scene(s: SceneCfg, cfg: Config) -> bool:
+    if s.type not in _EFFECT_SCENE_TYPES:
+        return False
+    wiring = display_wiring_for_scene(
+        s,
+        cfg,
+        reu_available=True,
+        force_host_dma=s.type == "generative" and s.audio_source == "sid",
+    )
+    display = resolve_scene_display(s.display, s.type)
+    displays = SLIDESHOW_RANDOM_DISPLAYS if display == "random" else (display,)
+    return any(
+        d in _REU_BITMAP_MODES and resolve_frame_delivery(d, wiring).use_reu_staged
+        for d in displays
+    )
+
+
+def stages_a_bitmap(cfg: Config) -> bool:
+    """Whether a scene, performance clip or interleaved video of `cfg` would
+    stage its bitmap in the REU, given one that holds the staging slots."""
+    scenes = [s for _, s in scene_and_clip_cfgs(cfg)]
+    if cfg.playlist.interleave_videos:
+        scenes.append(_interleaved_video_cfg(""))
+    return any(_stages_a_bitmap_scene(s, cfg) for s in scenes)
 
 
 def build_wired_display_mode(display: str, wiring: DisplayWiring) -> DisplayMode:
@@ -826,53 +885,9 @@ def build_wired_display_mode(display: str, wiring: DisplayWiring) -> DisplayMode
     bank-swap install picks a MERGED dispatcher whose non-raster branch JMPs
     the audio pump at $C100 so both IRQ sources (raster vblank + CIA #1
     jiffy) are serviced through one $0314 hook. MCM doesn't yet support
-    use_reu_staged (separate future-work).
-
-    `wiring.force_host_dma` hard-disables REU staging regardless of
-    [video].use_reu_staged (including an explicit `= true`, which otherwise
-    bypasses the auto path). Used for SID-audio scenes: the SID player owns the
-    $0314 IRQ for PLAY, so the display must not install the bank-swap raster IRQ
-    at the same vector."""
+    use_reu_staged (separate future-work)."""
     color = wiring.color if wiring.color is not None else ColorCfg()
-    use_reu_staged = (
-        False
-        if wiring.force_host_dma
-        else resolve_use_reu_staged(
-            wiring.use_reu_staged,
-            display,
-            reu_available=wiring.reu_available,
-            audio_reu_pump_active=wiring.audio_reu_pump_active,
-        )
-    )
-    # Also disabled by force_host_dma: like the REU path it installs a $0314 raster
-    # IRQ, which would collide with the SID player's PLAY IRQ.
-    double_buffer = (
-        False
-        if wiring.force_host_dma
-        else resolve_double_buffer(
-            wiring.double_buffer,
-            display,
-            use_reu_staged=use_reu_staged,
-            backend_supports_reu=wiring.backend_supports_reu,
-            audio_reu_pump_active=wiring.audio_reu_pump_active,
-        )
-    )
-    # Flicker blend needs the $D018 phase toggle the other two swap handlers lack, so
-    # it takes the double-buffer slot and pushes REU staging aside. force_host_dma
-    # gates it because a SID-audio scene's player owns $0314.
-    flicker_tolerance = (
-        "off"
-        if wiring.force_host_dma
-        else resolve_flicker_tolerance(
-            color.flicker_tolerance,
-            display,
-            has_buffer_overlays=wiring.has_buffer_overlays,
-            audio_reu_pump_active=wiring.audio_reu_pump_active,
-        )
-    )
-    if flicker_tolerance != "off":
-        use_reu_staged = False
-        double_buffer = False
+    delivery = resolve_frame_delivery(display, wiring)
     sharpen, sharpen_fitted = resolve_sharpen(color.sharpen, wiring.scene_type, display)
     return _build_display_mode(
         display,
@@ -880,14 +895,14 @@ def build_wired_display_mode(display: str, wiring: DisplayWiring) -> DisplayMode
         border=wiring.border,
         background=wiring.background,
         style=wiring.style,
-        use_reu_staged=use_reu_staged,
-        double_buffer=double_buffer,
+        use_reu_staged=delivery.use_reu_staged,
+        double_buffer=delivery.double_buffer,
         audio_reu_pump_active=wiring.audio_reu_pump_active,
         color=color,
         text_double_height=wiring.text_double_height,
         dither_method=resolve_dither_method(color.dither, wiring.scene_type, display),
         cell_strategy=resolve_cell_strategy(color.cell_strategy, wiring.scene_type),
-        flicker_tolerance=flicker_tolerance,
+        flicker_tolerance=delivery.flicker_tolerance,
         motion_smoothing=resolve_motion_smoothing(color.motion_smoothing, wiring.scene_type),
         input_smoothing=resolve_input_smoothing(color.input_smoothing, wiring.scene_type),
         sharpen=sharpen,
@@ -901,7 +916,6 @@ def _display_mode_for_scene(
     cfg: Config,
     *,
     reu_available: bool = False,
-    backend_supports_reu: bool = False,
     force_host_dma: bool = False,
 ) -> DisplayMode:
     """The standard video display mode for a scene: resolve the per-type
@@ -917,7 +931,6 @@ def _display_mode_for_scene(
             s,
             cfg,
             reu_available=reu_available,
-            backend_supports_reu=backend_supports_reu,
             force_host_dma=force_host_dma,
         ),
     )
@@ -2545,15 +2558,6 @@ class _SceneBuildContext:
     sampler_available: bool
 
     @property
-    def backend_supports_reu(self) -> bool:
-        """Whether THIS backend has an REU that can hold the bitmap staging
-        slots (capability, not "REU enabled" — that's ``reu_available``).
-        Resolves the [video].double_buffer "auto" host-DMA page-flip path on
-        backends without one (a TeensyROM without REU emulation, or with one
-        too small). See resolve_double_buffer."""
-        return reu_stages_bitmap(self.api.profile)
-
-    @property
     def color(self) -> ColorCfg:
         """The effective [color] section for ``s`` — the global section with
         ``s.color``'s authored overrides applied. What every builder passes
@@ -2568,7 +2572,6 @@ class _SceneBuildContext:
             self.s,
             self.cfg,
             reu_available=self.reu_available,
-            backend_supports_reu=self.backend_supports_reu,
         )
 
 
@@ -2891,7 +2894,6 @@ def _build_slideshow(ctx: _SceneBuildContext) -> Scene:
         s,
         ctx.cfg,
         reu_available=ctx.reu_available,
-        backend_supports_reu=ctx.backend_supports_reu,
     )
     assert s.file is not None  # narrowed by validate_scene_cfg
     # Pass the *original* display spec (may be "random") so the scene can re-resolve at

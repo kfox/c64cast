@@ -22,7 +22,7 @@ import os
 import pathlib
 import re
 import tomllib
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 from typing import Any
 
 from c64cast._redact import redact_source_line
@@ -543,20 +543,22 @@ class Ultimate64Cfg:
             "C64CAST_DMA_PASSWORD env var over committing it here."
         },
     )
-    # Auto-provision the U64's REU for runs that hard-require it ([audio].use_reu_pump
-    # or an explicit [video].use_reu_staged = true, the same condition --doctor
-    # checks): PUT "RAM Expansion Unit" = Enabled + "REU Size" = 16 MB over the REST
-    # config API at startup, LIVE and VOLATILE (never saved to flash), restored at
-    # teardown. use_reu_staged = "auto" is left alone — it self-heals to host-DMA
-    # double-buffer. No effect without an REU (TeensyROM) or under --skip-probe (we
-    # never write config we can't first read back).
+    # Auto-provision the U64's REU over the REST config API at startup, LIVE and
+    # VOLATILE (never saved to flash), restored at teardown. A run that hard-requires
+    # it (hw_provision.wants_reu, the condition --doctor checks) gets
+    # "RAM Expansion Unit" = Enabled + "REU Size" = 16 MB; one whose bitmap scenes only
+    # stage under use_reu_staged = "auto" gets an REU that is already on grown to
+    # 16 MB. No effect without an REU (TeensyROM) or under --skip-probe (we never write
+    # config we can't first read back).
     auto_reu: bool = field(
         default=True,
         metadata={
-            "help": "Auto-enable + size the U64 REU (live, volatile, restored at "
-            "teardown) for runs that hard-require it ([audio].use_reu_pump or "
-            "explicit [video].use_reu_staged = true). Removes the manual F2 "
-            "enable step. false = manage the REU yourself. No effect on no-REU "
+            "help": "Auto-enable + size (16 MB) the U64 REU (live, volatile, "
+            "restored at teardown) for runs that hard-require it, such as "
+            "[audio].use_reu_pump, sampler audio or an explicit "
+            "[video].use_reu_staged = true. For bitmap scenes under "
+            'use_reu_staged = "auto", grows an REU that is already on but never '
+            "turns one on. false = manage the REU yourself. No effect on no-REU "
             "backends or under --skip-probe."
         },
     )
@@ -632,10 +634,11 @@ class VideoCfg:
     #
     # Tri-state — true | false | "auto" (default):
     #   * "auto" stages bitmap modes only, and only when the startup probe confirms
-    #     the REU is Enabled; char modes stay on host DMA (the delta cache makes
-    #     staging a net regression). Falls back to false whenever the REU can't be
-    #     confirmed, so video never silently freezes.
-    #   * true forces staging on for every mode that supports it; false forces it off.
+    #     an REU that holds the staging slots (16 MB on an Ultimate); char modes stay
+    #     on host DMA (the delta cache makes staging a net regression). Falls back to
+    #     false whenever that can't be confirmed, so video never silently freezes.
+    #   * true turns staging on for every mode that supports it, unless the probe
+    #     finds the REU off or too small (logged); false forces it off.
     # Resolved per-scene at build time (scene_factory.resolve_use_reu_staged). Pairs
     # with [audio].use_reu_pump on bitmap modes (the bank-swap installer picks a
     # merged $0314 dispatcher); petscii/blank drive the REU controller from the host,
@@ -646,36 +649,35 @@ class VideoCfg:
         metadata={
             "help": 'REU bank-swap double-buffer for video push. "auto" (default) '
             "stages bitmap modes (hires/mhires) and dmcm when the startup probe finds "
-            "the U64's REU enabled, leaving char modes on the cheaper "
-            "host-DMA path; true forces it on for every mode, false off. "
-            "auto silently falls back to host-DMA when REU isn't confirmed. "
+            "an REU large enough (16 MB on an Ultimate, see [ultimate64].auto_reu), "
+            "leaving char modes on the cheaper host-DMA path; true turns it on for "
+            "every mode, false off. Both auto and true fall back to host-DMA, with a "
+            "log line, when the REU is off or too small. "
             "With [audio].use_reu_pump on, petscii and blank scenes stay on "
             "host-DMA even when true (logged): their REU push and the audio "
             "pump would both drive the REU controller."
         },
     )
-    # Host-DMA double-buffer (page flip) for tear-free bitmap video on backends without
-    # a usable REU — the TeensyROM, whose slow cycle-clean bus DMA tears a
-    # single-buffered mhires frame. The host writes each frame's bitmap+screen into the
+    # Host-DMA double-buffer (page flip) for tear-free bitmap video without a usable
+    # REU. The host writes each frame's bitmap+screen into the
     # OFF-screen VIC bank, then a tiny raster IRQ flips $DD00 at vblank. mhires color
     # RAM, the un-banked $D800, still tears. Unlike REU staging the IRQ does no
     # in-IRQ DMA.
     #
     # Tri-state — true | false | "auto" (default):
     #   * "auto" enables it for bitmap modes when REU staging is NOT active (both flip
-    #     $DD00) and the backend has no REU at all; the U64's fast DMA does not
-    #     visibly tear single-buffered.
+    #     $DD00), whatever the backend.
     #   * true forces it on for bitmap modes on any backend; false off.
     # Resolved per-scene at build time (scene_factory.resolve_double_buffer).
     double_buffer: bool | str = field(
         default="auto",
         metadata={
             "help": "Host-DMA double-buffer (page flip) for tear-free bitmap video where "
-            'REU staging can\'t help. "auto" (default) enables it for bitmap modes '
-            "(hires/mhires) and dmcm when REU staging is off and the backend has no "
-            "REU (e.g. TeensyROM). true forces it on for "
-            "bitmap modes, false off; gated off when the REU mic pump is active "
-            "(shared $0314). Independent of [video].use_reu_staged (the REU path)."
+            'REU staging is off. "auto" (default) enables it there for bitmap modes '
+            "(hires/mhires) and dmcm on any backend. true forces it on for "
+            "bitmap modes, false off; gated off when the REU audio pump is active "
+            "or a SID tune plays (shared $0314), and by [video].use_reu_staged, "
+            "which flips the same banks."
         },
     )
     setup_progress_bar: bool = field(
@@ -1591,10 +1593,11 @@ class SceneCfg:
             "C64-side REU ring player (CIA #1 Timer A IRQ) instead of coalescing "
             "block writes on the host. Fixes dropped frames on multispeed tunes "
             "(0x31 up to 16x) — arps/vibrato/hard restarts survive — and honors "
-            "the 0x30 write-order/wait recipe. U64 only (needs a bus-clean REU): "
-            "'auto' = on when the backend has an REU, else the coalesced path; "
-            "'on' = force it (warns + falls back on a no-REU backend); 'off' = "
-            "always coalesce.",
+            "the 0x30 write-order/wait recipe. Needs a bus-clean REU, on an Ultimate "
+            "or a TeensyROM+ running REU emulation: "
+            "'auto' = on when the REU holds the ring (4 MB or more on an Ultimate), "
+            "else the coalesced path; 'on' = the same, with a warning when it falls "
+            "back; 'off' = always coalesce.",
             "choices": ("auto", "on", "off"),
             "applies_to": ("asid",),
         },
@@ -3285,6 +3288,23 @@ class Config:
     # Set only on the master Config produced by load_master(). Per-system
     # Configs in the returned list always have ensemble = None.
     ensemble: EnsembleCfg | None = None
+
+    def override_for_run(self, section: str, name: str, value: Any) -> None:
+        """Set `[section].name` to what this run can use, leaving the user's
+        value for `as_configured`."""
+        holder = getattr(self, section)
+        # Not a dataclass field: every one of those is a config section.
+        configured = self.__dict__.setdefault("_configured", {})
+        configured.setdefault((section, name), getattr(holder, name))
+        setattr(holder, name, value)
+
+    def as_configured(self) -> Config:
+        """This Config without its `override_for_run` values, for writing back
+        to the user's file. Sections with no override are shared, not copied."""
+        cfg = copy.copy(self)
+        for (section, name), value in self.__dict__.get("_configured", {}).items():
+            setattr(cfg, section, replace(getattr(cfg, section), **{name: value}))
+        return cfg
 
 
 DEFAULT_CONFIG_PATH = "c64cast.toml"

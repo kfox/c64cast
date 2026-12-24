@@ -250,6 +250,15 @@ class BitmapDisplayMode(DisplayMode):
             DD00_BANK_2,
         )
 
+    def shown_pages(self) -> tuple[int, tuple[int, ...]]:
+        """The bitmap address and screen-matrix addresses of the last frame the
+        host wrote straight to VIC memory: on screen, or on its way there. A
+        flicker blend shows two matrices in turn."""
+        bank = VIC_BANK_2 if self._displayed_bank else VIC_BANK_0
+        if self._blend_table is None:
+            return bank.BITMAP, (bank.SCREEN,)
+        return bank.BITMAP, (bank.SCREEN, bank.SCREEN_ALT)
+
     def _page_flip_handler(self, api: C64Backend, plain: bytes, reporting: bytes) -> bytes:
         """The page-flip handler to install: `reporting` where the host can
         read the commit back, after seeding the register with the bank the

@@ -492,8 +492,9 @@ DAC, so the whole `$C000` page and the REU are free for it. See
 
 It needs a bus-clean `reu_write` (`profile.supports_reu`): an Ultimate, or a
 TeensyROM+ whose firmware answers WriteREU with REU emulation running.
+The ring must fit too: an Ultimate's REU needs 4 MB or more.
 `auto` engages it where such an REU exists and stays coalesced otherwise; `on`
-forces it (warns + falls back on a no-REU backend); `off` always coalesces. A
+forces it (warns + falls back without one); `off` always coalesces. A
 backend without one keeps the coalesced path unchanged (and its display is
 never blanked). A buffered run folds the ASID ring into the REU auto-provisioner
 (`hw_provision.wants_reu`), so the REU is enabled + sized like the sampler's.

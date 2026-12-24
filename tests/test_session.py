@@ -23,15 +23,19 @@ from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
+import requests
 from _fakes import fake_system_stack, tmp_cwd
 
 from c64cast.app import config as cfgmod
 from c64cast.app import profiler as profiler_mod
 from c64cast.app import scene_factory, session
+from c64cast.app.playlist import Playlist
 from c64cast.audio.audio import AudioStreamer
+from c64cast.hw import hw_provision
 from c64cast.hw.backend import TEENSYROM_PROFILE, ULTIMATE_PROFILE
 from c64cast.scenes.scenes import WebcamScene
-from c64cast.video.modes_irq import REU_VIDEO_BITMAP_SPAN, reu_stages_bitmap
+from c64cast.video.modes import MultiHiresDisplayMode
+from c64cast.video.modes_irq import REU_VIDEO_BITMAP_BASE, REU_VIDEO_TOP, reu_stages_bitmap
 
 
 def _loaded(names: list[str], *, is_ensemble: bool = False) -> cfgmod.LoadResult:
@@ -295,7 +299,6 @@ class BuildSessionTest(unittest.TestCase):
             self.assertIs(call.kwargs["stop_event"], sess.stop_event)
 
     def test_each_session_resolves_its_own_host_palette(self):
-        from c64cast.hw import hw_provision
         from c64cast.video import palette as pal
 
         before = pal.C64_PALETTE_BGR.copy(), pal.active_host_palette_name()
@@ -861,14 +864,6 @@ class ResolveReuFromTheLinkTest(unittest.TestCase):
             self.assertFalse(session._resolve_reu_available(cfgmod.Config(), api))
         self.assertFalse(reu_stages_bitmap(api.profile))
 
-    def test_it_never_asks_rest(self):
-        with (
-            mock.patch.object(session.hw_provision, "reu_is_enabled") as rest,
-            self.assertLogs("c64cast", level="INFO"),
-        ):
-            session._resolve_reu_available(cfgmod.Config(), self._api(512 << 10))
-        rest.assert_not_called()
-
     def test_skip_probe_still_stages_on_a_reu_the_link_reported(self):
         # --skip-probe skips the Ultimate's REST query, not the bring-up's
         # WriteREU probe, and the found REU already turns off the page-flip
@@ -879,11 +874,212 @@ class ResolveReuFromTheLinkTest(unittest.TestCase):
             self.assertTrue(session._resolve_reu_available(cfg, self._api(512 << 10)))
 
     def test_the_slots_span_is_what_fits(self):
+        # The TeensyROM's host writes wrap at the REU's size as the C64's reads do.
+        span = REU_VIDEO_TOP + 1 - REU_VIDEO_BITMAP_BASE
         profile = replace(TEENSYROM_PROFILE, supports_reu=True)
-        self.assertTrue(reu_stages_bitmap(replace(profile, reu_size_bytes=REU_VIDEO_BITMAP_SPAN)))
-        self.assertFalse(
-            reu_stages_bitmap(replace(profile, reu_size_bytes=REU_VIDEO_BITMAP_SPAN - 1))
+        self.assertTrue(reu_stages_bitmap(replace(profile, reu_size_bytes=span)))
+        self.assertFalse(reu_stages_bitmap(replace(profile, reu_size_bytes=span - 1)))
+
+    def test_an_ultimate_needs_the_slots_own_addresses(self):
+        for size, stages in ((512 << 10, False), (8 << 20, False), (16 << 20, True)):
+            with self.subTest(size=size):
+                profile = replace(ULTIMATE_PROFILE, reu_size_bytes=size)
+                self.assertEqual(reu_stages_bitmap(profile), stages)
+
+
+class _RestReu:
+    """An Ultimate's REU settings, served over REST and changed by a PUT."""
+
+    def __init__(self, enabled: str, size: str, *, resizes: bool) -> None:
+        self.settings = {"RAM Expansion Unit": enabled, "REU Size": size}
+        self.resizes = resizes
+        self.api = mock.MagicMock(name="api", profile=ULTIMATE_PROFILE, base_url="http://fake")
+        self.api.session.get.return_value.json.side_effect = lambda: {
+            "C64 and Cartridge Settings": dict(self.settings),
+            "errors": [],
+        }
+        self.api.put_config_item.side_effect = self._put
+        self.api.read_menu_screen.return_value = None
+
+    def _put(self, _category: str, item: str, value: str, **_kwargs: object) -> None:
+        if not self.resizes:
+            raise requests.ConnectionError("refused")
+        self.settings[item] = value
+
+
+class UltimateReuDecisionTest(unittest.TestCase):
+    """What build_stack settles on for the REU an Ultimate reports."""
+
+    def _built(
+        self,
+        cfg: cfgmod.Config,
+        *,
+        enabled: str = "Enabled",
+        size: str = "512 KB",
+        resizes: bool = True,
+    ) -> bool:
+        """`reu_available` as the scene build receives it."""
+        rest = _RestReu(enabled, size, resizes=resizes)
+        with (
+            mock.patch.object(session, "_open_backend", return_value=rest.api),
+            mock.patch.object(session.hw_provision, "provision_sampler", return_value=None),
+            mock.patch.object(session.hw_provision, "provision_master_volume", return_value=None),
+            mock.patch.object(session.hw_provision, "provision_video_output", return_value=None),
+            mock.patch.object(session, "_resolve_sampler_available", return_value=False),
+            mock.patch.object(session, "_build_audio", return_value=None),
+            mock.patch.object(
+                session.scene_factory, "scenes_from_config", side_effect=session.StackBuildError(4)
+            ) as scenes,
+            mock.patch.object(session.char_rom, "ensure_installed"),
+            mock.patch.object(session.time, "sleep"),
+            mock.patch.object(session.hardware_palette, "provision_hardware_palette"),
+            self.assertLogs("c64cast", level="INFO") as logs,
+            self.assertRaises(session.StackBuildError),
+        ):
+            session.build_stack(cfg, "a", stop_event=threading.Event(), profiler=mock.MagicMock())
+        self.logs = "\n".join(logs.output)
+        self.settings = rest.settings
+        return scenes.call_args.kwargs["reu_available"]
+
+    @staticmethod
+    def _cfg(*, staged: bool | str = "auto", auto_reu: bool = True) -> cfgmod.Config:
+        cfg = cfgmod.Config()
+        cfg.audio.enabled = False
+        cfg.video.use_reu_staged = staged
+        cfg.ultimate64.auto_reu = auto_reu
+        cfg.scenes = [cfgmod.SceneCfg(type="video", display="mhires", file="x.mp4")]
+        return cfg
+
+    def test_auto_grows_a_small_reu_stages_and_restores_it(self):
+        self.assertTrue(self._built(self._cfg()))
+        self.assertIn("16384 KiB", self.logs)
+        self.assertEqual(self.settings["REU Size"], "512 KB", "restored when the build failed")
+
+    def test_auto_keeps_host_dma_on_a_reu_left_small(self):
+        for case, cfg, resizes in (
+            ("auto_reu off", self._cfg(auto_reu=False), True),
+            ("resize refused", self._cfg(), False),
+        ):
+            with self.subTest(case):
+                self.assertFalse(self._built(cfg, resizes=resizes))
+                self.assertIn("512 KiB Ultimate REU is smaller", self.logs)
+
+    def test_a_bitmap_scene_not_staged_is_page_flipped(self):
+        for case, staged, reu_available, flips in (
+            ("staged", "auto", True, False),
+            ("REU unusable", "auto", False, True),
+            ("staging turned off", False, True, True),
+        ):
+            with self.subTest(case):
+                cfg = self._cfg(staged=staged)
+                cfg.scenes = [
+                    cfgmod.SceneCfg(
+                        type="generative", source="plasma", display="mhires", audio_source="none"
+                    )
+                ]
+                scene = scene_factory.build_scene(
+                    cfg.scenes[0],
+                    cfg,
+                    mock.MagicMock(profile=ULTIMATE_PROFILE),
+                    None,
+                    None,
+                    reu_available=reu_available,
+                )
+                mode = scene.display_mode
+                assert isinstance(mode, MultiHiresDisplayMode), mode
+                self.assertIs(mode.use_reu_staged, not flips)
+                self.assertIs(mode.double_buffer, flips)
+
+    def test_auto_leaves_a_disabled_reu_disabled(self):
+        self.assertFalse(self._built(self._cfg(), enabled="Disabled"))
+        self.assertEqual(self.settings["RAM Expansion Unit"], "Disabled")
+
+    def test_explicit_staging_on_a_reu_left_small_falls_back_with_a_warning(self):
+        for case, cfg, resizes in (
+            ("auto_reu off", self._cfg(staged=True, auto_reu=False), True),
+            ("resize refused", self._cfg(staged=True), False),
+        ):
+            with self.subTest(case):
+                self._built(cfg, resizes=resizes)
+                self.assertIs(cfg.video.use_reu_staged, False)
+                self.assertIn("[video].use_reu_staged = true needs", self.logs)
+
+    def test_explicit_staging_grows_the_reu_and_stays(self):
+        cfg = self._cfg(staged=True)
+        self._built(cfg)
+        self.assertIs(cfg.video.use_reu_staged, True)
+
+    def test_explicit_staging_is_honored_unprobed(self):
+        cfg = self._cfg(staged=True)
+        cfg.debug.skip_probe = True
+        self._built(cfg)
+        self.assertIs(cfg.video.use_reu_staged, True)
+
+    def test_the_audio_pump_falls_back_on_a_reu_its_region_overruns(self):
+        for size, kept in (("512 KB", False), ("16 MB", True)):
+            with self.subTest(size=size):
+                cfg = self._cfg(staged=False, auto_reu=False)
+                cfg.audio.use_reu_pump = True
+                self._built(cfg, size=size)
+                self.assertIs(cfg.audio.use_reu_pump, kept)
+
+
+class SaveKeepsTheConfiguredSettingsTest(unittest.TestCase):
+    """A save from the C64 menu or live-tune writes the running Config over the
+    show file, which must not carry the fallbacks of the machine it ran on."""
+
+    def _saved(self, cfg: cfgmod.Config) -> cfgmod.Config:
+        path = os.path.join(self.enterContext(tempfile.TemporaryDirectory()), "show.toml")
+        playlist = Playlist(
+            [mock.MagicMock()],
+            mock.MagicMock(profile=ULTIMATE_PROFILE),
+            30.0,
+            config=cfg,
+            config_path=path,
         )
+        with (
+            mock.patch.object(cfgmod, "machine_baseline", cfgmod.Config),
+            self.assertLogs("c64cast", level="INFO"),
+        ):
+            self.assertTrue(playlist.menu.save_config())
+        return cfgmod.load(path)
+
+    def test_a_backend_fallback_is_not_saved(self):
+        small = replace(ULTIMATE_PROFILE, reu_size_bytes=512 << 10)
+        teensyrom = replace(TEENSYROM_PROFILE, supports_reu=True, reu_size_bytes=512 << 10)
+        for case, profile, runs_staged in (
+            ("small REU", small, False),
+            ("REU only the C64 programs", teensyrom, "auto"),
+        ):
+            with self.subTest(case):
+                cfg = cfgmod.Config()
+                cfg.video.use_reu_staged = True
+                cfg.audio.use_reu_pump = True
+                with self.assertLogs("c64cast", level="INFO"):
+                    session._coerce_reu_for_backend(cfg, mock.MagicMock(profile=profile))
+                cfg.video.setup_progress_bar = False
+                saved = self._saved(cfg)
+                self.assertIs(saved.video.use_reu_staged, True)
+                self.assertIs(saved.audio.use_reu_pump, True)
+                self.assertIs(saved.video.setup_progress_bar, False)
+                self.assertEqual(cfg.video.use_reu_staged, runs_staged)
+                self.assertIs(cfg.audio.use_reu_pump, False)
+
+    def test_a_transport_fallback_is_not_saved(self):
+        cfg = cfgmod.Config()
+        cfg.audio.use_reu_pump = True
+        midi = cfgmod.MidiControlCfg(enabled=True, cc_map=[{"action": "transport.pause"}])
+        with self.assertLogs("c64cast", level="INFO"):
+            session._coerce_reu_for_transport(cfg, midi)
+        self.assertIs(self._saved(cfg).audio.use_reu_pump, True)
+
+    def test_the_timing_auto_resolves_to_is_not_saved(self):
+        cfg = cfgmod.Config()
+        cfg.debug.skip_probe = True
+        with self.assertLogs("c64cast", level="INFO"):
+            hw_provision.resolve_system(cfg, mock.MagicMock(profile=ULTIMATE_PROFILE))
+        self.assertEqual(cfg.ultimate64.system, "NTSC")
+        self.assertEqual(self._saved(cfg).ultimate64.system, "auto")
 
 
 class BuildStackDacCurveTest(unittest.TestCase):
@@ -1437,9 +1633,7 @@ class ReloadPinsReuPumpTest(unittest.TestCase):
         )
 
     def _petscii_staged(self, cfg: cfgmod.Config) -> bool:
-        wiring = scene_factory.display_wiring_for_scene(
-            cfg.scenes[0], cfg, reu_available=True, backend_supports_reu=True
-        )
+        wiring = scene_factory.display_wiring_for_scene(cfg.scenes[0], cfg, reu_available=True)
         with self.assertLogs("c64cast.app.scene_factory", level="WARNING"):
             mode = scene_factory.build_wired_display_mode("petscii", wiring)
         return bool(mode.use_reu_staged)
@@ -1549,7 +1743,7 @@ class ReloadComposesLikeStartupTest(unittest.TestCase):
             '[[scenes]]\ntype = "blank"\n',
         )
         sess = self._session_for(path)
-        sess.stacks[0].api.profile.supports_reu = False
+        sess.stacks[0].api.profile = TEENSYROM_PROFILE
         return sess
 
     def test_a_teensyrom_reload_keeps_reu_staging_off(self):

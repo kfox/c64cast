@@ -29,6 +29,7 @@ from c64cast.video.palette import C64_COLORS
 
 from . import asid
 from .asid_player import (
+    RING_BASE,
     AsidRingPlayer,
     clamp_frame_rate,
     fit_frame_to_budget,
@@ -36,6 +37,7 @@ from .asid_player import (
     new_truncation_log,
     pack_slot,
     restore_kernal_irq,
+    ring_end_for_chips,
     serialize_frame,
 )
 from .asid_sidmap import MAX_SIDS, SidMap, plan_sid_map
@@ -135,14 +137,16 @@ class AsidScene(VoiceScopeRenderer, Scene):
         self._multi_sid = multi_sid and bool(getattr(api.profile, "supports_sid_config", False))
         self._max_sids = MAX_SIDS if max_sids is None else max(1, min(max_sids, MAX_SIDS))
 
-        # The buffered path needs a bus-clean `reu_write`.
-        supports_reu = bool(getattr(api.profile, "supports_reu", False))
+        # The buffered path needs a bus-clean `reu_write`, and an REU its ring fits.
+        ring_end = ring_end_for_chips(self._max_sids if self._multi_sid else 1)
+        reu_holds_ring = api.profile.reu_holds(RING_BASE, ring_end)
         want = (buffered_player or "auto").lower()
-        self._use_buffered_player = want in ("auto", "on") and supports_reu
-        if want == "on" and not supports_reu:
+        self._use_buffered_player = want in ("auto", "on") and reu_holds_ring
+        if want == "on" and not reu_holds_ring:
             log.warning(
-                "AsidScene: asid_buffered_player = 'on' but the backend has no REU "
-                "— falling back to the coalesced flush path"
+                "AsidScene: asid_buffered_player = 'on' but the backend has no REU of "
+                "at least %d KiB — falling back to the coalesced flush path",
+                api.profile.reu_bytes_needed(RING_BASE, ring_end) >> 10,
             )
         self._player: AsidRingPlayer | None = None
 

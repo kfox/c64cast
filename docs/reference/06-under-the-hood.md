@@ -82,13 +82,14 @@ rather than refused:
 | Memory writes | ✓ | ✓ |
 | Memory reads | ✓ | firmware v0.7.2.5+ |
 | Reset, program launch | ✓ | ✓ |
-| Expansion memory (REU) | ✓ | — |
+| Expansion memory (REU) | ✓ | WriteREU firmware, REU emulation on |
 | Device configuration API | ✓ | — |
 | Ultimate Audio sampler | ✓ | — |
 
 No REU means no staged video, no expansion-memory audio pump, and no buffered
 ASID ring player; those settings are forced off on such a backend, and
-`--doctor` reports it. No configuration API means SID address routing, model
+`--doctor` reports it. The audio pump stays off on a TeensyROM+ even with an
+REU. No configuration API means SID address routing, model
 matching, panning and mixer levels are all no-ops — a multi-SID tune still draws
 every chip's scope, but only the first is audible.
 
@@ -203,7 +204,10 @@ Commodore's bus at all, and one transfer moves the bytes into main memory.
 | `$E10000` | Bitmap, screen and color staging |
 
 c64cast provisions the REU at 16 MB for a run that needs one and puts the
-original settings back at teardown. Those changes are live and never written to
+original settings back at teardown. An REU you left off stays off when the run
+only wants it for staged video under `"auto"`, and with `[ultimate64].auto_reu =
+false` a smaller one stays small: the parts of the run it cannot hold use plain
+writes instead. Those changes are live and never written to
 flash, so a power cycle reverts them even if teardown is missed.
 
 ### The BASIC Program Underneath
@@ -303,12 +307,13 @@ the host writes the off-screen bank directly, then arms a three-byte tracker,
 and the interrupt does nothing but change two registers.
 
 They are mutually exclusive — both flip the same register — and `"auto"`
-chooses between them. REU staging wins on a machine that has one, text
-overlays included. Character modes stay on plain writes under `"auto"`, because their dirty cache
+chooses between them. REU staging wins on a machine with an REU that can hold
+the frames, text overlays included, and the page flip covers the rest. Character modes stay on plain writes under `"auto"`, because their dirty cache
 makes a full per-frame transfer a regression.
 
-Any uncertainty — no REU, a failed query, `--skip-probe`, a backend without one
-— degrades to plain writes, so video never silently freezes.
+Any uncertainty — no REU, one too small, a failed query, `--skip-probe`, a backend without one
+— degrades to plain writes, page-flipped in the bitmap modes, so video never
+silently freezes.
 
 ## The Write Budget
 
