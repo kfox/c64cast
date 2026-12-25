@@ -72,6 +72,7 @@ def _drive_ticks(
     skip=None,
     cycle=None,
     display=None,
+    pause_idled=None,
     menu_event=None,
     menu_active=None,
     menu_eligible=None,
@@ -92,6 +93,7 @@ def _drive_ticks(
             skip_event=skip,
             cycle_event=cycle,
             display_event=display,
+            pause_idled=pause_idled,
             menu_event=menu_event,
             menu_active=menu_active,
             menu_eligible=menu_eligible,
@@ -148,15 +150,19 @@ class CommodoreKeyPollerTest(unittest.TestCase):
         self._drive(api, 2, state=state)
         self.assertTrue(self.display.is_set())
 
-    def test_a_press_while_paused_resumes(self):
-        api = FakeApi()
-        api.set_script([b"\x00", b"\x02"])
-        poller = CommodoreKeyPoller(cast(Ultimate64API, api), poll_interval_s=0.01)
-        pause, resume, display = (threading.Event() for _ in range(3))
-        pause.set()
-        _drive_ticks(poller, 3, pause, resume, display=display)
-        self.assertTrue(resume.is_set())
-        self.assertFalse(display.is_set())
+    def test_a_press_while_paused_resumes_only_when_the_pause_left_no_picture(self):
+        for torn_down in (False, True):
+            with self.subTest(torn_down=torn_down):
+                api = FakeApi()
+                api.set_script([b"\x00", b"\x02"])
+                poller = CommodoreKeyPoller(cast(Ultimate64API, api), poll_interval_s=0.01)
+                pause, resume, display, idled = (threading.Event() for _ in range(4))
+                pause.set()
+                if torn_down:
+                    idled.set()
+                _drive_ticks(poller, 3, pause, resume, display=display, pause_idled=idled)
+                self.assertEqual(resume.is_set(), torn_down)
+                self.assertEqual(display.is_set(), not torn_down)
 
     def test_read_failure_is_no_press(self):
         class BadApi(FakeApi):

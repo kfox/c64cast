@@ -798,7 +798,11 @@ class EffectTest(unittest.TestCase):
 
         mode = _FakeMode()
         scene = SimpleNamespace(
-            name="s", effects=[_RecordingEffect()], overlays=[], clock_modulation=None
+            name="s",
+            effects=[_RecordingEffect()],
+            overlays=[],
+            clock_modulation=None,
+            held_at=None,
         )
         frame = np.zeros((2, 2, 3), np.uint8)
         _render_with_overlays(
@@ -826,7 +830,11 @@ class EffectTest(unittest.TestCase):
 
         mode = _FakeMode()
         scene = SimpleNamespace(
-            name="s", effects=[_RecordingEffect()], overlays=[], clock_modulation=None
+            name="s",
+            effects=[_RecordingEffect()],
+            overlays=[],
+            clock_modulation=None,
+            held_at=None,
         )
         _render_with_overlays(
             cast(DisplayMode, mode),
@@ -1309,7 +1317,9 @@ class EffectHookTest(unittest.TestCase):
         eff = _RecordingEffect()
         scene = cast(
             Scene,
-            SimpleNamespace(name="x", effects=[eff], overlays=[], clock_modulation=None),
+            SimpleNamespace(
+                name="x", effects=[eff], overlays=[], clock_modulation=None, held_at=None
+            ),
         )
         frame = np.zeros((2, 2, 3), np.uint8)
         _render_with_overlays(

@@ -2190,9 +2190,11 @@ class AVFileSource:
             with self._lock:
                 if self._decode_plan is not plan:
                     return
-                for i, (queued, _) in enumerate(self._video_buf):
+                for i, (queued, coarse_img) in enumerate(self._video_buf):
                     if queued == stamp:
                         self._video_buf[i] = (stamp, img)
+                        if self._shown_frame is coarse_img:
+                            self._shown_frame = img
                         return
 
         self._refresh = _BufferRefresh(self.path, decode_target, wanted, waiting, replace)
@@ -2956,6 +2958,12 @@ class AVFileSource:
                 self._frames_taken += consumed_through
                 del self._video_buf[:consumed_through]
             return chosen_img
+
+    def shown_picture(self) -> np.ndarray | None:
+        """The frame `current_frame` last returned, or the finer decode of it
+        that `retarget` asked for once that is in."""
+        with self._lock:
+            return self._shown_frame
 
     def take_shot(self) -> ShotFit | PaletteShot | None:
         """What the shot tracker marked at a shot whose first frame

@@ -234,7 +234,8 @@ class Playlist:
         # this same instance.
         self.profiler: FrameProfiler | NullProfiler = profiler or NullProfiler()
         # The poller sets `pause_event` on SPACE where that does not open the
-        # menu, `resume_event` on SPACE or C= while paused, `skip_event` on
+        # menu, `resume_event` on SPACE while paused (or on C= while
+        # `pause_idled` says that the pause tore its scene down), `skip_event` on
         # CTRL (as does the control plane's POST /skip), `cycle_event` on SHIFT
         # and `display_event` on C=. The run loop forces `is_done` on a skip,
         # calls `display_mode.cycle_style()` on a cycle and moves the scene to
@@ -244,6 +245,7 @@ class Playlist:
         self.skip_event = threading.Event()
         self.cycle_event = threading.Event()
         self.display_event = threading.Event()
+        self.pause_idled = threading.Event()
         # A jump reuses `skip_event` to force the current scene done at the next
         # clean frame boundary; `_advance()` then consumes `_jump_target` instead
         # of advancing. Locked because the requesting thread is not the run loop.
@@ -1414,20 +1416,22 @@ class Playlist:
 
     def _change_display(self, scene: Scene) -> bool:
         """Show the rest of `scene` in the next display mode it can use here,
-        with its sound playing on. False when it stays in the one it has.
+        with its sound playing on, or held where a pause holds it. One that
+        cannot stays in the mode it has.
 
-        A link that took both the new mode's setup and the old one's sets the
-        scene up from its start, once it answers. Any other error ends the
-        scene, as one from its `process_frame` does."""
+        False when the scene did not come through: a link that took both the
+        new mode's setup and the old one's sets it up from its start, once it
+        answers, and any other error ends it, as one from its `process_frame`
+        does."""
         try:
             switch = scene.display_switch
             mode = switch.next_mode(scene) if switch is not None else None
             if switch is None or mode is None:
                 self.log.debug("display change ignored: %r has no other mode here", scene.name)
-                return False
+                return True
             self.menu.close_over(scene)
             if not scene.move_to_display(mode):
-                return False
+                return True
         except LinkError as e:
             self.log.warning(
                 "the link failed while %r changed display mode (%s); setting it up again",
@@ -1443,7 +1447,8 @@ class Playlist:
             return False
         self.fades.cancel_fade_in(scene)
         scene.target_fps = switch.target_fps(mode)
-        self._set_nmi_rate_for(scene)
+        if scene.held_at is None:
+            self._set_nmi_rate_for(scene)
         self.log.info("display: %r → %s", scene.name, mode.name)
         self.post_osd(f"display {mode.name}")
         self._log_scene_recording_metadata(scene)
@@ -1548,6 +1553,7 @@ class Playlist:
                     skip_event=self.skip_event,
                     cycle_event=self.cycle_event,
                     display_event=self.display_event,
+                    pause_idled=self.pause_idled,
                     # The extra buffer read only happens when the menu is enabled.
                     menu_event=self.menu_event if menu_enabled else None,
                     menu_active=self.menu_active if menu_enabled else None,
@@ -1739,26 +1745,69 @@ class Playlist:
     def _hold_frozen(self, scene: Scene, paused_at: float) -> None:
         self.log.info("paused %r", scene.name)
         self.transport.end_toggled_holds()
+        mode_paused_in = scene.display_mode
+        scene.held_at = paused_at
+        try:
+            came_through = self._show_while_held(scene)
+        finally:
+            scene.held_at = None
+        if came_through:
+            self._let_go(scene, paused_at, new_mode=scene.display_mode is not mode_paused_in)
+        self.pause_event.clear()
+        self.resume_event.clear()
+
+    def _show_while_held(self, scene: Scene) -> bool:
+        """Wait for the pause to end, and show the held picture in the next
+        display mode for each C= pressed meanwhile. False when the scene did
+        not come through that (`_change_display`), which ends the pause."""
+        redrawing = False
         while not self._pause_ended():
+            if self.display_event.is_set():
+                self.display_event.clear()
+                if not self._change_display(scene):
+                    return False
+                redrawing = redrawing or scene.redraw_due
+            if redrawing and not self._redraw_held(scene):
+                return False
             self.stop_event.wait(timeout=PAUSE_POLL_S)
+        return True
+
+    def _redraw_held(self, scene: Scene) -> bool:
+        """False when drawing the held picture failed, which ends the scene as
+        a frame's error does. A link that is down is tried again on the next
+        call."""
+        try:
+            scene.redraw_held()
+        except LinkError as e:
+            self.log.debug("the held picture of %r waits for the link: %s", scene.name, e)
+        except Exception:
+            self.log.exception("drawing the held picture of %r failed; ending it", scene.name)
+            scene.is_done = True
+            return False
+        return True
+
+    def _let_go(self, scene: Scene, paused_at: float, *, new_mode: bool) -> None:
         interrupt = self.broadcast_interrupt
         dropped_next = (
             self.stop_event.is_set()
             or self.reload_event.is_set()
             or (interrupt is not None and interrupt.is_set())
         )
-        if not dropped_next:
-            self.log.info("resuming %r", scene.name)
-            try:
-                held_s = time.time() - paused_at
-                for overlay in getattr(scene, "overlays", ()):
-                    overlay.unfreeze(held_s)
-                scene.unfreeze(held_s)
-            except Exception:
-                self.log.exception("unfreezing %r failed; ending it", scene.name)
-                scene.is_done = True
-        self.pause_event.clear()
-        self.resume_event.clear()
+        if dropped_next:
+            return
+        self.log.info("resuming %r", scene.name)
+        try:
+            if new_mode:
+                # Not when C= changed it: the adaptive rate loop's wait for the
+                # new mode's load to settle would run out during the pause.
+                self._set_nmi_rate_for(scene)
+            held_s = time.time() - paused_at
+            for overlay in getattr(scene, "overlays", ()):
+                overlay.unfreeze(held_s)
+            scene.unfreeze(held_s)
+        except Exception:
+            self.log.exception("unfreezing %r failed; ending it", scene.name)
+            scene.is_done = True
 
     def _pause_torn_down(self) -> None:
         """Tear down the current scene, idle the machine, and wait until either
@@ -1767,6 +1816,13 @@ class Playlist:
         We do NOT advance self.index — the same scene picks back up after
         the next `_advance()` call when we leave this method."""
         self.log.info("paused — press the Commodore key to resume")
+        self.pause_idled.set()
+        try:
+            self._idle_until_resumed()
+        finally:
+            self.pause_idled.clear()
+
+    def _idle_until_resumed(self) -> None:
         self.drop_current()
         self._release_leaked_irq_if_owed()
         try:

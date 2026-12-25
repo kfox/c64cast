@@ -153,6 +153,7 @@ def main() -> None:
         name=f"{args.source}/{args.display}",
         effects=[effect] if effect else [],
         overlays=overlays,
+        held_at=None,
     )
 
     menu = None

@@ -490,11 +490,12 @@ flicker blending. The Reference Guide has
 [the details](../reference/07-inputs-and-outputs.md#the-on-c64-menu).
 
 A pause freezes the picture and the sound where they are, and resuming picks
-up from the same moment. A `midi` or `asid` scene goes quiet while the player or
+up from the same moment. The Commodore key works on the frozen picture too: each
+press shows it in the next display mode, still paused. A `midi` or `asid` scene goes quiet while the player or
 the host carries on, and the resume joins in where they have got to. A
 `launcher` scene cannot be held that way, nor can a rare few SID tunes: pausing one stops it and clears the screen, and resuming starts
-it again. On an Ultimate, resume one of those with the Commodore key;
-<kbd>SPACE</kbd> does nothing there.
+it again. The Commodore key resumes one of those, as there is no picture to
+change; on an Ultimate <kbd>SPACE</kbd> does nothing there.
 
 **A small web service** can be enabled with the `[control]` section,
 offering endpoints to pause, resume, skip and reload. It is the practical

@@ -24,7 +24,7 @@ modifiers, plus <kbd>SPACE</kbd>:
 
 | Key | While running | While paused |
 |---|---|---|
-| <kbd>C=</kbd> | Show the scene in its next display mode | Resume |
+| <kbd>C=</kbd> | Show the scene in its next display mode | Show the held picture in the next display mode |
 | <kbd>CTRL</kbd> | Skip to the next scene, or to another file of the only scene | Nothing |
 | <kbd>SHIFT</kbd> | Cycle the style of the scene, the display mode and every overlay | Nothing |
 | <kbd>SPACE</kbd> | Pause | Resume |
@@ -36,8 +36,8 @@ to a scene or reloading ends it. A `midi` or `asid` scene is silenced while
 its player or host carries on, and the resume joins in where they have got to.
 A `launcher` scene cannot be held, nor can the rare SID tune that plays from an
 interrupt of its own. A pause tears one of those down and idles the machine, and the resume
-sets it up again from its start. On an Ultimate, only C= resumes one of those from
-the keyboard, not <kbd>SPACE</kbd>.
+sets it up again from its start. With no picture held, C= resumes one of those. On
+an Ultimate it is the only key that does; <kbd>SPACE</kbd> does nothing there.
 
 Chords are resolved rather than combined. C= and CTRL in the same tick means
 skip, with the display mode left alone; SHIFT held alongside either is ignored,
@@ -66,6 +66,10 @@ round: `petscii`, `mcm`, `dmcm`, `hires`, `mhires`, `kawari160`, `kawari320`, an
 the scene carry on. It works on `video`, `slideshow`, `webcam`, `generative` and
 `wled` scenes. The others, and a scene with `display = "blank"`, have one picture
 only, and the key does nothing there.
+
+While the show is paused, the key shows the held picture in the next mode, and the
+show stays paused. Press it as often as you like: the resume carries on from the
+same moment in the mode you stopped at.
 
 A mode is left out of the round where the scene could not use it:
 
@@ -128,8 +132,9 @@ The setting covers every scene in the file, and it costs you three things:
   Sound played through the sampler is not affected.
 
 While the menu is open the C= / CTRL / SHIFT controls are suspended and the
-cursor keys drive the menu instead, except that C= and SPACE still end a pause
-started from somewhere else. On exit with unsaved changes,
+cursor keys drive the menu instead. During a pause started from somewhere else,
+C= and SPACE work as in any other pause, and a change of mode closes the menu. On
+exit with unsaved changes,
 `prompt_to_save` decides whether you are offered the chance to write them back
 into the configuration you launched from; `false` applies them to the running
 scene and never persists, which is what a convention stand wants.

@@ -89,6 +89,7 @@ class CommodoreKeyPoller:
         self._skip_event: threading.Event | None = None
         self._cycle_event: threading.Event | None = None
         self._display_event: threading.Event | None = None
+        self._pause_idled: threading.Event | None = None
         self._menu_event: threading.Event | None = None
         self._menu_active: threading.Event | None = None
         self._menu_eligible: threading.Event | None = None
@@ -110,6 +111,7 @@ class CommodoreKeyPoller:
         skip_event: threading.Event | None = None,
         cycle_event: threading.Event | None = None,
         display_event: threading.Event | None = None,
+        pause_idled: threading.Event | None = None,
         menu_event: threading.Event | None = None,
         menu_active: threading.Event | None = None,
         menu_eligible: threading.Event | None = None,
@@ -119,7 +121,8 @@ class CommodoreKeyPoller:
         """Begin polling.
 
         pause_event   set when SPACE pauses (see menu_event).
-        resume_event  set when SPACE or C= is pressed while paused.
+        resume_event  set when SPACE is pressed while paused, or C= while
+                      `pause_idled` is set.
         skip_event    (optional) set when CTRL is pressed during normal
                       play, signaling the playlist to advance. Ignored
                       while paused. If None, CTRL is silently dropped.
@@ -128,9 +131,12 @@ class CommodoreKeyPoller:
                       scene's display style. Ignored while paused, and
                       ignored on any tick where C= or CTRL is also held.
                       If None, SHIFT is silently dropped.
-        display_event (optional) set when C= is pressed during normal play,
-                      signaling the playlist to change the scene's display
-                      mode. If None, C= only resumes.
+        display_event (optional) set when C= is pressed, during normal play or
+                      over a held picture, signaling the playlist to change
+                      the scene's display mode. If None, C= only resumes.
+        pause_idled   (optional) set by the Playlist while a pause that tore
+                      its scene down lasts. There is no picture to change
+                      then, so C= resumes.
         menu_event   (optional) toggled when SPACE is pressed on a scene that
                       can host the menu — opens the on-C64 menu when running,
                       closes it when open. SPACE pauses on any other scene, or
@@ -157,6 +163,7 @@ class CommodoreKeyPoller:
         self._skip_event = skip_event
         self._cycle_event = cycle_event
         self._display_event = display_event
+        self._pause_idled = pause_idled
         self._menu_event = menu_event
         self._menu_active = menu_active
         self._menu_eligible = menu_eligible
@@ -368,11 +375,21 @@ class CommodoreKeyPoller:
         self.log.info("%s press detected — %s", key, "resuming" if paused else "pausing")
         (self._resume_event if paused else self._pause_event).set()
 
+    def _change_display(self) -> None:
+        assert self._display_event is not None
+        self.log.info("C= press detected — changing the display mode")
+        self._display_event.set()
+
     def _tick_paused(self, st: _KeyPollState, cbm: bool, ctrl: bool, shift: bool) -> None:
-        """PAUSED: a C= press resumes, as SPACE has done by here. CTRL and
-        SHIFT are explicitly ignored per the UI contract."""
+        """PAUSED: a C= press shows the held picture in the next display mode,
+        or resumes when the pause left none to show. CTRL and SHIFT are
+        explicitly ignored per the UI contract."""
         if cbm and not st.last_cbm_seen:
-            self._toggle_pause("C=")
+            idled = self._pause_idled is not None and self._pause_idled.is_set()
+            if idled or self._display_event is None:
+                self._toggle_pause("C=")
+            else:
+                self._change_display()
         st.set_baselines(cbm, ctrl, shift)
 
     def _tick_running(self, st: _KeyPollState, cbm: bool, ctrl: bool, shift: bool) -> None:
@@ -390,8 +407,7 @@ class CommodoreKeyPoller:
             self.log.info("CTRL press detected — skipping")
             self._skip_event.set()
         elif cbm_edge and self._display_event is not None:
-            self.log.info("C= press detected — changing the display mode")
-            self._display_event.set()
+            self._change_display()
         elif shift_edge and not cbm and not ctrl and self._cycle_event is not None:
             self.log.info("SHIFT press detected — cycling display style")
             self._cycle_event.set()

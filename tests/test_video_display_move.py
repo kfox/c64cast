@@ -7,6 +7,7 @@ from __future__ import annotations
 import os
 import tempfile
 import threading
+import time
 import unittest
 from typing import Any, cast
 from unittest import mock
@@ -372,6 +373,28 @@ class VideoSceneMoveTest(unittest.TestCase):
             at = self.scene.transport.position()
             self._move(MultiHiresDisplayMode())
         self.assertAlmostEqual(self._tempo()["pivot"], at)
+
+    def _stop_sound_at(self, position_s: float) -> None:
+        sink = cast(Any, self.scene.audio)
+        sink.sample_rate = RATE
+        sink.position_seconds.return_value = position_s
+
+    def test_a_clock_the_shows_pause_stopped_is_held_in_place(self):
+        self._stop_sound_at(7.0)
+        self.scene.held_at = time.time()
+        self._move(MultiHiresDisplayMode())
+        self.assertAlmostEqual(
+            self._tempo()["pivot"], self.source.clock_to_content(self.scene.transport.clock_s())
+        )
+
+    def test_following_starts_over_at_the_resume(self):
+        """Not at the change, nor as much later as the pause lasted."""
+        self._stop_sound_at(7.0)
+        self.scene.held_at = time.time() - 60.0
+        self._move(MultiHiresDisplayMode())
+        with quiet_logging():
+            self.scene.unfreeze(60.0)
+        self.assertAlmostEqual(self.scene._follow_start, time.monotonic(), delta=5.0)
 
     def test_a_clock_that_is_the_walls_is_not_compensated(self):
         for name, prepare in (

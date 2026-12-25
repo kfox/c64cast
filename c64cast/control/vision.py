@@ -373,6 +373,7 @@ class VisionController:
         skip_event: threading.Event | None = None,
         cycle_event: threading.Event | None = None,
         display_event: threading.Event | None = None,
+        pause_idled: threading.Event | None = None,
         menu_event: threading.Event | None = None,
         menu_active: threading.Event | None = None,
         menu_eligible: threading.Event | None = None,
@@ -381,7 +382,7 @@ class VisionController:
     ):
         """Begin watching. Event semantics match `CommodoreKeyPoller.start`.
 
-        display_event/menu_event/menu_active/menu_eligible/nav_queue are
+        display_event/pause_idled/menu_event/menu_active/menu_eligible/nav_queue are
         accepted for signature parity with the keyboard poller (the Playlist
         starts both controllers identically); no gesture changes the display
         mode or drives the menu. So is program_owns_keyboard: a launched
