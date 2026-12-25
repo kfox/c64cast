@@ -208,7 +208,7 @@ Every name c64cast answers to — 478 of them — and the pages that discuss eac
 | `flat_stickiness` | [`flat_stickiness` (3)](04-display-pipeline.md#flat_stickiness), [`color` (A)](20-appendix-a-configuration.md#color) |
 | `flicker_max_luma_delta` | [Blending Colors the VIC Cannot Draw — `flicker_tolerance` (3)](04-display-pipeline.md#blending-colors-the-vic-cannot-draw--flicker_tolerance), [`color` (A)](20-appendix-a-configuration.md#color) |
 | `flicker_score_pairs` | [`color` (A)](20-appendix-a-configuration.md#color) |
-| `flicker_tolerance` | [Choosing the Sixteen — `hardware_palette` (3)](04-display-pipeline.md#choosing-the-sixteen--hardware_palette), [Blending Colors the VIC Cannot Draw — `flicker_tolerance` (3)](04-display-pipeline.md#blending-colors-the-vic-cannot-draw--flicker_tolerance), [`color` (A)](20-appendix-a-configuration.md#color) |
+| `flicker_tolerance` | [Choosing the Sixteen — `hardware_palette` (3)](04-display-pipeline.md#choosing-the-sixteen--hardware_palette), [Blending Colors the VIC Cannot Draw — `flicker_tolerance` (3)](04-display-pipeline.md#blending-colors-the-vic-cannot-draw--flicker_tolerance), [The On-C64 Menu (6)](07-inputs-and-outputs.md#the-on-c64-menu) |
 | `follower_only` | [The Shape of a Scene (2)](03-vocabulary.md#the-shape-of-a-scene), [Span and Mirror (6)](07-inputs-and-outputs.md#span-and-mirror), [Keys Every Scene Takes (B)](21-appendix-b-scene-types.md#keys-every-scene-takes) |
 | `force_palette` | [Forced and Rolling Palettes (3)](04-display-pipeline.md#forced-and-rolling-palettes), [Choosing the Sixteen — `hardware_palette` (3)](04-display-pipeline.md#choosing-the-sixteen--hardware_palette), [`color` (A)](20-appendix-a-configuration.md#color) |
 | `force_palette_colors` | [Forced and Rolling Palettes (3)](04-display-pipeline.md#forced-and-rolling-palettes), [The Console (6)](07-inputs-and-outputs.md#the-console), [`color` (A)](20-appendix-a-configuration.md#color) |
@@ -581,7 +581,7 @@ Every name c64cast answers to — 478 of them — and the pages that discuss eac
 | `--url` | [Naming the Hardware (1)](02-config-rules.md#naming-the-hardware), [Writing It With `--save-settings` (1)](02-config-rules.md#writing-it-with---save-settings), [Flags in Ensemble Mode (1)](02-config-rules.md#flags-in-ensemble-mode) |
 | `url` | [Naming the Hardware (1)](02-config-rules.md#naming-the-hardware), [What a Target Decomposes Into (1)](02-config-rules.md#what-a-target-decomposes-into), [Writing It With `--save-settings` (1)](02-config-rules.md#writing-it-with---save-settings) |
 | `use_reu_pump` | [`big_text` Wants the Scene to Itself (2)](03-vocabulary.md#big_text-wants-the-scene-to-itself), [Tempo, Pitch, and the Machine's Standard (4)](05-sound-and-music.md#tempo-pitch-and-the-machines-standard), [`mic` and `listen` (4)](05-sound-and-music.md#mic-and-listen) |
-| `use_reu_staged` | [Blending Colors the VIC Cannot Draw — `flicker_tolerance` (3)](04-display-pipeline.md#blending-colors-the-vic-cannot-draw--flicker_tolerance), [The 4-Bit DAC (4)](05-sound-and-music.md#the-4-bit-dac), [The On-C64 Menu (6)](07-inputs-and-outputs.md#the-on-c64-menu) |
+| `use_reu_staged` | [Blending Colors the VIC Cannot Draw — `flicker_tolerance` (3)](04-display-pipeline.md#blending-colors-the-vic-cannot-draw--flicker_tolerance), [The 4-Bit DAC (4)](05-sound-and-music.md#the-4-bit-dac), [`video` (A)](20-appendix-a-configuration.md#video) |
 
 ## V
 

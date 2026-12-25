@@ -470,6 +470,21 @@ row is PAUSE, so <kbd>SPACE</kbd> and then <kbd>RETURN</kbd> pauses, and
 <kbd>SPACE</kbd> resumes. In a display mode the menu can't be drawn over,
 <kbd>SPACE</kbd> goes on pausing by itself.
 
+On an Ultimate that includes `hires` and `mhires`, unless you ask for the
+menu there:
+
+```toml
+[video]
+use_reu_staged = false
+
+[menu]
+enabled = true
+```
+
+The price is some tearing in the colors of a moving `mhires` picture, and no
+flicker blending. The Reference Guide has
+[the details](../reference/07-inputs-and-outputs.md#the-on-c64-menu).
+
 A pause freezes the picture and the sound where they are, and resuming picks
 up from the same moment. A `midi` or `asid` scene goes quiet while the player or
 the host carries on, and the resume joins in where they have got to. A

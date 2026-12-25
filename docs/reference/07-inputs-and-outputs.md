@@ -68,9 +68,31 @@ The first row is PAUSE: RETURN on it closes the menu and pauses the show, so
 SPACE and then RETURN is the pause. SPACE resumes.
 
 The panel can be drawn over `petscii`, `blank`, `hires` and `mhires` scenes, but
-not over a bitmap staged in the REU, which is how an Ultimate shows those two
-unless `[video].use_reu_staged` is `false`. On a scene in any other mode, or a
-staged one, SPACE pauses directly.
+not over a bitmap staged in the REU, which is how an Ultimate normally shows
+those last two. On a scene in any other mode, or a staged one, SPACE pauses
+directly.
+
+To use the menu in a `hires` or `mhires` scene on an Ultimate, turn the staging
+off:
+
+```toml
+[video]
+use_reu_staged = false
+
+[menu]
+enabled = true
+```
+
+The setting covers every scene in the file, and it costs you three things:
+
+- In `mhires`, the third color of each cell can tear when the picture moves. The
+  rest of the picture does not, and neither do `hires` and the `cheap` and
+  `grayscale` palette modes of `mhires`.
+- `[color].flicker_tolerance` does nothing. Blending needs the staging.
+- Sound played through the 4-bit DAC slows by about 12 % under a bitmap picture,
+  where staging costs it 1 to 5 %. c64cast corrects for either
+  ([The Bitmap-and-DAC Time Stretch](05-sound-and-music.md#the-bitmap-and-dac-time-stretch)).
+  Sound played through the sampler is not affected.
 
 While the menu is open the C= / CTRL / SHIFT controls are suspended and the
 cursor keys drive the menu instead, except that C= and SPACE still end a pause

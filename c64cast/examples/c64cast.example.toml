@@ -1321,7 +1321,10 @@ quantize = "beat"
 # the current scene (palette mode, PETSCII style, …) with a live preview;
 # cursor keys navigate (SHIFT+cursor reverses), RETURN saves, and the PAUSE row
 # pauses the show. Where the panel cannot be drawn (mcm, dmcm, the Kawari modes,
-# an REU-staged bitmap) SPACE pauses instead; it always resumes. Needs a backend
+# an REU-staged bitmap) SPACE pauses instead; it always resumes. An Ultimate
+# stages hires and mhires, so to use the menu in those scenes also set
+# [video].use_reu_staged = false. Moving mhires pictures then tear in one of each
+# cell's colors, and [color].flicker_tolerance does nothing. Needs a backend
 # that can read C64 memory (a no-op only on an older TeensyROM firmware without
 # ReadC64Mem; the Ultimate + cycle-clean TR+ both read). Launcher scenes are
 # excluded.

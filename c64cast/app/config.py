@@ -3140,7 +3140,14 @@ class MenuCfg:
 
     enabled: bool = field(
         default=False,
-        metadata={"help": "Enable the on-C64 SPACE-key menu for live scene tweaks."},
+        metadata={
+            "help": "Enable the on-C64 SPACE-key menu for live scene tweaks. To use "
+            "it in a hires or mhires scene on an Ultimate, also set "
+            "[video].use_reu_staged = false: the menu cannot be drawn over a picture "
+            "staged in the REU, and SPACE pauses there instead. That setting makes "
+            "moving mhires pictures tear in one of each cell's colors and turns off "
+            "[color].flicker_tolerance."
+        },
     )
     prompt_to_save: bool = field(
         default=True,

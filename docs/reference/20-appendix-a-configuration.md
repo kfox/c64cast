@@ -253,7 +253,7 @@ prompt_to_save = true
 <!-- table: fields -->
 | Field | Description |
 |---|---|
-| **`enabled`**<br>*Type:* `bool`<br>*Default:* `False` | Enable the on-C64 SPACE-key menu for live scene tweaks. |
+| **`enabled`**<br>*Type:* `bool`<br>*Default:* `False` | Enable the on-C64 SPACE-key menu for live scene tweaks. To use it in a hires or mhires scene on an Ultimate, also set [video].use_reu_staged = false: the menu cannot be drawn over a picture staged in the REU, and SPACE pauses there instead. That setting makes moving mhires pictures tear in one of each cell's colors and turns off [color].flicker_tolerance. |
 | **`prompt_to_save`**<br>*Type:* `bool`<br>*Default:* `True` | On menu exit with unsaved changes, offer to write them back to the source config file. False = apply to the running scene only, never persist (handy for conventions/demos). |
 
 ## `[midi_control]`

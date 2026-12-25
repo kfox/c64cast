@@ -13,9 +13,13 @@
 #
 # This uses a generative `plasma` source on an mhires bitmap display, so the
 # menu exposes PALETTE (percell/cheap/vivid/grayscale) with a live preview, plus
-# DURATION and FPS. `use_reu_staged = false` writes the bitmap by host DMA so
-# the menu panel can paint over it. On an REU-staged bitmap, or in mcm, dmcm and
-# the Kawari modes, the panel cannot be drawn and SPACE pauses instead.
+# DURATION and FPS.
+#
+# Your own config needs `[video].use_reu_staged = false` too, as below, to show
+# the menu in a hires or mhires scene on an Ultimate: the panel cannot be drawn
+# over a bitmap staged in the REU, and SPACE pauses there instead. It costs some
+# tearing in the colors of moving mhires pictures, and flicker blending. In mcm,
+# dmcm and the Kawari modes the panel can never be drawn, and SPACE pauses.
 #
 # The menu needs a backend that can read C64 memory; it is a no-op only on an
 # older TeensyROM firmware without ReadC64Mem (the Ultimate + cycle-clean TR+
