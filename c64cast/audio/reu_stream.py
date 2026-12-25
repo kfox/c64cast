@@ -340,8 +340,10 @@ class ReuStream:
         so that nothing the pump fetches after the pointers are read is sound."""
         self._st._stomp_requested = False
         with self._lock:
-            played, head = int(self._played.at(time.monotonic())), self._head
-        self._silence(played, head)
+            played = int(self._played.at(time.monotonic()))
+            end = max(self._head, self._stale_to)
+            self._stale_to = 0
+        self._silence(played, end)
         if not self._armed:
             return
         self._st.api.flush()

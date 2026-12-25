@@ -724,7 +724,7 @@ With `[audio].use_reu_pump` on, a video's sound goes through a 64 KB ring at `RE
 
 **A seek** calls `cut()`, which rewinds the head to the nearest position a write still reaches (`MIN_LEAD_BYTES`, about half a second) and silences what was queued past it. Running dry until the lead is back is the seek's doing and is not counted as an underrun.
 
-**A transport pause** (`flush(silence_output=True)`) also silences the half second a cut leaves. `_mute_unplayed` writes silence over it in the REU ring first, then reads the pointers and stomps the `$4000` ring from the NMI's to the pump's. The other order would let the pump fetch sound after the stomp. Without it the sound ran on for half a second over the held picture and was played again at the resume.
+**A transport pause** (`flush(silence_output=True)`) also silences the half second a cut leaves. `_mute_unplayed` writes silence over it, and over what the cut dropped past it, in the REU ring first, then reads the pointers and stomps the `$4000` ring from the NMI's to the pump's. The other order would let the pump fetch sound after the stomp. Without it the sound ran on for half a second over the held picture and was played again at the resume.
 
 **A link that goes down** holds the producer at the write that failed (`_write_through_outage`) until it lands or the scene stops, and a blocked `push_samples` waits with it. Skipping the write would leave the ring's previous lap where silence was meant to be.
 

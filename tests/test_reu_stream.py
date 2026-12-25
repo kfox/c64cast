@@ -346,6 +346,18 @@ class ReuStreamTest(unittest.TestCase):
         self._run(3.0)
         self.assertIn(0x22, self.heard[at:])
 
+    def test_a_pause_whose_pointer_read_times_out_mutes_what_the_cut_dropped(self):
+        def times_out(address: int, length: int, timeout: float = 1.0) -> None:
+            self._advance(timeout)
+
+        self._start(30)
+        self._run(5.0)
+        self.api.read_memory = times_out
+        at = len(self.heard)
+        self.st.flush(silence_output=True)
+        self._run(3.0)
+        self.assertLess(self.heard[at:].count(SOUND), REU_PUMP_INITIAL_MARGIN + 600)
+
     def test_encoded_bytes_are_heard_and_counted_ahead_of_what_follows(self):
         self.st.push_encoded(bytes([0x22]) * 1200)
         self.assertEqual(self.st._queued_samples, 1200)

@@ -1529,7 +1529,7 @@ class AVFileSource:
         # `av.filter.Graph` is not usable as a static type here.
         self._atempo_graph: Any = None
         self._tempo_by_rate = tempo_by_rate
-        self._tempo_pitch = tempo_pitch
+        self._tempo_pitch = _RateScaler.nearest_scale(target_sample_rate, tempo_pitch)
         if self.a_stream is not None and (tempo_scale < 1.0 or tempo_follow):
             self._atempo_graph, self._atempo_filter = self._new_tempo_stage(tempo_scale)
             log.info(

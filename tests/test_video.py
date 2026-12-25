@@ -5124,6 +5124,11 @@ class TempoRetuneTest(unittest.TestCase):
         src.request_tempo_scale(0.93217)
         self.assertEqual(src._pending_tempo, round(self.SR * 0.93217) / self.SR)
 
+    def test_atempo_makes_up_the_length_the_resampler_got(self):
+        with self.assertLogs("c64cast.video.video", level="INFO"):
+            src = self._open(0.97, tempo_follow=True, tempo_pitch=0.98503)
+        self.assertEqual(src._tempo_pitch, round(self.SR * 0.98503) / self.SR)
+
     def test_a_retune_by_rate_loses_no_sound(self):
         out = self._tone_through_the_rate_scaler([0.97, 0.9])
         self.assertAlmostEqual(out.size / (self.SR * 4), 0.97 + 0.9, delta=0.002)
@@ -5141,7 +5146,12 @@ class TempoRetuneTest(unittest.TestCase):
             src.request_tempo_scale(0.4)
 
     def _open(
-        self, tempo_scale: float, *, tempo_follow: bool, tempo_by_rate: bool = False
+        self,
+        tempo_scale: float,
+        *,
+        tempo_follow: bool,
+        tempo_by_rate: bool = False,
+        tempo_pitch: float = 1.0,
     ) -> AVFileSource:
         """A real `AVFileSource.__init__` over a fake container with one
         video and one audio stream."""
@@ -5162,6 +5172,7 @@ class TempoRetuneTest(unittest.TestCase):
                 tempo_scale=tempo_scale,
                 tempo_follow=tempo_follow,
                 tempo_by_rate=tempo_by_rate,
+                tempo_pitch=tempo_pitch,
             )
 
     def test_a_following_source_opened_at_one_can_still_be_retuned(self):
