@@ -34,6 +34,8 @@ from c64cast.scenes import scenes
 from c64cast.scenes.scenes import SlideshowScene, SourceScene
 from c64cast.video import video as video_mod
 from c64cast.video.modes import MCMDisplayMode, MultiHiresDisplayMode, PETSCIIDisplayMode
+from c64cast.video.palette_shots import PaletteShotTracker
+from c64cast.video.shots import ShotTracker
 from c64cast.video.video import AVFileSource, DecodeTarget, ensure_pyav
 
 FPS = 30
@@ -116,6 +118,35 @@ class BufferRefreshTest(_ClipTest):
             self.assertTrue(
                 wait_for(lambda: src.video_buffer_depth >= self.BUFFER // 2 or src.demux_ended)
             )
+
+    def test_the_shots_are_followed_on_into_pictures_of_another_size(self):
+        for tracker in (
+            ShotTracker(4),
+            PaletteShotTracker(
+                lambda img: img, lambda shot: None, min_stretch_s=1.0, ready_ahead_s=1.0
+            ),
+        ):
+            for before, after in ((COARSE, FULL), (FULL, COARSE)):
+                with self.subTest(type(tracker).__name__, before=before.width):
+                    src = self._open(decode_target=before, max_video_buffer=self.BUFFER)
+                    src.shot_tracker = tracker
+                    src.start(audio_push=None)
+                    self.assertTrue(wait_for(lambda src=src: src.video_buffer_depth == self.BUFFER))
+                    src.retarget(after)
+                    last = int(self.SECONDS * FPS) - 1
+                    shown = []
+                    for i in range(last + 1):
+                        img = src.current_frame((i + 0.5) / FPS)
+                        assert img is not None
+                        shown.append(round(src.last_frame_pts * FPS))
+                        self.assertTrue(
+                            wait_for(
+                                lambda src=src: (
+                                    src.video_buffer_depth >= self.BUFFER // 2 or src.demux_ended
+                                )
+                            )
+                        )
+                    self.assertEqual(shown[-1], last)
 
     def test_a_coarser_mode_keeps_the_pictures_it_has(self):
         src = self._filled(FULL)

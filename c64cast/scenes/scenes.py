@@ -18,7 +18,7 @@ from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
 from functools import partial
-from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple, cast
+from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple, TypeGuard, cast
 from urllib.parse import urlsplit
 
 import cv2
@@ -673,14 +673,20 @@ class Scene:
                 log.exception("display_mode.teardown failed; continuing")
 
 
+def _forces_a_palette(color: ColorCfg | None, mode: DisplayMode | None) -> TypeGuard[ColorCfg]:
+    """Whether `mode` draws in the forced palette `color` asks for, or SHIFT
+    can have it do so again."""
+    asked = color is not None and color.force_palette
+    return asked and mode is not None and "palette_mode" in mode.LIVE_CHOICES
+
+
 def _maybe_start_rolling_palette(
     scene: Scene, color: ColorCfg | None, display_mode: DisplayMode | None
 ) -> RollingForcePalette | None:
     """Start a live rolling force_palette for a scene that can't pre-scan (webcam,
-    wled sink, generative), when `[color].force_palette` is on AND the mode
-    actually applies it (`_force_palette`, i.e. mcm/mhires). Returns the started
-    driver, or None when it doesn't apply (a no-op on char/blank/hires modes)."""
-    if color is None or not getattr(display_mode, "_force_palette", False):
+    wled sink, generative). Returns the started driver, or None when
+    `_forces_a_palette` says it doesn't apply."""
+    if not _forces_a_palette(color, display_mode):
         return None
     from c64cast.app.config import resolved_force_palette
 
@@ -698,7 +704,7 @@ def _rolling_palette_for_new_display(
 ) -> RollingForcePalette | None:
     """The rolling palette `scene` needs in the display mode it has moved to:
     `fp` itself where both modes use one, so the colors found so far stay."""
-    if getattr(scene.display_mode, "_force_palette", False):
+    if _forces_a_palette(color, scene.display_mode):
         return fp or _maybe_start_rolling_palette(scene, color, scene.display_mode)
     if fp is not None:
         fp.stop()

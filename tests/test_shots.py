@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import unittest
 
+import cv2
 import numpy as np
 
 from c64cast.video.palette import ColorFitAccumulator
@@ -22,6 +23,11 @@ def _bright(k: int) -> np.ndarray:
     comes out different."""
     ramp = np.linspace(100 + 3 * k, 230, 160).astype(np.uint8)
     return np.repeat(np.tile(ramp, (120, 1))[:, :, None], 3, axis=2)
+
+
+def _sized(frame: np.ndarray, width: int) -> np.ndarray:
+    size = (width, frame.shape[0] * width // frame.shape[1])
+    return cv2.resize(frame, size, interpolation=cv2.INTER_AREA)
 
 
 def _observe_all(
@@ -88,6 +94,24 @@ class ShotTrackerTest(unittest.TestCase):
         tracker.restart(frames[30])
         stamps = [c[0] for i, f in enumerate(frames[31:]) if (c := tracker.observe(i * FRAME_S, f))]
         self.assertTrue(all(pts < 100 for pts in stamps), stamps)
+
+    def test_a_change_of_frame_size_is_no_cut_and_hides_none(self):
+        for before, after in ((40, 160), (160, 40)):
+            with self.subTest(before=before, after=after):
+                same = [_sized(_bright(k), before if k < 20 else after) for k in range(40)]
+                self.assertEqual(_observe_all(self._tracker(), same), [])
+                cut = [_sized(_dark(), before)] * 30 + [
+                    _sized(_bright(k), after) for k in range(30)
+                ]
+                found = _observe_all(self._tracker(), cut)
+                self.assertEqual([pts for _, pts, _ in found], [30 * FRAME_S])
+
+    def test_a_seek_is_measured_against_a_picture_of_another_size(self):
+        tracker = self._tracker()
+        tracker.restart(_sized(_dark(), 40))
+        self.assertIsNone(tracker.observe(0.0, _dark()))
+        tracker.restart(_sized(_dark(), 40))
+        self.assertIsNotNone(tracker.observe(0.0, _bright(0)))
 
 
 if __name__ == "__main__":

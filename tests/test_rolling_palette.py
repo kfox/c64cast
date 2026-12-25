@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import time
 import unittest
+from unittest import mock
 
 import cv2
 import numpy as np
 
+from c64cast.video.modes import MCMDisplayMode, PETSCIIDisplayMode
 from c64cast.video.palette import C64_PALETTE_BGR, ColorMap
 from c64cast.video.rolling_palette import RollingForcePalette, _remap_drift
 
@@ -192,10 +194,11 @@ class SceneGatingTest(unittest.TestCase):
         from c64cast.scenes.scenes import _maybe_start_rolling_palette
 
         scene = SimpleNamespace(name="live")
-        applying_mode = SimpleNamespace(_force_palette=True, set_color_map=lambda c: None)
-        plain_mode = SimpleNamespace(_force_palette=False)
+        applying_mode = MCMDisplayMode(force_palette=True)
+        plain_mode = PETSCIIDisplayMode()
 
         self.assertIsNone(_maybe_start_rolling_palette(scene, None, applying_mode))  # type: ignore[arg-type]
+        self.assertIsNone(_maybe_start_rolling_palette(scene, ColorCfg(), applying_mode))  # type: ignore[arg-type]
         self.assertIsNone(
             _maybe_start_rolling_palette(scene, ColorCfg(force_palette=True), plain_mode)  # type: ignore[arg-type]
         )
@@ -203,9 +206,26 @@ class SceneGatingTest(unittest.TestCase):
         fp = _maybe_start_rolling_palette(
             scene,  # type: ignore[arg-type]
             ColorCfg(force_palette=True, force_palette_colors=4),
-            applying_mode,  # type: ignore[arg-type]
+            applying_mode,
         )
         self.assertIsInstance(fp, RollingForcePalette)
+        assert fp is not None
+        self.addCleanup(fp.stop)
+
+    def test_a_lap_after_shift_turned_the_forced_palette_off_still_tracks_the_source(self):
+        from types import SimpleNamespace
+
+        from c64cast.app.config import ColorCfg
+        from c64cast.scenes.scenes import _maybe_start_rolling_palette
+
+        mode = MCMDisplayMode(force_palette=True)
+        mode.cycle_style(mock.Mock())
+        self.assertFalse(mode._force_palette)
+        fp = _maybe_start_rolling_palette(
+            SimpleNamespace(name="live"),  # type: ignore[arg-type]
+            ColorCfg(force_palette=True),
+            mode,
+        )
         assert fp is not None
         self.addCleanup(fp.stop)
 

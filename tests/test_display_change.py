@@ -288,6 +288,74 @@ class CarriedOverTest(_ShowTestCase):
         self.assertEqual(after.dither_strength, 1.75)
         self.assertEqual(after.get_live_choice("color_match"), "rgb")
 
+    def _to(self, pl: Playlist, scene: Scene, display: str) -> Any:
+        for _ in range(8):
+            self._press(pl)
+            assert scene.display_mode is not None
+            if scene.display_mode.name == display:
+                return scene.display_mode
+        self.fail(f"{display} never came round")
+
+    def test_a_live_setting_outlasts_the_modes_that_do_not_have_it(self):
+        pl, scene, api = self._show("generative", "mcm")
+        mode = cast(MCMDisplayMode, scene.display_mode)
+        mode.set_live_choice(cast(Any, api), "palette_mode", "vivid")
+        mode.set_live_choice(cast(Any, api), "dither_method", "atkinson")
+        mode.dither_strength = 1.75
+        for display in ("mhires", "mcm"):
+            after = self._to(pl, scene, display)
+            self.assertEqual(after.palette_mode, "vivid")
+            self.assertEqual(after.get_live_choice("dither_method"), "atkinson")
+            self.assertEqual(after.dither_strength, 1.75)
+
+    def test_a_live_setting_put_back_is_carried_as_it_is_now(self):
+        pl, scene, api = self._show("generative", "mcm")
+        cast(Any, scene.display_mode).set_live_choice(api, "palette_mode", "vivid")
+        self._to(pl, scene, "mhires").set_live_choice(api, "palette_mode", "percell")
+        self.assertEqual(self._to(pl, scene, "mcm").palette_mode, "percell")
+
+    def test_a_mode_that_pins_a_setting_does_not_undo_it(self):
+        pl, scene, api = self._show("generative", "mcm")
+        cast(Any, scene.display_mode).set_live_choice(api, "color_match", "rgb")
+        assert scene.display_switch is not None
+        build = scene.display_switch.build
+
+        def pinning(display: str) -> Any:
+            mode = build(display)
+            if display == "hires":
+                cast(Any, mode)._blend_table = mock.Mock()
+                cast(Any, mode)._perceptual = True
+            return mode
+
+        with mock.patch.object(scene.display_switch, "build", side_effect=pinning):
+            with mock.patch.object(scenes, "move_display", return_value=True):
+                for _ in range(2):
+                    pl._change_display(scene)
+                pinned = scene.display_mode
+                pl._change_display(scene)
+        self.assertEqual(cast(Any, pinned).get_live_choice("color_match"), "perceptual")
+        self.assertEqual(cast(Any, scene.display_mode).get_live_choice("color_match"), "rgb")
+
+    def test_a_forced_palette_turned_off_with_shift_stays_off(self):
+        self.cfg.color.force_palette = True
+        for presses, palette_mode in ((1, "percell"), (3, "vivid")):
+            for kind in ("slideshow", "generative"):
+                with self.subTest(kind, palette_mode=palette_mode):
+                    pl, scene, api = self._show(kind, "mcm")
+                    forced = cast(MCMDisplayMode, scene.display_mode)
+                    forced.set_color_map(ColorMap(np.zeros((8, 8, 8), np.uint8), 5, (0, 1)))
+                    for _ in range(presses):
+                        forced.cycle_style(cast(C64Backend, api))
+                    self.assertEqual(
+                        (forced.palette_mode, forced._force_palette), (palette_mode, False)
+                    )
+                    after = self._to(pl, scene, "mhires")
+                    self.assertEqual(
+                        (after.palette_mode, after._force_palette), (palette_mode, False)
+                    )
+                    if kind == "generative":
+                        self.assertIsNotNone(cast(Any, scene)._rolling_fp)
+
     def test_a_setting_left_alone_is_the_next_modes_own(self):
         pl, scene, _ = self._show("generative", "mcm")
         assert scene.display_mode is not None

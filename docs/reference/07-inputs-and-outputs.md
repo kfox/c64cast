@@ -83,8 +83,10 @@ A mode is left out of the round where the scene could not use it:
   whose picture needs the memory a SID tune is playing from.
 
 The frame rate becomes the new mode's own, unless the scene sets `target_fps`.
-Palettes, dithering, brightness and whatever you changed live go with the
-picture. An open menu closes.
+Palettes, dithering, brightness and the color settings you changed live go with
+the picture, and are kept through a mode that does not have them. A `petscii` or
+`hires` style picked with <kbd>SHIFT</kbd> does not: each comes back in its
+configured style. An open menu closes.
 
 The scene keeps the mode each time it comes round again, until c64cast exits or
 the configuration is reloaded. Other scenes keep theirs, and your configuration

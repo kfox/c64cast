@@ -30,8 +30,9 @@ import random
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, fields, replace
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
 from urllib.parse import urlsplit, urlunsplit
+from weakref import WeakKeyDictionary
 
 from c64cast._redact import REDACTED, redact_secrets
 from c64cast.audio.audio_servo import KAWARI_PICTURE_MODES
@@ -2642,6 +2643,27 @@ class LinkCompany:
 DISPLAY_CYCLE = ("petscii", "mcm", "dmcm", "hires", "mhires", "kawari160", "kawari320")
 
 
+def _live_settings(mode: DisplayMode) -> dict[str, Any]:
+    settings: dict[str, Any] = {name: getattr(mode, name) for name in mode.LIVE_PARAMS}
+    settings.update((name, mode.get_live_choice(name)) for name in mode.LIVE_CHOICES)
+    if "palette_mode" in settings:
+        settings["palette_mode"] = (settings["palette_mode"], mode._force_palette)
+    return settings
+
+
+def _change_live_settings(api: C64Backend, mode: DisplayMode, settings: dict[str, Any]) -> None:
+    for name, value in settings.items():
+        if name in mode.LIVE_PARAMS:
+            setattr(mode, name, value)
+        elif name not in mode.LIVE_CHOICES:
+            continue
+        elif name == "palette_mode":
+            palette_mode, forced = value
+            cast(Any, mode).set_palette_mode(api, palette_mode, force_palette=forced)
+        else:
+            mode.set_live_choice(api, name, value)
+
+
 class DisplaySwitch:
     """The other display modes a built scene can move to on this machine, and
     what each of them needs. `build_scene` gives one to every scene that shows
@@ -2653,6 +2675,10 @@ class DisplaySwitch:
         self._ctx = ctx
         self._company = company or LinkCompany()
         self._stills = company is None
+        self._changed_live: dict[str, Any] = {}
+        # A mode can refuse a value (flicker blending pins the color match), so
+        # a change is told by what the mode held, not by what it was given.
+        self._settings_seen: WeakKeyDictionary[DisplayMode, dict[str, Any]] = WeakKeyDictionary()
 
     def displays(self, scene: Scene) -> tuple[str, ...]:
         """The names the scene can show now, in `DISPLAY_CYCLE` order from the
@@ -2668,21 +2694,26 @@ class DisplaySwitch:
 
     def next_mode(self, scene: Scene) -> DisplayMode | None:
         """A new display mode of the next of `displays()`, or None when there
-        is no other. A setting changed live since the mode on screen was built
-        (a MIDI fader, SHIFT) is changed in this one too, where it has it."""
-        current, *others = self.displays(scene)
+        is no other. What was changed live (a MIDI fader, SHIFT) in any mode
+        the scene has shown is changed in this one too, where it has it."""
+        _, *others = self.displays(scene)
         if not others:
             return None
+        self._note_live_changes(scene)
         mode = self.build(others[0])
-        shown, configured = scene.display_mode, self.build(current)
-        assert shown is not None
-        for name in type(mode).LIVE_PARAMS.keys() & type(shown).LIVE_PARAMS.keys():
-            setattr(mode, name, getattr(shown, name))
-        for name in type(mode).LIVE_CHOICES.keys() & type(shown).LIVE_CHOICES.keys():
-            choice = shown.get_live_choice(name)
-            if choice is not None and choice != configured.get_live_choice(name):
-                mode.set_live_choice(self._ctx.api, name, choice)
+        _change_live_settings(self._ctx.api, mode, self._changed_live)
+        self._settings_seen[mode] = _live_settings(mode)
         return mode
+
+    def _note_live_changes(self, scene: Scene) -> None:
+        shown = scene.display_mode
+        assert shown is not None
+        now = _live_settings(shown)
+        before = self._settings_seen.get(shown)
+        if before is None:
+            before = _live_settings(self.build(shown.name))
+        self._changed_live.update({n: v for n, v in now.items() if v != before[n]})
+        self._settings_seen[shown] = now
 
     def build(self, display: str) -> DisplayMode:
         """A new display mode for the scene, `display` being one of
