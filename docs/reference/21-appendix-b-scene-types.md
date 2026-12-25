@@ -150,7 +150,7 @@ auto_cycles = 4
 | **`auto_cycles`**<br>*Type:* `float`<br>*Default:* `4.0` | Complete cycles per render window when time_base = 'auto'. |
 | **`color_mode`**<br>*Type:* `str`<br>*Default:* `'per_voice'` | Oscilloscope coloring: fixed per voice, or by current waveform type. Choices: `per_voice`, `per_waveform`. |
 | **`midi_adsr`**<br>*Type:* `list[int]`<br>*Default:* `[0, 8, 12, 8]` | ADSR envelope as [attack, decay, sustain, release] (4 nibbles 0..15). |
-| **`midi_filter_cutoff`**<br>*Type:* `int`<br>*Default:* `2047` | SID filter cutoff (0..2047); all voices are routed through the filter. Default open (neutral lowpass); swept live by CC74. |
+| **`midi_filter_cutoff`**<br>*Type:* `int`<br>*Default:* `2047` | SID filter cutoff (0..2047), for all voices. Default open, which bypasses a lowpass with no resonance; swept live by CC74. |
 | **`midi_filter_mode`**<br>*Type:* `str`<br>*Default:* `'lowpass'` | SID filter mode for MIDI notes. Choices: `lowpass`, `bandpass`, `highpass`. |
 | **`midi_filter_resonance`**<br>*Type:* `int`<br>*Default:* `0` | SID filter resonance (0..15) for MIDI notes; swept live by CC71. |
 | **`midi_master_volume`**<br>*Type:* `int`<br>*Default:* `15` | SID master volume nibble (0..15) for MIDI notes; CC7. |

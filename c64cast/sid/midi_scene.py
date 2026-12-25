@@ -190,6 +190,7 @@ _CC_RESONANCE = 71  # filter resonance
 _CC_RELEASE = 72  # envelope release
 _CC_ATTACK = 73  # envelope attack
 _CC_CUTOFF = 74  # filter cutoff
+_CUTOFF_OPEN = 127 << 4  # where CC74 at its maximum lands
 _CC_DECAY = 75  # envelope decay
 
 
@@ -659,20 +660,36 @@ class MidiScene(VoiceScopeRenderer, Scene):
         # Filter mode in the high nibble of $D418: lp=1, bp=2, hp=4.
         return {"lowpass": 0x1, "bandpass": 0x2, "highpass": 0x4}.get(self.filter_mode, 0x1)
 
+    def _filter_engaged(self) -> bool:
+        # Bypassed while it would shape nothing: with all three voices routed, an
+        # open lowpass cost a note 5 dB on one real 6581 and 22 dB on another.
+        return (
+            self.filter_mode != "lowpass"
+            or self.filter_resonance > 0
+            or self.filter_cutoff < _CUTOFF_OPEN
+        )
+
     def _res_filt_byte(self) -> int:
         # $D417: high nibble = resonance, low 3 bits route voices 1-3 to the
-        # filter. All three are routed, or the cutoff/resonance CCs sweep a
-        # filter no voice passes through.
-        return ((self.filter_resonance & 0xF) << 4) | 0x07
+        # filter.
+        return ((self.filter_resonance & 0xF) << 4) | (0x07 if self._filter_engaged() else 0)
+
+    def _mode_vol_byte(self) -> int:
+        mode = self._mode_bits() if self._filter_engaged() else 0
+        return ((mode & 0xF) << 4) | (self.master_volume & 0xF)
 
     def _write_mode_vol(self) -> None:
-        mv = ((self._mode_bits() & 0xF) << 4) | (self.master_volume & 0xF)
-        self._write_sid(SID.MODE_VOL, mv)
+        self._write_sid(SID.MODE_VOL, self._mode_vol_byte())
 
     def _write_filter(self) -> None:
         fc = self.filter_cutoff
-        self._write_sid(SID.FC_LO, fc & 0x07, (fc >> 3) & 0xFF)
-        self._write_sid(SID.RES_FILT, self._res_filt_byte())
+        self._write_sid(
+            SID.FC_LO,
+            fc & 0x07,
+            (fc >> 3) & 0xFF,
+            self._res_filt_byte(),
+            self._mode_vol_byte(),
+        )
 
     def _write_pulse_width(self) -> None:
         for vidx in range(SID.N_VOICES):
@@ -736,7 +753,6 @@ class MidiScene(VoiceScopeRenderer, Scene):
     def _program_global_sid(self) -> None:
         # Cutoff defaults open, so a lowpass patch is neutral until CC74 sweeps.
         self._write_filter()
-        self._write_mode_vol()
 
     def _drain_envelopes(self) -> None:
         """Release every voice at the fastest rate and wait for it to reach

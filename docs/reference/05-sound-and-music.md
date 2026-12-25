@@ -799,8 +799,9 @@ The controller map:
 | 72 / 73 / 75 | Release / attack / decay |
 | 74 | Filter cutoff |
 
-The filter is audible because all three voices are routed through it; a cutoff
-that starts open means a lowpass patch is neutral until you sweep it.
+An open lowpass with no resonance, the default, is bypassed, so notes play at
+full level. Lowering the cutoff or raising the resonance routes all three voices
+through the filter, which can make them noticeably quieter on a real 6581.
 
 In the default `shared` voice mode one MIDI channel spreads across all three
 voices. With `multitimbral`, `midi_voice_channels` routes channels to fixed
