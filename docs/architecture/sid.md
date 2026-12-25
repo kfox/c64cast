@@ -191,8 +191,12 @@ two gates decide whether to overwrite it:
    song's answer.
 2. **The sampled post-INIT latch must not already be far below the kernal
    default.** A 2×/3×/4× multispeed sits at 1/2, 1/3, 1/4 of it — well clear of
-   the noise in a `_DIVIDER_LATCH_SAMPLES`-read (16) max of a free-running
-   down-counter. This catches tunes whose speed bit lies.
+   the noise in the max of a free-running down-counter, read at least
+   `_DIVIDER_LATCH_SAMPLES` (16) times and for at least
+   `_DIVIDER_LATCH_WINDOW_S`, one turn of the timer at its longest period. The
+   window is for the TeensyROM+: 16 of its reads take 4.5 ms of a 17 ms count,
+   and 29% of such bursts read even a 50 Hz latch as a multispeed one. A PAL
+   tune misread that way keeps the kernal's 60 Hz. This gate catches tunes whose speed bit lies.
 
 The latch is computed from the **machine's** clock for the **tune's** rate
 (`cia1_latch_for_rate(frame_rate(tune_clock), machine_system)`), so tempo comes

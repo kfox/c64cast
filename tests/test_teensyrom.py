@@ -10,6 +10,7 @@ against the firmware protocol.
 from __future__ import annotations
 
 import contextlib
+import itertools
 import os
 import struct
 import tempfile
@@ -31,7 +32,7 @@ from c64cast.audio.audio_rate import nmi_sample_store
 from c64cast.hw import api
 from c64cast.hw import teensyrom_api as tr_api
 from c64cast.hw import teensyrom_dma as tr_dma
-from c64cast.hw.api import _DEFAULT_PLAYER_LAYOUT
+from c64cast.hw.api import _DEFAULT_PLAYER_LAYOUT, parse_psid_for_player
 from c64cast.hw.backend import (
     TEENSYROM_PROFILE,
     ULTIMATE_PROFILE,
@@ -1866,11 +1867,41 @@ class BackendTest(unittest.TestCase):
             t.queue_token(TOK_ACK)
             t.queue_raw(b"\x00\x40")  # $4000 little-endian on the wire
         t.queue_token(TOK_ACK)  # divider write
-        with mock.patch.object(api, "time", FakeTime(sleep=None)):
+        slow_reads = itertools.count(step=b._DIVIDER_LATCH_WINDOW_S)
+        with mock.patch.object(
+            api, "time", FakeTime(sleep=None, monotonic=lambda: next(slow_reads))
+        ):
             n = b._tune_play_divider()
         self.assertEqual(n, 2)
         # Divider byte patched at player_base + DIVIDER_OFFSET ($C300+59=$C33B).
         self.assertIn(b"\x64\xfb\xc3\x3b\x00\x01\x02", bytes(t.sent))
+
+    def test_fast_reads_still_see_the_top_of_the_timers_count(self):
+        # A TeensyROM+ answers a read in 0.3 ms, so a burst can start and end
+        # low in one count of the timer.
+        latch = kernal_cia1_latch("NTSC")
+        phi2 = actual_rate_for_latch(latch, "NTSC") * (latch + 1)
+        for start in range(0, latch, latch // 12):
+            with self.subTest(count_at_first_read=start):
+                b, _ = self._backend(read=True)
+                b._sid_player_layout = _DEFAULT_PLAYER_LAYOUT
+                b._sid_parsed = parse_psid_for_player(make_psid(clock="PAL"))
+                b._sid_play_rate = "auto"
+                clock = [0.0]
+
+                def count_down(_addr, _length, clock=clock, start=start):
+                    clock[0] += 0.0003
+                    return ((start - int(clock[0] * phi2)) % (latch + 1)).to_bytes(2, "little")
+
+                now = FakeTime(sleep=None, monotonic=lambda clock=clock: clock[0])
+                with (
+                    mock.patch.object(b, "read_memory", side_effect=count_down),
+                    mock.patch.object(b, "_emit"),
+                    mock.patch.object(b, "flush"),
+                    mock.patch.object(api, "time", now),
+                ):
+                    b._tune_play_divider()
+                self.assertAlmostEqual(b.sid_vsync_play_rate_hz(), frame_rate("PAL"), places=1)
 
     def test_cue_song_reinit_on_tr_is_pure_dma(self):
         # SHIFT-driven subtune re-INIT is a pure-DMA vector swap (no reset / no

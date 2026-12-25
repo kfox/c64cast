@@ -1188,14 +1188,20 @@ class _SidPlayerMixin(BufferedWriteBackend):
 
     # CIA #1 Timer A latch sampling for [_tune_play_divider]. $DC04/$DC05 are
     # write-only; a read returns the live down-count, so the latch is estimated
-    # as the max over a burst of reads. That max is biased low: the count is
-    # roughly uniform over [0, latch], so the max of n reads averages n/(n+1)
-    # of the true latch with a fat tail — at n=8, one run in six lands below
-    # 0.8 and one in sixty below 0.6, and on hardware an 8-sample burst against
-    # a kernal 60 Hz jiffy reported 75.6 Hz. 16 keeps that tail off
+    # as the max over a burst of reads. That max is biased low: over REST, where
+    # a read is slow enough to land anywhere in the count, the max of n reads
+    # averages n/(n+1) of the true latch with a fat tail — at n=8, one run in
+    # six lands below 0.8 and one in sixty below 0.6, and on hardware an 8-sample
+    # burst against a kernal 60 Hz jiffy reported 75.6 Hz. 16 keeps that tail off
     # `_apply_play_rate`'s self-timed floor (a false trip there silently skips
     # the tempo correction) at ~110 ms of REST reads once per tune.
     _DIVIDER_LATCH_SAMPLES = 16
+
+    # The least time those reads cover: one turn of the timer at its longest
+    # period, 65536 cycles at PAL's 985 kHz. A TeensyROM+ answers a read in
+    # 0.3 ms, so 16 of them span 4.5 ms, and measured against a 50 Hz latch 29%
+    # of such bursts missed the top of the count and fell below that floor.
+    _DIVIDER_LATCH_WINDOW_S = 0.067
 
     # Target kernal-services rate. SCNKEY at >= 30 Hz keeps $028D updating fast
     # enough for the 10 Hz keyboard poller.
@@ -1249,8 +1255,8 @@ class _SidPlayerMixin(BufferedWriteBackend):
           * the latch sampled after INIT must not already be far below this
             machine's kernal default. A tune running 2x/3x/4x multispeed sits
             at 1/2, 1/3, 1/4 of it — well clear of the noise in a
-            `_DIVIDER_LATCH_SAMPLES`-read max of a free-running down-counter,
-            which is what `sampled_latch` is.
+            max of a free-running down-counter read for at least one of its
+            turns, which is what `sampled_latch` is.
 
         Best-effort: a failed write logs and returns None, leaving the tune at
         the kernal rate exactly as before."""
@@ -1333,9 +1339,12 @@ class _SidPlayerMixin(BufferedWriteBackend):
         # Settle so INIT has had a chance to reprogram CIA #1 Timer A.
         time.sleep(settle_s)
         # The CIA latch is write-only at $DC04/$DC05; reading those returns the
-        # current down-count. Max over a small window catches a fresh reload.
+        # current down-count, so the highest one seen stands in for it.
         max_count = 0
-        for _ in range(self._DIVIDER_LATCH_SAMPLES):
+        samples = 0
+        window_end = time.monotonic() + self._DIVIDER_LATCH_WINDOW_S
+        while samples < self._DIVIDER_LATCH_SAMPLES or time.monotonic() < window_end:
+            samples += 1
             buf = self.read_memory(CIA1.TIMER_A_LO, 2)
             if buf is None or len(buf) < 2:
                 log.debug(
