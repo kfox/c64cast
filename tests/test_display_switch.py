@@ -76,6 +76,7 @@ class _SwitchTestCase(unittest.TestCase):
         *,
         audio: bool = False,
         sampler: bool = False,
+        is_ensemble: bool = False,
     ) -> Scene:
         with quiet_logging():
             scene = build_scene(
@@ -86,6 +87,7 @@ class _SwitchTestCase(unittest.TestCase):
                 cast(WebcamSource, SimpleNamespace()),
                 reu_available=True,
                 sampler_available=sampler,
+                is_ensemble=is_ensemble,
             )
         self.addCleanup(scene.teardown)
         return scene
@@ -165,6 +167,19 @@ class SoundTest(_SwitchTestCase):
         offered = self._displays(_machine(U64, kawari=True), self._video("mhires"), audio=True)
         self.assertEqual(set(offered), C64_MODES)
 
+    def test_a_scene_the_reu_pump_does_not_play_keeps_the_kawari_modes(self):
+        self.cfg.audio.use_reu_pump = True
+        s = SceneCfg(type="webcam", display="mhires")
+        api = _machine(U64, kawari=True)
+        for audio, is_ensemble, offered in (
+            (True, False, set()),
+            (False, False, KAWARI_MODES),
+            (True, True, KAWARI_MODES),
+        ):
+            with self.subTest(audio=audio, is_ensemble=is_ensemble):
+                shown = set(self._displays(api, s, audio=audio, is_ensemble=is_ensemble))
+                self.assertEqual(shown & KAWARI_MODES, offered)
+
 
 class OverlayTest(_SwitchTestCase):
     def _with_overlay(self, **overlay: Any) -> set[str]:
@@ -218,6 +233,8 @@ class SidTuneTest(_SwitchTestCase):
         self.assertEqual(self._offered(make_psid(payload=uses_3000)), {"petscii"})
         uses_2000 = (0x60, 0xEE, 0x00, 0x20, 0x60)
         self.assertEqual(self._offered(make_psid(payload=uses_2000)), {"petscii", "mcm"})
+        only_reads_3000 = (0x60, 0xAD, 0x00, 0x30, 0x60)
+        self.assertEqual(self._offered(make_psid(payload=only_reads_3000)), {"petscii"})
 
     def test_nothing_else_is_offered_before_the_player_has_a_place(self):
         s = SceneCfg(
@@ -252,6 +269,31 @@ class SidTuneTest(_SwitchTestCase):
         self.assertTrue(source.leaves_room_for((SCREEN_REGION,)))
         self.assertFalse(source.leaves_room_for((SCREEN_REGION, BITMAP_REGION)))
         self.assertFalse(source.leaves_room_for((SCREEN_REGION, MCM_CHARSET_REGION)))
+
+    def test_a_player_with_nowhere_else_to_go_still_clears_the_mode_on_screen(self):
+        """The holes the tune leaves are both in the bitmap area, the larger one
+        in mcm's character set."""
+        source = SidFileAudioSource(
+            cast(C64Backend, FakeAPI()),
+            self._file(".sid", make_psid(payload=(0x60,) * 0x40)),
+            display_mode=cast(
+                Any, SimpleNamespace(name="mcm", bank0_ram=(SCREEN_REGION, MCM_CHARSET_REGION))
+            ),
+            system="NTSC",
+        )
+        self.addCleanup(source.teardown)
+        taken = bytearray(b"\x01" * 0x10000)
+        taken[0x2800:0x2900] = bytes(0x100)
+        taken[0x3200:0x3400] = bytes(0x200)
+        placement = SimpleNamespace(
+            avoid=taken, display=bytearray(0x10000), play_bank=None, trusted=True
+        )
+        with patch("c64cast.sid.sid_host_emu.analyze_placement", return_value=placement):
+            source.setup()
+        avoid = cast(FakeAPI, source._api).sid_played_avoid
+        assert avoid is not None
+        self.assertFalse(any(avoid[0x2800:0x2900]))
+        self.assertTrue(all(avoid[0x3200:0x3400]))
 
 
 class BuildTest(_SwitchTestCase):
@@ -314,8 +356,13 @@ class BuildTest(_SwitchTestCase):
         assert scene.display_switch is not None
         self.assertIsNone(scene.display_switch.target_fps(scene.display_switch.build("mhires")))
 
-    def test_a_blank_scene_has_no_switch(self):
-        self.assertIsNone(self._scene(_machine(U64), SceneCfg(type="blank")).display_switch)
+    def test_a_blank_picture_has_no_switch(self):
+        for s in (
+            SceneCfg(type="blank"),
+            SceneCfg(type="video", file=self._file(".mp4"), display="blank"),
+        ):
+            with self.subTest(type=s.type):
+                self.assertIsNone(self._scene(_machine(U64), s).display_switch)
 
 
 if __name__ == "__main__":

@@ -2644,8 +2644,8 @@ DISPLAY_CYCLE = ("petscii", "mcm", "dmcm", "hires", "mhires", "kawari160", "kawa
 
 class DisplaySwitch:
     """The other display modes a built scene can move to on this machine, and
-    what each of them needs. `build_scene` gives one to every scene type that
-    renders a frame."""
+    what each of them needs. `build_scene` gives one to every scene that shows
+    frames in one of the `DISPLAY_CYCLE` modes."""
 
     def __init__(self, ctx: _SceneBuildContext, company: LinkCompany | None):
         """`company` is None for a scene of still pictures, which plays no
@@ -2752,10 +2752,13 @@ class DisplaySwitch:
 
 def _make_switchable(ctx: _SceneBuildContext, scene: Scene, company: LinkCompany | None) -> None:
     """Give a frame-bearing scene its :class:`DisplaySwitch` and the default
-    frame rate for the display mode it starts in."""
+    frame rate for the display mode it starts in. A video on the blank display
+    shows no frames, so it gets only the rate."""
     assert scene.display_mode is not None
-    scene.display_switch = DisplaySwitch(ctx, company)
-    scene.target_fps = scene.display_switch.target_fps(scene.display_mode)
+    switch = DisplaySwitch(ctx, company)
+    scene.target_fps = switch.target_fps(scene.display_mode)
+    if scene.display_mode.name in DISPLAY_CYCLE:
+        scene.display_switch = switch
 
 
 def _dac_breaks_the_picture(ctx: _SceneBuildContext) -> bool:
