@@ -502,6 +502,22 @@ class PanelLifetimeTest(unittest.TestCase):
         self.assertTrue(pl.menu_active.is_set())
         self.assertFalse(pl.pause_event.is_set())
 
+    def test_a_commodore_key_pause_before_the_menus_own_is_the_only_one(self):
+        scene, _, pl = self._mhires_menu()
+        pl.nav_queue.append(KEYBUF.RETURN)
+        pl.menu.service()
+        pl.pause_event.set()
+        pl.resume_event.set()
+        with (
+            quiet_logging(),
+            mock.patch.object(scene, "freeze", return_value=True, create=True),
+            mock.patch.object(scene, "unfreeze", create=True),
+        ):
+            pl._handle_pause()
+        self.assertFalse(pl.pause_event.is_set())
+        self._draw_and_service(scene, pl)
+        self.assertFalse(pl.pause_event.is_set())
+
     def test_a_change_is_offered_for_saving_before_the_pause(self):
         for answer in ("yes", "no"):
             with self.subTest(answer=answer):

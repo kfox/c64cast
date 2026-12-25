@@ -1648,6 +1648,9 @@ class Playlist:
     def _handle_pause(self) -> None:
         """Hold the current scene in place until the pause ends, or, for a
         scene that cannot be held, tear it down and idle the machine."""
+        # C= can pause while the menu's own pause still waits for a frame, and
+        # that one would then follow the resume.
+        self.menu.pause_due = False
         scene = self.current
         paused_at = time.time()
         if scene is not None and self._freeze(scene):
