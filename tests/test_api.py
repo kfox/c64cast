@@ -170,6 +170,21 @@ class DacSampleRateTest(unittest.TestCase):
         ):
             pacing = self.api.dac_pacing(bitmap=bitmap, multicolor=multicolor)
             self.assertEqual(pacing.bitmap_tempo, tempo, (bitmap, multicolor))
+            self.assertFalse(pacing.lowers_pitch, (bitmap, multicolor))
+
+    def test_a_staged_bitmap_scene_starts_at_the_drain_measured_for_it(self):
+        self.api.profile = replace(self.api.profile, supports_system_mode=True, system="NTSC")
+        for multicolor, tempo in ((True, 0.952), (False, 0.962)):
+            pacing = self.api.dac_pacing(bitmap=True, multicolor=multicolor, staged=True)
+            self.assertEqual(pacing.bitmap_tempo, tempo, multicolor)
+            self.assertTrue(pacing.lowers_pitch, multicolor)
+
+    def test_a_staged_scene_on_an_unmeasured_machine_paces_as_unstaged(self):
+        self.api.profile = replace(self.api.profile, supports_system_mode=False)
+        self.assertEqual(
+            self.api.dac_pacing(bitmap=True, multicolor=True, staged=True),
+            self.api.dac_pacing(bitmap=True, multicolor=True),
+        )
 
 
 class DmaWriteErrorHandlingTest(unittest.TestCase):

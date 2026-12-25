@@ -5295,11 +5295,11 @@ class _UnderrunStubAudio:
         return {"full_underruns": self.underruns, "partial_underruns": 0}
 
 
-def _link_tempo_scene(link_tempo: float) -> VideoScene:
+def _link_tempo_scene(link_tempo: float, *, lowers_pitch: bool = False) -> VideoScene:
     """A video with an unset tempo, with DAC audio over a link whose bitmap
     tempo is `link_tempo`."""
     api = mock_backend()
-    api.dac_pacing.return_value = DacPacing(DEFAULT_DAC_SAMPLE_RATE, link_tempo)
+    api.dac_pacing.return_value = DacPacing(DEFAULT_DAC_SAMPLE_RATE, link_tempo, lowers_pitch)
     audio = mock.MagicMock(can_stream_to_reu=False)
     audio.effective_rate = DEFAULT_DAC_SAMPLE_RATE
     return VideoScene(
@@ -5383,6 +5383,18 @@ class FollowDrainTest(unittest.TestCase):
         self.assertEqual(kwargs["tempo_scale"], 0.79)
         # So a run opened at a followed 1.0 still has a graph to retune.
         self.assertIs(kwargs["tempo_follow"], True)
+
+    def test_the_sound_is_resampled_only_where_the_link_lowers_its_pitch(self):
+        for lowers_pitch in (True, False):
+            with (
+                mock.patch("c64cast.scenes.scenes.ensure_pyav", return_value=True),
+                mock.patch("c64cast.scenes.scenes.AVFileSource") as source_cls,
+            ):
+                source_cls.return_value.a_stream = None
+                scene = _link_tempo_scene(0.95, lowers_pitch=lowers_pitch)
+                scene.setup()
+                scene.teardown()
+            self.assertIs(source_cls.call_args.kwargs["tempo_by_rate"], lowers_pitch)
 
     def test_a_scene_the_link_starts_at_full_speed_follows_a_slower_drain(self):
         # A TeensyROM+ whose slices are locked to the sample store starts at

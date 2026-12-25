@@ -116,11 +116,14 @@ class DacPacing:
     """How a ``$D418``-DAC scene plays over this link: `sample_rate`, the DAC
     rate for an unset [audio].sample_rate, and `bitmap_tempo`, the clock/wall
     speed a bitmap video drains at, for an unset [audio].dac_bitmap_tempo_*
-    (1.0 outside a bitmap mode). One answer, so the two describe the same
-    write path."""
+    (1.0 outside a bitmap mode). `lowers_pitch` is whether the ticks the NMI
+    player misses there are single ones, which slow the sound and lower it
+    alike, rather than long gaps between runs at full speed, which leave the
+    pitch alone. One answer, so all of them describe the same write path."""
 
     sample_rate: int
     bitmap_tempo: float
+    lowers_pitch: bool = False
 
 
 class BackendCapabilityError(RuntimeError):
@@ -382,12 +385,10 @@ class HardwareProfile:
     def staged_bitmap_drain(self, mode: str) -> float | None:
         """The fraction of real time the `$D418` DAC's clock advances at while
         an audio file plays over the REU-staged bitmap `mode` ("hires" or
-        "mhires") on this machine, or None where that is unmeasured. The staged frames never cross the link,
-        so `halt_cycles_per_byte` cannot predict it.
+        "mhires") on this machine, or None where that is unmeasured. The staged
+        frames never cross the link, so `halt_cycles_per_byte` cannot predict it.
 
-        Not `C64Backend.dac_bitmap_tempo`: that is the drain under a bitmap
-        video's writes, 0.88..0.89 on the same machine, and starting a file
-        there plays it about 7% fast."""
+        A bitmap video starts from the same figure (`C64Backend.dac_pacing`)."""
         if not self.supports_system_mode:
             return None
         return ULTIMATE_64_STAGED_BITMAP_DRAIN.get((self.system, mode))
@@ -669,12 +670,16 @@ class C64Backend(ABC):
 
     def dac_pacing(self, *, bitmap: bool, multicolor: bool, staged: bool = False) -> DacPacing:
         """The DAC pacing for a scene in a bitmap mode (MultiHires when
-        `multicolor`, its frames staged through the REU when `staged`) or not.
-        The bitmap tempo was measured on an Ultimate
-        64-II NTSC; a TeensyROM writing with WriteC64Mem lands within 1% of the
-        same figures."""
-        tempo = (0.88 if multicolor else 0.89) if bitmap else 1.0
-        return DacPacing(DEFAULT_DAC_SAMPLE_RATE, tempo)
+        `multicolor`, its frames staged through the REU when `staged`) or not."""
+        if not bitmap:
+            return DacPacing(DEFAULT_DAC_SAMPLE_RATE, 1.0)
+        if staged:
+            drain = self.profile.staged_bitmap_drain("mhires" if multicolor else "hires")
+            if drain is not None:
+                return DacPacing(DEFAULT_DAC_SAMPLE_RATE, drain, lowers_pitch=True)
+        # Measured on an Ultimate 64-II NTSC; a TeensyROM writing with
+        # WriteC64Mem lands within 1% of the same figures.
+        return DacPacing(DEFAULT_DAC_SAMPLE_RATE, 0.88 if multicolor else 0.89)
 
     def note_nmi_consumer(self, active: bool, store: NmiSampleStore | None = None) -> None:
         """A sample player driven by the CIA2 NMI has started (or stopped)

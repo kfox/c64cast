@@ -1831,7 +1831,7 @@ class VideoScene(MediaFileMixin, Scene):
                     decode_target=decode_target,
                     tempo_scale=self._starting_tempo(),
                     tempo_follow=self.tempo_follow,
-                    tempo_by_rate=self.streams_to_reu,
+                    tempo_by_rate=self.lost_ticks_lower_the_pitch,
                     audio_url=self.audio_url,
                     on_scan_progress=on_scan_progress,
                 )
@@ -2167,6 +2167,12 @@ class VideoScene(MediaFileMixin, Scene):
     def streams_to_reu(self) -> bool:
         """Whether the soundtrack goes to the REU pump as it is decoded."""
         return bool(getattr(self.audio, "can_stream_to_reu", False)) and not self.preloads_to_reu
+
+    @property
+    def lost_ticks_lower_the_pitch(self) -> bool:
+        """Whether the sound drains slow because the NMI player misses single
+        ticks, so it plays flat by the same fraction."""
+        return self.streams_to_reu or (self.dac_pacing is not None and self.dac_pacing.lowers_pitch)
 
     def _setup_segments(self) -> list[tuple[str, float]]:
         """The SegmentedProgress weights for this scene's blocking setup

@@ -1582,10 +1582,10 @@ class AVFileSource:
             self._resampler = None
 
         # Bitmap + $D418-DAC tempo compensation. On the host-DMA 4-bit DAC path
-        # over a bitmap display mode, heavy REU bank-swap writes bias the audio
-        # servo and stretch playback to ~1/tempo_scale at correct pitch, so the
-        # content is pre-compressed by the inverse factor: audio through an
-        # `atempo` graph at 1/tempo_scale, video PTS × tempo_scale. 1.0 is a
+        # over a bitmap display mode, the frame writes and REU copies stretch
+        # playback to ~1/tempo_scale, so the content is pre-compressed by the
+        # inverse factor: audio through an `atempo` graph at 1/tempo_scale (or
+        # by resampling, `tempo_by_rate`), video PTS × tempo_scale. 1.0 is a
         # no-op. atempo spans 0.5..2.0 per stage, which is why
         # validate_dac_bitmap_tempo_cfg holds tempo_scale ≥ 0.5.
         #
