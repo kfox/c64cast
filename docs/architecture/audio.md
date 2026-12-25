@@ -728,7 +728,7 @@ With `[audio].use_reu_pump` on, a video's sound goes through a 64 KB ring at `RE
 
 **A link that goes down** holds the producer at the write that failed (`_write_through_outage`) until it lands or the scene stops, and a blocked `push_samples` waits with it. Skipping the write would leave the ring's previous lap where silence was meant to be.
 
-**If the pump never arms** the scene plays silent with its clock on the wall's, since a picture slaved to a clock that stands still would freeze.
+**If the pump never arms**, or [a display change](scenes.md#display_movepy--changing-a-running-scenes-display-mode) cannot put it back (`fall_silent`), the scene plays silent with its clock on the wall's, since a picture slaved to a clock that stands still would freeze. After a change that worked, `rehook` has `PlayedEstimate` measure the rate afresh: another mode costs the NMI other ticks.
 
 **Pitch.** Under REU-staged frames the NMI's lost ticks slow the sound and lower it together, so `atempo`, which keeps pitch, would fix half of it. The decoder resamples instead (`tempo_by_rate`; the other modes lose mostly whole gaps and split the two, [video-color.md](video-color.md#bitmap--d418-dac-tempo-compensation-tempo_scale)), and the scene follows `ReuStream.measured_drain`. On a U64 a 440 Hz tone in an `mhires` clip measured 428 Hz through a pump that compensated for nothing, and 439–440 Hz through the stream.
 

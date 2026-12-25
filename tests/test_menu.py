@@ -6,13 +6,14 @@ from __future__ import annotations
 import unittest
 from types import SimpleNamespace
 from typing import cast
+from unittest import mock
 
 import numpy as np
 from _fakes import FakeAPI, quiet_logging
 
 from c64cast.app.config import Config, SceneCfg
 from c64cast.app.playlist import Playlist
-from c64cast.hw.backend import BufferedWriteBackend, C64Backend
+from c64cast.hw.backend import BufferedWriteBackend, C64Backend, LinkError
 from c64cast.hw.c64 import KEYBUF, SCREEN
 from c64cast.scenes.overlays.menu import MenuItem, MenuOverlay, build_menu_items, can_show_menu
 from c64cast.scenes.scenes import Scene
@@ -61,6 +62,10 @@ class FakeScene:
         self.duration_s = duration_s
         self.target_fps = target_fps
         self.name = "scene"
+        self.redraw_due = False
+
+    def redraw(self):
+        self.redraw_due = True
 
     def teardown(self):
         pass
@@ -116,6 +121,11 @@ class OptionModelTest(unittest.TestCase):
             name = "mcm"
 
         self.assertFalse(can_show_menu(cast(Scene, FakeScene(SceneCfg(type="webcam"), McmMode()))))
+
+    def test_a_staged_bitmap_cannot_show_the_menu(self):
+        mode = BitmapMode()
+        mode.use_reu_staged = True
+        self.assertFalse(can_show_menu(cast(Scene, FakeScene(SceneCfg(type="video"), mode))))
 
 
 class LiveApplyTest(unittest.TestCase):
@@ -192,6 +202,20 @@ class NavTest(unittest.TestCase):
         self.assertEqual(ov.sel, 0)
         ov.on_key(KEYBUF.CRSR_UP)  # wrap to last
         self.assertEqual(ov.sel, n - 1)
+
+    def test_the_pause_row_comes_first_and_has_no_value_to_change(self):
+        ov = _overlay(self._scene())
+        self.assertIn(">PAUSE", " ".join(text for text, _ in ov._panel_lines()))
+        for code in (KEYBUF.CRSR_RIGHT, KEYBUF.CRSR_LEFT):
+            ov.on_key(code)
+        self.assertFalse(ov.dirty)
+        self.assertFalse(ov.closed)
+
+    def test_return_on_a_value_does_nothing(self):
+        ov = _overlay(self._scene())
+        ov.on_key(KEYBUF.CRSR_DOWN)
+        ov.on_key(KEYBUF.RETURN)
+        self.assertFalse(ov.closed)
 
     def test_crsr_right_changes_value_and_marks_dirty(self):
         scene = self._scene()
@@ -324,25 +348,6 @@ class RenderTest(unittest.TestCase):
                 self.assertIn(bitmap, painted)
                 self.assertEqual({page & 0x8000 for page in painted}, {screen & 0x8000})
 
-    def test_staged_bitmap_skips_panel(self):
-        mode = BitmapMode()
-        mode.use_reu_staged = True
-        scene = FakeScene(SceneCfg(type="generative", display="mhires", source="plasma"), mode)
-        api = FakeAPI()
-        ov = MenuOverlay(
-            cast(Scene, scene),
-            cast(C64Backend, api),
-            can_save=True,
-            prompt_to_save=True,
-            save_fn=lambda: True,
-        )
-        # The skip path logs a one-shot warning; assert it (and keep it off the
-        # test console) rather than letting it spam every suite run.
-        with self.assertLogs("c64cast.menu", level="WARNING") as cm:
-            ov.process_frame(cast(C64Backend, api), cast(Scene, scene), 0.0)
-        self.assertTrue(any("panel not drawn on REU-staged" in m for m in cm.output))
-        self.assertEqual(api.regions, {}, "staged bitmap scene draws no panel (preview only)")
-
     def test_panel_repaints_every_frame_over_dynamic_scene(self):
         # Regression: a scene that re-renders the panel's addresses every frame
         # (e.g. generative plasma) would clobber the panel, and the panel's own
@@ -452,7 +457,7 @@ class PanelLifetimeTest(unittest.TestCase):
         pl = self._open_over(scene, api)
         frame()
         rows_browsing = len(pl.menu.overlay._panel_lines())  # type: ignore[union-attr]
-        pl.nav_queue.append(KEYBUF.CRSR_RIGHT)
+        pl.nav_queue.extend((KEYBUF.CRSR_DOWN, KEYBUF.CRSR_RIGHT))
         pl.menu.service()
         frame()
         pl.menu_event.set()
@@ -464,6 +469,162 @@ class PanelLifetimeTest(unittest.TestCase):
         end = SCREEN.RAM + (2 + rows_browsing) * SCREEN.W_CHARS
         screen = still["screen"].tobytes()
         self.assertEqual(bytes(api.ram[below:end]), screen[below - SCREEN.RAM : end - SCREEN.RAM])
+
+    def _mhires_menu(self) -> tuple[FakeScene, FakeAPI, Playlist]:
+        scene = FakeScene(SceneCfg(type="slideshow", display="mhires"), BitmapMode())
+        api = FakeAPI()
+        return scene, api, self._open_over(scene, api)
+
+    def _draw_and_service(self, scene: FakeScene, pl: Playlist) -> None:
+        pl.menu.repaint = False
+        scene.redraw_due = False
+        pl.menu.service()
+
+    def test_moving_the_selection_draws_the_panel_and_leaves_the_picture(self):
+        scene, api, pl = self._mhires_menu()
+        for key in (KEYBUF.CRSR_DOWN, KEYBUF.CRSR_UP):
+            with self.subTest(key=key):
+                self._draw_and_service(scene, pl)
+                api.regions.clear()
+                pl.nav_queue.append(key)
+                pl.menu.service()
+                self.assertFalse(pl.menu.repaint or scene.redraw_due)
+                pl.menu.draw_panel()
+                self.assertTrue(api.regions)
+                api.regions.clear()
+                pl.menu.draw_panel()
+                self.assertFalse(api.regions)
+
+    def test_the_run_loop_shows_a_moved_selection_without_a_frame(self):
+        scene, api, pl = self._mhires_menu()
+        self._draw_and_service(scene, pl)
+        api.regions.clear()
+        pl.nav_queue.append(KEYBUF.CRSR_DOWN)
+        drawn: list[int] = []
+
+        def stop_after_one_tick(_scene, next_deadline):
+            drawn.append(len(api.regions))
+            pl.stop_event.set()
+            return next_deadline
+
+        with (
+            mock.patch.object(pl, "_advance"),
+            mock.patch.object(pl, "_idle_pace", stop_after_one_tick),
+            mock.patch.object(pl, "run_one_frame", side_effect=stop_after_one_tick) as frame,
+        ):
+            pl.run()
+        frame.assert_not_called()
+        self.assertGreater(drawn[0], 0)
+
+    def test_a_changed_value_draws_the_picture_again(self):
+        scene, _, pl = self._mhires_menu()
+        self._draw_and_service(scene, pl)
+        pl.nav_queue.extend((KEYBUF.CRSR_DOWN, KEYBUF.CRSR_RIGHT))
+        pl.menu.service()
+        self.assertTrue(pl.menu.repaint and scene.redraw_due)
+
+    def test_the_panel_waits_for_a_link_that_is_down(self):
+        scene, api, pl = self._mhires_menu()
+        self._draw_and_service(scene, pl)
+        pl.nav_queue.append(KEYBUF.CRSR_DOWN)
+        pl.menu.service()
+        with mock.patch.object(api, "write_region", side_effect=LinkError("down")):
+            pl.menu.draw_panel()
+        api.regions.clear()
+        pl.menu.draw_panel()
+        self.assertTrue(api.regions)
+
+    def test_return_on_the_first_row_closes_the_menu_and_pauses(self):
+        scene, _, pl = self._mhires_menu()
+        scene.redraw_due = False
+        pl.nav_queue.append(KEYBUF.RETURN)
+        pl.menu.service()
+        self.assertFalse(pl.menu_active.is_set())
+        self.assertEqual(scene.overlays, [])
+        self.assertTrue(scene.redraw_due)
+        self.assertFalse(pl.pause_event.is_set(), "the panel stays in the held picture")
+        self._draw_and_service(scene, pl)
+        self.assertTrue(pl.pause_event.is_set())
+
+    def test_a_menu_opened_again_before_the_pause_calls_it_off(self):
+        scene, _, pl = self._mhires_menu()
+        pl.nav_queue.append(KEYBUF.RETURN)
+        pl.menu.service()
+        pl.menu_event.set()
+        pl.menu.service()
+        self._draw_and_service(scene, pl)
+        self.assertTrue(pl.menu_active.is_set())
+        self.assertFalse(pl.pause_event.is_set())
+
+    def test_a_web_console_pause_before_the_menus_own_is_the_only_one(self):
+        scene, _, pl = self._mhires_menu()
+        pl.nav_queue.append(KEYBUF.RETURN)
+        pl.menu.service()
+        pl.pause_event.set()
+        pl.resume_event.set()
+        with (
+            quiet_logging(),
+            mock.patch.object(scene, "freeze", return_value=True, create=True),
+            mock.patch.object(scene, "unfreeze", create=True),
+        ):
+            pl._handle_pause()
+        self.assertFalse(pl.pause_event.is_set())
+        self._draw_and_service(scene, pl)
+        self.assertFalse(pl.pause_event.is_set())
+
+    def test_a_change_is_offered_for_saving_before_the_pause(self):
+        for answer in ("yes", "no"):
+            with self.subTest(answer=answer):
+                scene, _, pl = self._mhires_menu()
+                with mock.patch.object(pl.menu, "save_config", return_value=True) as save:
+                    pl.menu.overlay.save_fn = save  # type: ignore[union-attr]
+                    pl.nav_queue.extend(
+                        (KEYBUF.CRSR_DOWN, KEYBUF.CRSR_RIGHT, KEYBUF.CRSR_UP, KEYBUF.RETURN)
+                    )
+                    pl.menu.service()
+                    self.assertTrue(pl.menu_active.is_set())
+                    self.assertFalse(pl.pause_event.is_set())
+                    if answer == "yes":
+                        pl.nav_queue.append(KEYBUF.RETURN)
+                    else:
+                        pl.menu_event.set()
+                    pl.menu.service()
+                self._draw_and_service(scene, pl)
+                self.assertTrue(pl.pause_event.is_set())
+                self.assertFalse(pl.menu_active.is_set())
+                self.assertEqual(save.called, answer == "yes")
+
+    def test_a_scene_that_ends_under_the_save_prompt_is_not_paused(self):
+        scene, _, pl = self._mhires_menu()
+        pl.nav_queue.extend((KEYBUF.CRSR_DOWN, KEYBUF.CRSR_RIGHT, KEYBUF.CRSR_UP, KEYBUF.RETURN))
+        pl.menu.service()
+        pl.safe_teardown(cast(Scene, scene))
+        pl.menu.service()
+        self.assertFalse(pl.pause_event.is_set())
+
+    def test_keys_behind_the_one_that_closed_it_change_nothing(self):
+        for close in ("RETURN", "SPACE"):
+            with self.subTest(close=close):
+                _, _, pl = self._mhires_menu()
+                knobs = pl.menu.overlay.items[1:]  # type: ignore[union-attr]
+                values = [knob.get() for knob in knobs]
+                if close == "RETURN":
+                    pl.nav_queue.append(KEYBUF.RETURN)
+                else:
+                    pl.menu_event.set()
+                pl.nav_queue.extend((KEYBUF.CRSR_DOWN, KEYBUF.CRSR_RIGHT))
+                pl.menu.service()
+                self.assertFalse(pl.menu_active.is_set())
+                self.assertEqual([knob.get() for knob in knobs], values)
+
+    def test_space_meant_for_the_menu_pauses_a_scene_that_cannot_show_it(self):
+        scene, _, pl = self._mhires_menu()
+        pl.menu.close()
+        scene.display_mode.use_reu_staged = True
+        pl.menu_event.set()
+        pl.menu.service()
+        self.assertTrue(pl.pause_event.is_set())
+        self.assertFalse(pl.menu_active.is_set())
 
 
 if __name__ == "__main__":

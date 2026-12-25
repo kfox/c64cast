@@ -24,11 +24,11 @@ modifiers, plus <kbd>SPACE</kbd>:
 
 | Key | While running | While paused |
 |---|---|---|
-| <kbd>C=</kbd> | Pause | Resume |
+| <kbd>C=</kbd> | Show the scene in its next display mode | Show the held picture in the next display mode |
 | <kbd>CTRL</kbd> | Skip to the next scene, or to another file of the only scene | Nothing |
 | <kbd>SHIFT</kbd> | Cycle the style of the scene, the display mode and every overlay | Nothing |
 | <kbd>SPACE</kbd> | Pause | Resume |
-| <kbd>SPACE</kbd>, with `[menu].enabled` | Open the on-C64 menu | Nothing |
+| <kbd>SPACE</kbd>, with `[menu].enabled` | Open the on-C64 menu, or pause where it cannot be drawn | Resume |
 
 A pause, wherever it comes from, holds the scene in place: the picture stays up,
 the sound stops, and a resume carries on from the same moment. Skipping, jumping
@@ -36,12 +36,17 @@ to a scene or reloading ends it. A `midi` or `asid` scene is silenced while
 its player or host carries on, and the resume joins in where they have got to.
 A `launcher` scene cannot be held, nor can the rare SID tune that plays from an
 interrupt of its own. A pause tears one of those down and idles the machine, and the resume
-sets it up again from its start. On an Ultimate, only C= resumes one of those from
-the keyboard, not <kbd>SPACE</kbd>.
+sets it up again from its start. With no picture held, C= resumes one of those. On
+an Ultimate it is the only key that does; <kbd>SPACE</kbd> does nothing there.
 
 Chords are resolved rather than combined. C= and CTRL in the same tick means
-pause, with the skip dropped; SHIFT held alongside either is ignored, because a
-thumb resting on shift while reaching for pause should not also change the look.
+skip, with the display mode left alone; SHIFT held alongside either is ignored,
+because a thumb resting on shift while reaching for the other should not also
+change the look.
+
+Hold C=, CTRL or SHIFT for about a fifth of a second. The poll sees a modifier
+only while it is down, so a quicker tap can fall between two reads. SPACE is
+kept in the keyboard buffer, so a tap is enough.
 
 A failed read is treated as "could not tell" rather than as "not pressed", so a
 dropped packet never looks like a key being let go and pressed again.
@@ -57,17 +62,110 @@ lands in one log line: the PETSCII styles rotate, a waveform scene advances to
 the next subtune, a `big_text` overlay rotates its color. A surface that does
 not opt in does nothing.
 
+### Changing the Display Mode
+
+<kbd>C=</kbd> goes on with the running scene in the next display mode of this
+round: `petscii`, `mcm`, `dmcm`, `hires`, `mhires`, `kawari160`, `kawari320`, and
+`petscii` again. The picture blanks for a moment, and the sound and the place in
+the scene carry on. It works on `video`, `slideshow`, `webcam`, `generative` and
+`wled` scenes. The others, and a scene with `display = "blank"`, have one picture
+only, and the key does nothing there.
+
+While the show is paused, the key shows the held picture in the next mode, and the
+show stays paused. Press it as often as you like: the resume carries on from the
+same moment in the mode you stopped at.
+
+A mode is left out of the round where the scene could not use it:
+
+- The two Kawari modes are there only on a machine with a VIC-II Kawari, and
+  not beside a SID tune.
+- Beside sound on the 4-bit DAC, an Ultimate II+ keeps to the character modes, and
+  a Kawari mode is left out where the REU feeds the DAC.
+- Beside sound on the sampler, a mode is left out when it would leave the link
+  too little room for the quality the file was opened in.
+- A mode that one of the scene's overlays cannot draw on is left out, and so is one
+  whose picture needs the memory a SID tune is playing from.
+
+The frame rate becomes the new mode's own, unless the scene sets `target_fps`.
+Palettes, dithering, brightness and the color settings you changed live go with
+the picture, and are kept through a mode that does not have them. A `petscii` or
+`hires` style picked with <kbd>SHIFT</kbd> does not: each comes back in its
+configured style. An open menu closes.
+
+The scene keeps the mode each time it comes round again, until c64cast exits or
+the configuration is reloaded. Other scenes keep theirs, and your configuration
+file is never changed.
+
+A change of mode shows for a moment in some scenes:
+
+- **A video going to a finer mode.** A `hires` or `mhires` picture is sharper than
+  a `petscii` one, so a video decodes the frames it already holds again at the
+  finer size, usually within half a second. A live stream cannot: for up to
+  eight seconds it shows the coarse ones it has. While paused, a live stream's
+  picture, and the last frame of a clip, stay as coarse as they were.
+- **A video's sound on the 4-bit DAC.** Bitmap modes slow the DAC down, and
+  c64cast corrects the tempo and pitch for the mode on screen. Two or three
+  seconds of sound are already queued with the old correction, so after going
+  between a character mode and a bitmap one, those play slightly fast or slow
+  and up to 5% off pitch. The same goes for a change made while paused, once the
+  sound resumes.
+- **Sound the REU feeds** (`[audio].use_reu_pump`). It stops while the picture is
+  blank and goes on from the same place. Other sound does not stop.
+
+What happens to a [palette fitted to the source](04-display-pipeline.md#choosing-the-sixteen--hardware_palette)
+depends on the machine:
+
+| Machine | After a change of mode |
+|---|---|
+| An Ultimate 64 or C64 Ultimate that can change its palette | A video whose palette follows its shots, the default, goes on doing so. Any other video, and the slide on screen, keep the colors they have, because loading new ones holds an Ultimate up for about half a second. The next slide gets its own as usual |
+| A C64 with a VIC-II Kawari | The same, although its palette loads in a few hundredths of a second. A mode that cannot change colors with the shots, such as `petscii`, gets one palette for the whole video, and going back to one that can brings the shots' palettes back |
+| Any other machine | Nothing. Its sixteen colors are fixed |
+
+If a mode cannot be set up, the scene goes on in the one it had.
+
 ### The On-C64 Menu
 
 With `[menu].enabled`, <kbd>SPACE</kbd> on the real keyboard opens a panel of
-context-sensitive knobs for the running scene — display mode, palette mode,
-style, the scope's settings — navigated with the cursor keys and RETURN, and
-closed with SPACE again. Changes apply live, so the screen behind the panel is
-the preview.
+context-sensitive knobs for the running scene — palette mode, style, duration,
+frame rate — navigated with the cursor keys, and closed with SPACE again.
+Changes apply live, so the screen behind the panel is the preview. The picture
+holds still while you move through the rows, and moves on to a newer frame when
+you change a value.
+
+The first row is PAUSE: RETURN on it closes the menu and pauses the show, so
+SPACE and then RETURN is the pause. SPACE resumes.
+
+The panel can be drawn over `petscii`, `blank`, `hires` and `mhires` scenes, but
+not over a bitmap staged in the REU, which is how an Ultimate normally shows
+those last two. On a scene in any other mode, or a staged one, SPACE pauses
+directly.
+
+To use the menu in a `hires` or `mhires` scene on an Ultimate, turn the staging
+off:
+
+```toml
+[video]
+use_reu_staged = false
+
+[menu]
+enabled = true
+```
+
+The setting covers every scene in the file, and it costs you three things:
+
+- In `mhires`, the third color of each cell can tear when the picture moves. The
+  rest of the picture does not, and neither do `hires` and the `cheap` and
+  `grayscale` palette modes of `mhires`.
+- `[color].flicker_tolerance` does nothing. Blending needs the staging.
+- Sound played through the 4-bit DAC slows by about 12 % under a bitmap picture,
+  where staging costs it 1 to 5 %. c64cast corrects for either
+  ([The Bitmap-and-DAC Time Stretch](05-sound-and-music.md#the-bitmap-and-dac-time-stretch)).
+  Sound played through the sampler is not affected.
 
 While the menu is open the C= / CTRL / SHIFT controls are suspended and the
-cursor keys drive the menu instead, except that C= still ends a pause started
-from somewhere else. On exit with unsaved changes,
+cursor keys drive the menu instead. During a pause started from somewhere else,
+C= and SPACE work as in any other pause, and a change of mode closes the menu. On
+exit with unsaved changes,
 `prompt_to_save` decides whether you are offered the chance to write them back
 into the configuration you launched from; `false` applies them to the running
 scene and never persists, which is what a convention stand wants.
@@ -79,7 +177,7 @@ is not in the panel.
 
 It needs a backend that can read memory — the Ultimate, or a cycle-clean
 TeensyROM+ — because SPACE is not a modifier and has to be read out of the
-kernal's keyboard buffer. Text-valued parameters are shown read-only.
+kernal's keyboard buffer.
 
 ### Saving What a Run Changed
 

@@ -192,6 +192,10 @@ class PlaylistMenu:
         # re-render that keeps the live preview current. See `service()` and the
         # freeze gate in `Playlist.run()`.
         self.repaint = False
+        # Only the panel changed, so the picture behind it stays the one it is.
+        self.repaint_panel = False
+        # PAUSE was chosen, and waits for a frame drawn without the panel.
+        self.pause_due = False
 
     def service(self) -> None:
         """Open/close the on-C64 menu on SPACE (menu_event) and forward nav
@@ -206,34 +210,62 @@ class PlaylistMenu:
             return
         from c64cast.scenes.overlays.menu import can_show_menu
 
-        # Only an eligible scene lets the poller drain the keyboard buffer, so
-        # SPACE is inert and $00C6 untouched on launcher/waveform/midi scenes.
+        # What SPACE means to the poller: the menu here, a pause elsewhere.
         if can_show_menu(scene):
             pl.menu_eligible.set()
         else:
             pl.menu_eligible.clear()
-        if pl.menu_event.is_set():
+        toggled = pl.menu_event.is_set()
+        if toggled:
             pl.menu_event.clear()
-            if self.overlay is None:
-                self.open()
-            elif self.overlay.on_toggle():
-                self.close()
-            else:
-                # The save prompt is shorter than the panel it replaces, and a
-                # still picture's unchanged cells would not be sent over the rest.
-                pl.api.invalidate_cache()
-            self.repaint = True  # open / close / confirm changed the view
         if self.overlay is not None:
-            while pl.nav_queue:
-                try:
-                    code = pl.nav_queue.popleft()
-                except IndexError:
-                    break
-                self.overlay.on_key(code)
-                self.repaint = True  # nav / value change → preview update
-            if self.overlay.closed:
-                self.close()
+            self._drive(self.overlay, toggled)
+        elif toggled:
+            if can_show_menu(scene):
+                self.open()
                 self.repaint = True
+            else:
+                # Pressed while the scene before this one, which could show the
+                # menu, was still the one the poller knew about.
+                pl.pause_event.set()
+        if self.repaint:
+            scene.redraw()
+        if self.pause_due and not scene.redraw_due:
+            self.pause_due = False
+            pl.pause_event.set()
+
+    def _drive(self, overlay: MenuOverlay, toggled: bool) -> None:
+        """Hand the open menu its keys, and close it when they ask for that."""
+        pl = self._pl
+        browsing = overlay.state == "browse"
+        if toggled:
+            overlay.on_toggle()
+            self.repaint = True
+        while pl.nav_queue and not overlay.closed:
+            if overlay.on_key(pl.nav_queue.popleft()):
+                self.repaint = True
+            else:
+                self.repaint_panel = True
+        if overlay.closed:
+            self.close()
+            self.pause_due = overlay.pause_chosen
+        elif browsing and overlay.state == "confirm":
+            # The save prompt is shorter than the panel it replaces, and a
+            # still picture's unchanged cells would not be sent over the rest.
+            pl.api.invalidate_cache()
+
+    def draw_panel(self) -> None:
+        """Draw the open menu's panel again over the picture on screen, if a
+        key changed it. Tried again on the next call while the link is down."""
+        overlay = self.overlay
+        if overlay is None or not self.repaint_panel:
+            return
+        try:
+            overlay.draw(self._pl.api)
+        except LinkError as e:
+            self._pl.log.debug("the menu waits for the link: %s", e)
+            return
+        self.repaint_panel = False
 
     def can_save(self) -> bool:
         """Save-back is available only when we know the source TOML path and
@@ -243,13 +275,11 @@ class PlaylistMenu:
         return pl.config is not None and bool(pl.config_path)
 
     def open(self) -> None:
-        from c64cast.scenes.overlays.menu import MenuOverlay, can_show_menu
+        from c64cast.scenes.overlays.menu import MenuOverlay
 
         pl = self._pl
         scene = pl.current
-        if scene is None or not can_show_menu(scene):
-            pl.log.info("menu: not available for this scene")
-            return
+        assert scene is not None
         overlay = MenuOverlay(
             scene,
             pl.api,
@@ -260,6 +290,7 @@ class PlaylistMenu:
         )
         scene.overlays = list(getattr(scene, "overlays", [])) + [overlay]
         self.overlay = overlay
+        self.pause_due = False
         pl.menu_active.set()
         pl.nav_queue.clear()  # drop any keys queued before the menu opened
         pl.api.invalidate_cache()  # full repaint so the panel composites cleanly

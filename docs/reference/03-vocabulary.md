@@ -267,7 +267,7 @@ painting and only watches for input.
 > [!WARNING]
 > This scene hands the machine away, and the reset before launch discards
 > whatever was in memory. The program owns the keyboard too: C=, CTRL and SHIFT
-> neither pause, skip nor cycle for as long as it holds the machine. The idle
+> do nothing for as long as it holds the machine. The idle
 > timeout, `max_duration_s`, MIDI and the web console still end the scene, and
 > `max_duration_s` is the ceiling that always fires.
 
@@ -622,7 +622,7 @@ the mode's text grid clips.
 ```toml
   [[scenes.overlays]]
   type = "marquee"
-  text = "C64CAST // COMMODORE KEY PAUSES // CTRL SKIPS"
+  text = "C64CAST // SPACE PAUSES // CTRL SKIPS"
   row = 0
   speed_cells_per_s = 3.0
 ```

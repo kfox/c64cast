@@ -193,7 +193,9 @@ class _Tagger(FrameEffect):
 def _fake_scene(effects, clock_modulation=None):
     return cast(
         Scene,
-        SimpleNamespace(name="s", effects=list(effects), clock_modulation=clock_modulation),
+        SimpleNamespace(
+            name="s", effects=list(effects), clock_modulation=clock_modulation, held_at=None
+        ),
     )
 
 

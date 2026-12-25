@@ -6,7 +6,13 @@ import cv2
 import numpy as np
 
 from c64cast.hw.backend import C64Backend
-from c64cast.hw.c64 import RegionID
+from c64cast.hw.c64 import (
+    CHARSET_BYTES,
+    MCM_CHARSET_REGION,
+    SCREEN_REGION,
+    RamRegion,
+    RegionID,
+)
 from c64cast.scenes.text_surface import CharTextSurface
 from c64cast.video.dither import DITHER_METHODS, error_diffuse_cells
 from c64cast.video.palette import (
@@ -63,6 +69,7 @@ class MCMDisplayMode(CharDisplayMode):
     """
 
     name = "mcm"
+    bank0_ram: tuple[RamRegion, ...] = (SCREEN_REGION, MCM_CHARSET_REGION)
     frame_target_size = (80, 50)
     LIVE_PARAMS = {"dither_strength": (0.0, 2.0), "auto_fit_strength": (0.0, 1.0)}
     LIVE_CHOICES = {
@@ -167,17 +174,17 @@ class MCMDisplayMode(CharDisplayMode):
         # Before the charset, which a bitmap scene still on screen would show
         # as a picture.
         clear_char_screen(api)
-        # Every setup(), not just the first: the charset at $3000 sits inside
-        # the $2000-$3F3F bitmap area hires/mhires write to, so an intervening
-        # bitmap scene in a looping playlist leaves stale bitmap bytes here.
-        charset = bytearray(2048)
+        # Every setup(), not just the first: the charset sits inside the
+        # $2000-$3F3F bitmap area hires/mhires write to, so an intervening bitmap
+        # scene in a looping playlist leaves stale bitmap bytes here.
+        charset = bytearray(CHARSET_BYTES)
         for i in range(256):
             tl, tr, bl, br = (i >> 6) & 3, (i >> 4) & 3, (i >> 2) & 3, i & 3
             row_top = (tl << 6) | (tl << 4) | (tr << 2) | tr
             row_bot = (bl << 6) | (bl << 4) | (br << 2) | br
             charset[i * 8 : i * 8 + 4] = [row_top] * 4
             charset[i * 8 + 4 : i * 8 + 8] = [row_bot] * 4
-        api.write_memory_file("3000", bytes(charset))
+        api.write_memory_file(f"{MCM_CHARSET_REGION.base:04X}", bytes(charset))
         self._smoothed_counts = None
         api.write_memory("d018", "1c")
         api.write_memory("d016", "18")

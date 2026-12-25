@@ -7,15 +7,17 @@ request, a pad and a gesture are indistinguishable downstream.
 
 | Key | Running | Paused |
 |---|---|---|
-| <kbd>C=</kbd> | Pause | Resume |
+| <kbd>C=</kbd> | Show the scene in its next display mode | Show the held picture in the next display mode |
 | <kbd>CTRL</kbd> | Skip to the next scene | — |
 | <kbd>SHIFT</kbd> | Cycle style, mode, overlays | — |
 | <kbd>SPACE</kbd> | Pause | Resume |
-| <kbd>SPACE</kbd>, with `[menu].enabled` | Open the on-C64 menu | — |
+| <kbd>SPACE</kbd>, with `[menu].enabled` | Open the on-C64 menu (<kbd>RETURN</kbd> then pauses); pause where it cannot be drawn | Resume |
 
-Chords resolve rather than combine: C= plus CTRL is a pause, and SHIFT
-alongside either is ignored. On an Ultimate, a paused
-`launcher` scene resumes on C= only, not <kbd>SPACE</kbd>. Under a `launcher` scene the program owns the
+Display modes go round in this order: `petscii`, `mcm`, `dmcm`, `hires`,
+`mhires`, `kawari160`, `kawari320`, leaving out any the machine or the scene
+cannot use. Chords resolve rather than combine: C= plus CTRL is a skip, and
+SHIFT alongside either is ignored. A paused `launcher` scene has no picture to
+hold, so there C= resumes; on an Ultimate <kbd>SPACE</kbd> does not. Under a `launcher` scene the program owns the
 keyboard, so none of these keys does anything until it ends. The menu needs `[menu].enabled`, a backend that can
 read memory, and takes the cursor keys while it is open.
 

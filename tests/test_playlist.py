@@ -65,6 +65,7 @@ class FakeScene:
         freezes=False,
     ):
         self.name = name
+        self.display_mode = None
         self.freezes = freezes
         self.held: list[float] = []
         self.is_done = False

@@ -11,7 +11,7 @@ For end-user configuration see [the Programmer’s Reference Guide](reference/RE
 * **[Hardware I/O & transports](architecture/hardware-io.md)** — `hw/backend.py`, `hw/api.py`, `hw/teensyrom_api.py`, `hw/teensyrom_dma.py`, `hw/vic_stream.py`, Startup: BASIC clear-and-loop program, `hw/char_rom.py`, `hw/uci.py`, `hw/kawari.py`, `hw/kawari_composite.py`, `hw/menu_screen.py`, `hw/machine_input.py`
 * **[Audio output](architecture/audio.md)** — `audio/audio.py`, `audio/audio_handlers.py`, `audio/audio_servo.py`, `audio/mic_lead.py`, `audio/reu_stream.py`, `audio/sampler.py`, `audio/dsp.py`, `audio/audio_features.py`
 * **[Video input & the color pipeline](architecture/video-color.md)** — `video/video.py`, `video/aspect.py`, `video/modes/`, `video/modes_irq.py`, `video/frame_delta.py`, `video/run_walker.py`, `video/flicker.py`, `video/rolling_palette.py`, `video/palette.py`, `video/shots.py`, `hw/hardware_palette.py`, `video/palette_shots.py`, Framerate pacing & frame-dropping, `video/framebuffer.py`, `video/preview.py`
-* **[Scenes, sources & overlays](architecture/scenes.md)** — `scenes/scenes.py`, Composable scenes, `scenes/overlays/`, `scenes/interstitial.py`, `scenes/backgrounds.py`
+* **[Scenes, sources & overlays](architecture/scenes.md)** — `scenes/scenes.py`, Composable scenes, `scenes/overlays/`, `scenes/display_move.py`, `scenes/interstitial.py`, `scenes/backgrounds.py`
 * **[SID playback & the oscilloscope](architecture/sid.md)** — `sid/voice_scope.py`, SID player PRG, `sid/sid_hold.py`, `sid/waveform.py`, `sid/sidemu.py`, `sid/sid_host_emu.py`, `sid/sid_panning.py`, `sid/sid_volume.py`, `sid/sid_resolved.py`, `sid/sid_silence.py`, `sid/midi_scene.py`, `sid/asid.py`, `sid/asid_scene.py`
 * **[Control surfaces & live performance](architecture/control.md)** — `control/keyboard.py`, `control/camera.py`, `control/vision.py`, `control/control_plane.py`, `control/auth.py`, `control/setup_gate.py`, `control/setup_api.py`, `control/console_mdns.py`, `app/serve.py`, `control/web_api.py`, `app/config_store.py`, `app/console_library.py`, `app/media_store.py`, `control/web_static.py`, `control/screen.py`, `control/midi_control.py`, `control/live_tune.py`, `control/tempo.py`, `control/performance.py`, `control/perf_console.py`, `control/page_assets.py`, `control/transport.py`, `control/midi_setup.py`, `control/midi_learn.py`, `control/midi_profiles.py`
 * **[WLED bridge](architecture/wled.md)** — `wled/wled_sync.py`, `wled/wled_device.py`, `wled/wled_sink.py`
@@ -74,6 +74,7 @@ the two lists account for every module in the tree.
 | `audio/dac_curves.py` | [Audio output](architecture/audio.md#audiodac_curve--mahoney-8-bit-d418-companding) |
 | `audio/dac_slot_ring.py` | [Audio output](architecture/audio.md#the-slot-ring-reading-signed-levels-directly) |
 | `app/doctor.py` | [Config, CLI & ensemble](architecture/config.md#doctorpy--config-and-environment-diagnostics) |
+| `scenes/display_move.py` | [Scenes, sources & overlays](architecture/scenes.md#display_movepy--changing-a-running-scenes-display-mode) |
 | `video/dither.py` | [Video input & the color pipeline](architecture/video-color.md#colordither--spatial-dither) |
 | `video/flicker.py` | [Video input & the color pipeline](architecture/video-color.md#colorflicker_tolerance--temporal-color-blending) |
 | `audio/dsp.py` | [Audio output](architecture/audio.md#dsppy--host-side-audio-dsp-for-the-4-bit-dac-path) |
@@ -91,7 +92,7 @@ the two lists account for every module in the tree.
 | `hw/spans.py` | [Hardware I/O & transports](architecture/hardware-io.md#teensyrom_apipy--the-teensyrom-backend) |
 | `scenes/interstitial.py` | [Scenes, sources & overlays](architecture/scenes.md#interstitialpy--backgroundspy) |
 | `app/introspect.py` | [Config, CLI & ensemble](architecture/config.md#introspectpy--the-model-and-the-terminal-renderers) |
-| `control/keyboard.py` | [Control surfaces & live performance](architecture/control.md#keyboardpy--commodore-key-pauseresume-ctrl-key-skip-shift-key-style-cycle) |
+| `control/keyboard.py` | [Control surfaces & live performance](architecture/control.md#keyboardpy--the-c64s-own-keyboard) |
 | `control/live_tune.py` | [Control surfaces & live performance](architecture/control.md#live_tunepy--the-one-live-tune-seam-live-djvj-phase-7) |
 | `hw/machine_input.py` | [Hardware I/O & transports](architecture/hardware-io.md#machine_inputpy--keyboard-joystick-and-mouse-injection) |
 | `hw/menu_screen.py` | [Hardware I/O & transports](architecture/hardware-io.md#menu_screenpy--the-ultimate-menus-own-screen) |

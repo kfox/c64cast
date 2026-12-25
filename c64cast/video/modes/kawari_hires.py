@@ -160,24 +160,18 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
         return width * height // 2
 
     @property
+    def hooks_irq(self) -> bool:
+        return self._hooked
+
+    @property
     def cues_palette_changes(self) -> bool:
         return self._hooked and not self._c64_copies
 
     def setup(self, api: C64Backend) -> None:
         super().setup(api)
-        found = api.kawari
-        if found is None or not found.info.has_hires:
-            raise RuntimeError(
-                f"display = '{self.name}' needs a VIC-II Kawari with its hires modes, "
-                "and none was found on this machine"
-            )
-        c64_copies = reu_transport(api.profile)
-        if api.profile.family not in ("ultimate", "tr"):
-            raise RuntimeError(
-                f"display = '{self.name}' needs a TeensyROM+ or an Ultimate II+ connection"
-            )
-        if c64_copies:
-            self._reu_base = _slot_base(api, self.name)
+        found, reu_base = require_kawari_hires(api, self.name)
+        c64_copies = reu_base is not None
+        self._reu_base = reu_base or 0
         self._kawari = found
         self._api = api
         self._c64_copies = c64_copies
@@ -440,6 +434,23 @@ def reu_transport(profile: HardwareProfile) -> bool:
         and profile.reu_size_bytes is not None
         and kawari_reu_base(profile.reu_size_bytes) is not None
     )
+
+
+def require_kawari_hires(api: C64Backend, name: str) -> tuple[Kawari, int | None]:
+    """The Kawari that shows display mode `name` on this machine, and where in
+    the REU its frame slots start, or None when the host stages the parts.
+    Raises RuntimeError, worded for the user, when the machine cannot show it.
+
+    On an Ultimate this reads the REU's settings over REST."""
+    found = api.kawari
+    if found is None or not found.info.has_hires:
+        raise RuntimeError(
+            f"display = '{name}' needs a VIC-II Kawari with its hires modes, "
+            "and none was found on this machine"
+        )
+    if api.profile.family not in ("ultimate", "tr"):
+        raise RuntimeError(f"display = '{name}' needs a TeensyROM+ or an Ultimate II+ connection")
+    return found, _slot_base(api, name) if reu_transport(api.profile) else None
 
 
 def _slot_base(api: C64Backend, name: str) -> int:

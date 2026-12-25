@@ -158,7 +158,9 @@ def main() -> int:
         time.sleep(0.6)
         grab("01_open")
 
-        print("[inject] CRSR-right x3 -> change selected value (PALETTE)")
+        print("[inject] CRSR-up, then CRSR-right x3 -> change the last value (past PAUSE)")
+        _inject(api, UP)
+        time.sleep(args.step_s)
         for _ in range(3):
             _inject(api, RIGHT)
             time.sleep(args.step_s)

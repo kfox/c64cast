@@ -15,6 +15,7 @@ import queue
 import threading
 import time
 from collections import deque
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -97,6 +98,12 @@ class PlayedEstimate:
     def release(self, now: float) -> None:
         self._held = False
         self._at = now
+        self._marks.clear()
+
+    def forget_rate(self) -> None:
+        """Measure the rate afresh, from the nominal one."""
+        self.rate = self._nominal
+        self.measured = False
         self._marks.clear()
 
     def observe(self, now: float, reading: MicPumpReading) -> None:
@@ -235,6 +242,22 @@ class ReuStream:
                 self._silent_since += time.monotonic() - self._paused_at
             self.paused = False
 
+    def rehook(self, install: Callable[[bool], None]) -> None:
+        """Run ``install`` with whether the pump is armed, and with no arm
+        under way, for a paused stream whose display mode has changed: the
+        new one costs the NMI other ticks."""
+        with self._arm_lock:
+            if self._silent_since is not None:
+                return
+            install(self._armed)
+            with self._lock:
+                self._played.forget_rate()
+
+    def fall_silent(self) -> None:
+        with self._arm_lock:
+            self._play_silent()
+            self._armed = False
+
     def summary(self) -> str:
         nominal = self._st.effective_rate
         return (
@@ -276,7 +299,8 @@ class ReuStream:
         """Run the clock on the wall: a scene slaved to it would freeze if it
         stood still."""
         _, heard = self.clock_bytes()
-        self._silent_since = time.monotonic() - heard / self._st.effective_rate
+        now = self._paused_at if self.paused else time.monotonic()
+        self._silent_since = now - heard / self._st.effective_rate
         self._st.running = False
 
     def _sound_between(self, start: float, end: float) -> float:

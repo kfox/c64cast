@@ -25,11 +25,12 @@ import os
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from functools import partial
 from typing import TYPE_CHECKING, Any, Protocol, cast, runtime_checkable
 
 from c64cast._teardown import run_teardown_steps
+from c64cast.hw.c64 import BITMAP_REGION, MCM_CHARSET_REGION, RamRegion
 from c64cast.scenes.file_rotation import FileRotation
 
 if TYPE_CHECKING:
@@ -242,6 +243,10 @@ class AudioSource(Protocol):
 
     def unfreeze(self, held_s: float) -> None: ...
 
+    def follow_display(self, display_mode: DisplayMode) -> None:
+        """The scene now shows ``display_mode``, and so do its next setups."""
+        ...
+
 
 class NullAudioSource:
     """Silent. The default for a scene with no audio."""
@@ -260,6 +265,9 @@ class NullAudioSource:
         return True
 
     def unfreeze(self, held_s: float) -> None:
+        pass
+
+    def follow_display(self, display_mode: DisplayMode) -> None:
         pass
 
     def position_seconds(self) -> float | None:
@@ -392,6 +400,9 @@ class MicAudioSource:
 
     def unfreeze(self, held_s: float) -> None:
         self._audio.resume_output()
+
+    def follow_display(self, display_mode: DisplayMode) -> None:
+        self._display_mode = display_mode
 
     def position_seconds(self) -> float | None:
         return None
@@ -1007,6 +1018,9 @@ class AudioFileSource:
         if frozen_at is not None:
             self._pause = (None, held + time.monotonic() - frozen_at)
 
+    def follow_display(self, display_mode: DisplayMode) -> None:
+        pass
+
     def _now(self) -> float:
         """The monotonic clock, less the time spent frozen: what the sink's
         clock is compared with."""
@@ -1019,6 +1033,24 @@ class AudioFileSource:
 
     def features(self) -> MusicModulation | None:
         return self._features.features() if self._features is not None else None
+
+
+def _with_regions(ram: bytes | bytearray, regions: Iterable[RamRegion]) -> bytearray:
+    """A copy of the 64 KB occupancy map `ram` with `regions` occupied too."""
+    marked = bytearray(ram)
+    for region in regions:
+        marked[region.base : region.end] = b"\x01" * region.size
+    return marked
+
+
+def _sid_player_fits(sid_bytes: bytes, avoid: bytearray) -> bool:
+    from c64cast.hw.api import _choose_player_layout, parse_psid_for_player
+
+    try:
+        _choose_player_layout(parse_psid_for_player(sid_bytes), avoid)
+    except ValueError:
+        return False
+    return True
 
 
 class SidFileAudioSource:
@@ -1034,12 +1066,12 @@ class SidFileAudioSource:
     Two constraints versus WaveformScene, both because a SourceScene's display
     mode is hardwired to VIC bank 0 and cannot relocate:
 
-    * **The SID payload must clear the display regions.** Char displays
-      (petscii/mcm) reserve only screen RAM at $0400; bitmap displays also
-      reserve the hires bitmap at $2000. A payload that overlaps either is
-      refused (see payload_overlaps_bank0_display). Most HVSC tunes load at
-      $1000 with multi-KB payloads, so bitmap+SID is frequently infeasible —
-      char displays are the robust pairing.
+    * **The SID payload must clear the display's RAM** (`DisplayMode.bank0_ram`):
+      screen RAM at $0400, plus mcm's character set at $3000 or a bitmap
+      display's $2000 area. A payload that overlaps any of it is refused (see
+      payload_overlaps_display_ram). Most HVSC tunes load at $1000 with
+      multi-KB payloads, so bitmap+SID is frequently infeasible — petscii is
+      the robust pairing.
     * **The display must NOT use the REU bank-swap.** That pipeline installs
       its own $0314 raster IRQ, which would collide with the SID player's PLAY
       IRQ. The config layer forces host-DMA (use_reu_staged=False) for any
@@ -1096,9 +1128,11 @@ class SidFileAudioSource:
         # [ultimate64].sid_volume — empty/None means "0 dB for a source that
         # would otherwise be inaudible, leave a deliberate level alone".
         self._sid_volume = list(sid_volume or ())
-        # The display is fixed at VIC bank 0, so only the bitmap flag matters
-        # to the payload-clearance check ($2000 as well as $0400).
-        self._is_bitmapped = bool(getattr(display_mode, "is_bitmapped", False))
+        self.follow_display(display_mode)
+        # What the tune uses besides its payload, and whether the player is
+        # clear of every display's RAM. Known once setup() has placed it.
+        self._tune_ram: bytearray | None = None
+        self._player_clear_of_displays = False
         # Set by _pick_and_load, again at every setup() so a pool rotates.
         self._sid_file: str = ""
         self.sid_bytes: bytes = b""
@@ -1133,7 +1167,7 @@ class SidFileAudioSource:
         from c64cast.sid.sid_host_emu import (
             _sid_payload_extent,
             parse_sid_header,
-            payload_overlaps_bank0_display,
+            payload_overlaps_display_ram,
             sid_play_preflight,
         )
 
@@ -1148,17 +1182,16 @@ class SidFileAudioSource:
                 f"0..{header.num_songs} for {os.path.basename(path)}"
             )
         song = self._song_arg if self._song_arg > 0 else header.start_song
-        conflict = payload_overlaps_bank0_display(sid_bytes, is_bitmapped=self._is_bitmapped)
+        conflict = payload_overlaps_display_ram(sid_bytes, self._display_ram)
         if conflict is not None:
-            lo, hi = conflict
-            region = "hires bitmap" if lo == 0x2000 else "screen RAM"
+            clear_above = max(region.end for region in self._display_ram)
             p_lo, p_hi = _sid_payload_extent(sid_bytes)
             raise ValueError(
                 f"sid audio: {os.path.basename(path)} payload ${p_lo:04X}-${p_hi:04X} "
-                f"overlaps the display's {region} (${lo:04X}-${hi:04X}). A SID "
-                f"audio source can't relocate the bank-0 display; use a char "
-                f"display (petscii/mcm — they reserve only $0400) or a SID that "
-                f"loads above ${hi:04X}."
+                f"overlaps the {self._display_name} display's {conflict.label} "
+                f"(${conflict.base:04X}-${conflict.end:04X}). A SID audio source "
+                f"can't relocate the bank-0 display; use petscii (it reserves "
+                f"only $0400) or a SID that loads above ${clear_above:04X}."
             )
         refusal = sid_play_preflight(sid_bytes, song=song, budget=budget)
         if refusal is not None:
@@ -1215,7 +1248,7 @@ class SidFileAudioSource:
         run_sid_player refuses the tune — RSID / load<$0820 / under KERNAL);
         SourceScene.setup converts that into an aborted scene so the playlist
         advances."""
-        from c64cast.sid.sid_host_emu import HostEmuBudget, analyze_placement
+        from c64cast.sid.sid_host_emu import HostEmuBudget, _union_of, analyze_placement
 
         self._pick_and_load()
         # The player MC goes in RAM the tune never writes (its INIT+PLAY write
@@ -1229,14 +1262,12 @@ class SidFileAudioSource:
             budget=HostEmuBudget(),
             what=f"sid audio: {os.path.basename(self._sid_file)} song {self.song}",
         )
-        from c64cast.hw.c64 import SCREEN, VIC_BANK_0
-
-        avoid = bytearray(placement.avoid)
-        avoid[VIC_BANK_0.SCREEN : VIC_BANK_0.SCREEN + SCREEN.N_CELLS] = b"\x01" * SCREEN.N_CELLS
-        if self._is_bitmapped:
-            avoid[VIC_BANK_0.BITMAP : VIC_BANK_0.BITMAP + SCREEN.BITMAP_BYTES] = (
-                b"\x01" * SCREEN.BITMAP_BYTES
-            )
+        self._tune_ram = _union_of(placement.avoid, placement.display)
+        avoid = _with_regions(placement.avoid, self._display_ram)
+        any_display = _with_regions(avoid, (BITMAP_REGION, MCM_CHARSET_REGION))
+        self._player_clear_of_displays = _sid_player_fits(self.sid_bytes, any_display)
+        if self._player_clear_of_displays:
+            avoid = any_display
         # $36 (BASIC out) when this tune reads live song data from RAM under
         # BASIC ROM (e.g. Galway's Times of Lore at $B400); else None (let
         # run_sid_player's address heuristic decide). See _play_bank_for_footprints.
@@ -1245,7 +1276,7 @@ class SidFileAudioSource:
             "sid audio: %s #%d → run_sid_player (display %s, play_bank=%s)",
             os.path.basename(self._sid_file),
             self.song,
-            "bitmap" if self._is_bitmapped else "char",
+            self._display_name,
             f"${play_bank:02X}" if play_bank is not None else "auto",
         )
         # Before INIT runs, so its first writes land on the matched chip.
@@ -1285,6 +1316,20 @@ class SidFileAudioSource:
                 "(playback continues)"
             )
             self._features = None
+
+    def leaves_room_for(self, display_ram: Sequence[RamRegion]) -> bool:
+        """Whether a display mode that uses `display_ram` could be shown over
+        the playing tune: its payload, its player and all the RAM it was seen
+        to use are elsewhere. False until setup() has placed the player."""
+        from c64cast.sid.sid_host_emu import payload_overlaps_display_ram
+
+        if self._tune_ram is None:
+            return False
+        if not self._player_clear_of_displays and not set(display_ram) <= set(self._display_ram):
+            return False
+        if payload_overlaps_display_ram(self.sid_bytes, display_ram) is not None:
+            return False
+        return not any(any(self._tune_ram[r.base : r.end]) for r in display_ram)
 
     def _apply_sid_mixer(self) -> None:
         """Pan the tune's SID chip(s) across the mixer's stereo field and
@@ -1359,6 +1404,10 @@ class SidFileAudioSource:
     def unfreeze(self, held_s: float) -> None:
         assert self._features is not None  # freeze() returned True
         self._features.unfreeze(self._hold)
+
+    def follow_display(self, display_mode: DisplayMode) -> None:
+        self._display_ram = display_mode.bank0_ram
+        self._display_name = display_mode.name
 
     def position_seconds(self) -> float | None:
         return None

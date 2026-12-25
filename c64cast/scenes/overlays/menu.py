@@ -16,15 +16,16 @@ Rendering is mode-dispatched:
   * petscii/blank — screen codes to $0400 + color nibbles to $D800.
   * hires/mhires (host DMA) — bitmap glyphs via `bitmap_text`, into the bank a
     page flip shows.
-REU-staged bitmap scenes are skipped for the panel glyphs (the live preview
-still applies through the staged path); see `_render`.
+A scene in any other mode, or with its bitmap staged in the REU, cannot show the
+panel (`can_show_menu`), and SPACE pauses it instead.
 
 Navigation is driven by the keyboard poller's nav queue (forwarded by the
 Playlist as `on_key`); SPACE arrives via `on_toggle`. The poller drains the
 kernal keyboard buffer, so it receives decoded PETSCII codes: CRSR-down/up
 moves the selection, CRSR-right/left changes the selected value (the kernal
-folds SHIFT into the up/left codes, so reverse needs no separate flag), SPACE
-exits (offering a save confirmation when there are unsaved changes).
+folds SHIFT into the up/left codes, so reverse needs no separate flag), RETURN on
+the first row, PAUSE, exits and pauses the show, and SPACE exits (both offer a
+save confirmation when there are unsaved changes).
 """
 
 from __future__ import annotations
@@ -61,18 +62,22 @@ _FG_DIM = 11  # dark gray (hints/header)
 
 
 def can_show_menu(scene: Scene) -> bool:
-    """Whether the menu can render on this scene (Phase 1 display coverage)."""
+    """Whether the menu can be drawn over this scene. A bitmap staged in the
+    REU is copied whole over anything painted into the C64's memory."""
     mode = getattr(scene, "display_mode", None)
-    return getattr(mode, "name", None) in _SUPPORTED_DISPLAYS
+    name = getattr(mode, "name", None)
+    staged = name in _BITMAP_DISPLAYS and getattr(mode, "use_reu_staged", False)
+    return name in _SUPPORTED_DISPLAYS and not staged
 
 
 @dataclass
 class MenuItem:
     """One editable knob: a label, a value kind, and get/set closures that
-    read the live value and apply a change (live preview + cfg write)."""
+    read the live value and apply a change (live preview + cfg write). An
+    "action" has no value to change, and RETURN runs it."""
 
     label: str
-    kind: str  # "enum" | "int" | "float"
+    kind: str  # "enum" | "int" | "float" | "action"
     get: Callable[[], Any]
     # The return is ignored; `object` is what lets a builder write the cfg and
     # call the live setter in one lambda expression.
@@ -105,6 +110,9 @@ class MenuItem:
         base = float(cur) if cur is not None else self.default_when_none
         nv = max(self.minimum, base + delta * self.step)
         self.set(int(round(nv)) if self.kind == "int" else nv)
+
+
+_PAUSE = MenuItem(label="PAUSE", kind="action", get=lambda: "PRESS RETURN", set=lambda _v: None)
 
 
 def _build_palette_mode(scene, cfg, mode, api, fd) -> MenuItem | None:
@@ -214,7 +222,9 @@ class MenuOverlay(Overlay):
         logger: logging.Logger | None = None,
     ) -> None:
         self.scene = scene
-        self.header, self.items = build_menu_items(scene, api)
+        self.header, knobs = build_menu_items(scene, api)
+        self.items = [_PAUSE, *knobs]
+        self.pause_chosen = False
         self.sel = 0
         self.state = "browse"  # "browse" | "confirm"
         self.dirty = False
@@ -226,16 +236,19 @@ class MenuOverlay(Overlay):
         mode = getattr(scene, "display_mode", None)
         self._mode = mode
         self._is_bitmap = getattr(mode, "name", None) in _BITMAP_DISPLAYS
-        self._staged = bool(getattr(mode, "use_reu_staged", False))
         self._glyphs = bitmap_text.load_glyphs() if self._is_bitmap else None
-        self._warned_staged = False
 
-    def on_key(self, code: int) -> None:
+    def on_key(self, code: int) -> bool:
         """Handle one decoded PETSCII nav key (forwarded from the poller's nav
         queue). Direction is encoded in the code itself — the kernal already
         folded SHIFT into CRSR-up/left ($91/$9D), so there is no separate
         "reverse" flag: CRSR-down/up move the selection, CRSR-right/left
-        change the selected value."""
+        change the selected value. RETURN on PAUSE closes the menu, by way of
+        the save prompt when there is something to save, and the playlist
+        pauses once it has closed.
+
+        True when the picture behind the panel has to be drawn again too;
+        False when at most the panel changed."""
         if self.state == "confirm":
             if code == KEYBUF.RETURN:
                 ok = self.save_fn()
@@ -243,20 +256,28 @@ class MenuOverlay(Overlay):
             else:
                 self.log.info("menu: closed without saving")
             self.closed = True
-            return
-        if not self.items:
-            return
+            return True
         n = len(self.items)
         if code == KEYBUF.CRSR_DOWN:
             self.sel = (self.sel + 1) % n
-        elif code == KEYBUF.CRSR_UP:
+            return False
+        if code == KEYBUF.CRSR_UP:
             self.sel = (self.sel - 1) % n
+            return False
+        if self.items[self.sel].kind == "action":
+            if code != KEYBUF.RETURN:
+                return False
+            self.pause_chosen = True
+            self._begin_close()
         elif code == KEYBUF.CRSR_RIGHT:
             self.items[self.sel].change(1)
             self.dirty = True
         elif code == KEYBUF.CRSR_LEFT:
             self.items[self.sel].change(-1)
             self.dirty = True
+        else:
+            return False
+        return True
 
     def on_toggle(self) -> bool:
         """Handle SPACE. Returns True if the menu is now closed."""
@@ -290,10 +311,6 @@ class MenuOverlay(Overlay):
             row("SAVE CHANGES TO CONFIG?", _FG_TITLE)
             row("RETURN = YES   SPACE = NO", _FG_TEXT)
             return rows
-        if not self.items:
-            row("NO LIVE OPTIONS FOR THIS SCENE", _FG_TEXT)
-            row("SPACE = CLOSE", _FG_DIM)
-            return rows
         for i, it in enumerate(self.items):
             cursor = ">" if i == self.sel else " "
             fg = _FG_SEL if i == self.sel else _FG_TEXT
@@ -303,17 +320,9 @@ class MenuOverlay(Overlay):
         return rows
 
     def process_frame(self, api: C64Backend, scene: Scene, t: float) -> None:
-        self._render(api)
+        self.draw(api)
 
-    def _render(self, api: C64Backend) -> None:
-        if self._is_bitmap and self._staged:
-            if not self._warned_staged:
-                self.log.warning(
-                    "menu: panel not drawn on REU-staged bitmap scenes "
-                    "(set use_reu_staged=false to see it); live preview still active"
-                )
-                self._warned_staged = True
-            return
+    def draw(self, api: C64Backend) -> None:
         for idx, (text, fg) in enumerate(self._panel_lines()):
             cell_row = _PANEL_TOP_ROW + idx
             if cell_row >= SCREEN.H_CHARS:

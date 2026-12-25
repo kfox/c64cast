@@ -138,14 +138,14 @@ Every name c64cast answers to — 478 of them — and the pages that discuss eac
 | dirty cache | [Regions and the Dirty Model (5)](06-under-the-hood.md#regions-and-the-dirty-model), [Why Cuts Do Not Tear (5)](06-under-the-hood.md#why-cuts-do-not-tear), [What to Give Up First (5)](06-under-the-hood.md#what-to-give-up-first) |
 | `--display` | [Quick Playback (With Media Args) (G)](26-appendix-g-cli-flags.md#quick-playback-with-media-args) |
 | `display` | [The Precedence Ladder (1)](02-config-rules.md#the-precedence-ladder), [The Shape of a Scene (2)](03-vocabulary.md#the-shape-of-a-scene), [`asid` (2)](03-vocabulary.md#asid) |
-| display mode | [The Shape of a Value (1)](02-config-rules.md#the-shape-of-a-value), [Choosing a Display Mode for an Overlay (2)](03-vocabulary.md#choosing-a-display-mode-for-an-overlay), [The Nine Display Modes (3)](04-display-pipeline.md#the-nine-display-modes) |
+| display mode | [Choosing a Display Mode for an Overlay (2)](03-vocabulary.md#choosing-a-display-mode-for-an-overlay), [The Nine Display Modes (3)](04-display-pipeline.md#the-nine-display-modes), [Changing the Display Mode (6)](07-inputs-and-outputs.md#changing-the-display-mode) |
 | `dither` | [The Shape of a Value (1)](02-config-rules.md#the-shape-of-a-value), [The Nine Display Modes (3)](04-display-pipeline.md#the-nine-display-modes), [Which Pixel Takes Which — `dither` (3)](04-display-pipeline.md#which-pixel-takes-which--dither) |
 | `dither` (audio) | [Companding — `dac_curve` (4)](05-sound-and-music.md#companding--dac_curve), [`audio` (A)](20-appendix-a-configuration.md#audio) |
 | `dither` (color) | [The Shape of a Value (1)](02-config-rules.md#the-shape-of-a-value), [`color` (A)](20-appendix-a-configuration.md#color) |
 | `dither_method` (mode) | [`color` (A)](20-appendix-a-configuration.md#color), [`mode` (F)](25-appendix-f-live-targets.md#mode) |
 | `dither_strength` | [The Nine Display Modes (3)](04-display-pipeline.md#the-nine-display-modes), [Which Pixel Takes Which — `dither` (3)](04-display-pipeline.md#which-pixel-takes-which--dither), [Saving What a Run Changed (6)](07-inputs-and-outputs.md#saving-what-a-run-changed) |
 | `dither_strength` (mode) | [`color` (A)](20-appendix-a-configuration.md#color), [`mode` (F)](25-appendix-f-live-targets.md#mode) |
-| dithering | [What Is In Here](01-introduction.md#what-is-in-here), [From Frame to Screen (3)](04-display-pipeline.md#from-frame-to-screen), [Which Pixel Takes Which — `dither` (3)](04-display-pipeline.md#which-pixel-takes-which--dither) |
+| dithering | [From Frame to Screen (3)](04-display-pipeline.md#from-frame-to-screen), [Which Pixel Takes Which — `dither` (3)](04-display-pipeline.md#which-pixel-takes-which--dither), [Changing the Display Mode (6)](07-inputs-and-outputs.md#changing-the-display-mode) |
 | `dma_password` | [Naming the Hardware (1)](02-config-rules.md#naming-the-hardware), [The Precedence Ladder (1)](02-config-rules.md#the-precedence-ladder), [`ultimate64` (A)](20-appendix-a-configuration.md#ultimate64) |
 | `dma_port` | [What a Target Decomposes Into (1)](02-config-rules.md#what-a-target-decomposes-into), [`ultimate64` (A)](20-appendix-a-configuration.md#ultimate64) |
 | `dma_slice_bytes` | [`teensyrom` (A)](20-appendix-a-configuration.md#teensyrom) |
@@ -208,7 +208,7 @@ Every name c64cast answers to — 478 of them — and the pages that discuss eac
 | `flat_stickiness` | [`flat_stickiness` (3)](04-display-pipeline.md#flat_stickiness), [`color` (A)](20-appendix-a-configuration.md#color) |
 | `flicker_max_luma_delta` | [Blending Colors the VIC Cannot Draw — `flicker_tolerance` (3)](04-display-pipeline.md#blending-colors-the-vic-cannot-draw--flicker_tolerance), [`color` (A)](20-appendix-a-configuration.md#color) |
 | `flicker_score_pairs` | [`color` (A)](20-appendix-a-configuration.md#color) |
-| `flicker_tolerance` | [Choosing the Sixteen — `hardware_palette` (3)](04-display-pipeline.md#choosing-the-sixteen--hardware_palette), [Blending Colors the VIC Cannot Draw — `flicker_tolerance` (3)](04-display-pipeline.md#blending-colors-the-vic-cannot-draw--flicker_tolerance), [`color` (A)](20-appendix-a-configuration.md#color) |
+| `flicker_tolerance` | [Choosing the Sixteen — `hardware_palette` (3)](04-display-pipeline.md#choosing-the-sixteen--hardware_palette), [Blending Colors the VIC Cannot Draw — `flicker_tolerance` (3)](04-display-pipeline.md#blending-colors-the-vic-cannot-draw--flicker_tolerance), [The On-C64 Menu (6)](07-inputs-and-outputs.md#the-on-c64-menu) |
 | `follower_only` | [The Shape of a Scene (2)](03-vocabulary.md#the-shape-of-a-scene), [Span and Mirror (6)](07-inputs-and-outputs.md#span-and-mirror), [Keys Every Scene Takes (B)](21-appendix-b-scene-types.md#keys-every-scene-takes) |
 | `force_palette` | [Forced and Rolling Palettes (3)](04-display-pipeline.md#forced-and-rolling-palettes), [Choosing the Sixteen — `hardware_palette` (3)](04-display-pipeline.md#choosing-the-sixteen--hardware_palette), [`color` (A)](20-appendix-a-configuration.md#color) |
 | `force_palette_colors` | [Forced and Rolling Palettes (3)](04-display-pipeline.md#forced-and-rolling-palettes), [The Console (6)](07-inputs-and-outputs.md#the-console), [`color` (A)](20-appendix-a-configuration.md#color) |
@@ -300,8 +300,8 @@ Every name c64cast answers to — 478 of them — and the pages that discuss eac
 <!-- table: index -->
 | Term | See |
 |---|---|
-| `kawari160` | [The Nine Display Modes (3)](04-display-pipeline.md#the-nine-display-modes), [Measured Frame Rates (5)](06-under-the-hood.md#measured-frame-rates), [The Preview Window (6)](07-inputs-and-outputs.md#the-preview-window) |
-| `kawari320` | [The Nine Display Modes (3)](04-display-pipeline.md#the-nine-display-modes), [Measured Frame Rates (5)](06-under-the-hood.md#measured-frame-rates), [The Preview Window (6)](07-inputs-and-outputs.md#the-preview-window) |
+| `kawari160` | [The Nine Display Modes (3)](04-display-pipeline.md#the-nine-display-modes), [Measured Frame Rates (5)](06-under-the-hood.md#measured-frame-rates), [Changing the Display Mode (6)](07-inputs-and-outputs.md#changing-the-display-mode) |
+| `kawari320` | [The Nine Display Modes (3)](04-display-pipeline.md#the-nine-display-modes), [Measured Frame Rates (5)](06-under-the-hood.md#measured-frame-rates), [Changing the Display Mode (6)](07-inputs-and-outputs.md#changing-the-display-mode) |
 
 ## L
 

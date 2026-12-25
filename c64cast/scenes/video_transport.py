@@ -132,32 +132,20 @@ class VideoTransportControls:
 
     def _to_content(self, clk: float, rebased: bool) -> float:
         sc = self._scene
-        if self._clock_scaled():
-            # The source's own map once there is one: a retune of the tempo
-            # (VideoScene._follow_drain) moves it off a plain ratio.
-            clk = sc.source.clock_to_content(clk) if sc.source else clk / (sc.tempo_scale or 1.0)
+        # The source's own map once there is one: a retune of the tempo
+        # (VideoScene._follow_drain) moves it off a plain ratio.
+        clk = sc.source.clock_to_content(clk) if sc.source else clk / (sc.tempo_scale or 1.0)
         return clk + (sc.start_s if rebased else 0.0)
 
     def _to_clock(self, s: float, rebased: bool) -> float:
         sc = self._scene
         s -= sc.start_s if rebased else 0.0
-        if not self._clock_scaled():
-            return s
         return sc.source.content_to_clock(s) if sc.source else s * (sc.tempo_scale or 1.0)
-
-    def _clock_scaled(self) -> bool:
-        """Whether the clock is in the source's scaled domain, where a frame's
-        stamp is offset + c x tempo_scale: before the touch, and after it on
-        either path whenever a tempo scale is in force. The source keeps
-        stamping its frames that way after the touch, muted or not."""
-        return not self.touched or self._scene.tempo_scale != 1.0
 
     def _clock_rate(self) -> float:
         """Clock seconds per wall second on the mute path: content plays at 1x
         there, and each content second spans the source's tempo scale in
         clock seconds."""
-        if not self._clock_scaled():
-            return 1.0
         source = self._scene.source
         return (source.tempo_scale if source is not None else self._scene.tempo_scale) or 1.0
 

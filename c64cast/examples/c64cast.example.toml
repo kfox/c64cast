@@ -1319,7 +1319,12 @@ quantize = "beat"
 [menu]
 # On-C64 menu: SPACE opens an on-screen panel of context-sensitive knobs for
 # the current scene (palette mode, PETSCII style, …) with a live preview;
-# cursor keys navigate (SHIFT+cursor reverses), RETURN saves. Needs a backend
+# cursor keys navigate (SHIFT+cursor reverses), RETURN saves, and the PAUSE row
+# pauses the show. Where the panel cannot be drawn (mcm, dmcm, the Kawari modes,
+# an REU-staged bitmap) SPACE pauses instead; it always resumes. An Ultimate
+# stages hires and mhires, so to use the menu in those scenes also set
+# [video].use_reu_staged = false. Moving mhires pictures then tear in one of each
+# cell's colors, and [color].flicker_tolerance does nothing. Needs a backend
 # that can read C64 memory (a no-op only on an older TeensyROM firmware without
 # ReadC64Mem; the Ultimate + cycle-clean TR+ both read). Launcher scenes are
 # excluded.
@@ -1505,7 +1510,7 @@ duration_s = 45.0
 
   [[scenes.overlays]]
   type = "marquee"                      # single slow ticker line
-  text = "C64CAST // C= TO PAUSE // CTRL TO SKIP // EDIT THIS LINE IN c64cast.toml"
+  text = "C64CAST // SPACE TO PAUSE // CTRL TO SKIP // EDIT THIS LINE IN c64cast.toml"
   row = 0
   speed_cells_per_s = 3.0
   fg_color = "yellow"

@@ -60,7 +60,8 @@ When a config defines exactly one scene, the Playlist enters
   up to run again.
 - CTRL plays another file when the scene's `file` names several (a
   directory, say); otherwise there's nowhere to skip *to* and it is ignored.
-- The C= (Commodore key) pause/resume still works.
+- SPACE still pauses and resumes, and C= (the Commodore key) still changes the
+  display mode, which the scene keeps when it loops.
 - `[playlist] interleave_videos` is ignored (an inserted video would
   promote the playlist to multi-scene mode and defeat the demo).
 

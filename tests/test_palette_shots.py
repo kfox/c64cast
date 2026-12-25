@@ -743,14 +743,14 @@ class FrameRenderPushTest(unittest.TestCase):
             self.scene.process_frame(0.0)
 
     def test_the_push_follows_the_frames_writes(self):
-        self._show(lambda *a: self.order.append("render"))
+        self._show(lambda *a, **_: self.order.append("render"))
         self.pusher.before_render.assert_called_once_with(self.shot)
         self.assertEqual(self.order, ["before", "render", "after"])
 
     def test_a_failed_render_still_sends_the_push(self):
         from c64cast.hw.backend import LinkError
 
-        def fail(*a):
+        def fail(*a, **_):
             self.order.append("render")
             raise LinkError("link down")
 
@@ -837,7 +837,7 @@ class VideoShotWiringTest(unittest.TestCase):
         assert source is not None
         tracker = source.shot_tracker
         assert isinstance(tracker, ps.PaletteShotTracker)
-        return tracker._min_stretch_s
+        return tracker.min_stretch_s
 
     def test_a_cued_ultimates_shortest_stretch_waits_for_the_c64s_answer(self):
         self._cueing_mode()

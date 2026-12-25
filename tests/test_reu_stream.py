@@ -442,7 +442,7 @@ class ReuStreamTest(unittest.TestCase):
 
         def sleep(seconds: float) -> None:
             self.now += seconds
-            if self.now >= resume_at and self.st._output_paused:
+            if self.now >= resume_at and self.st.output_paused:
                 self.st.resume_output()
                 self.st._queued_samples = 0
 

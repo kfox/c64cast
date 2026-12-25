@@ -13,6 +13,7 @@ import threading
 import time
 import traceback
 import unittest
+from collections import deque
 from collections.abc import Callable
 from contextlib import ExitStack, suppress
 from fractions import Fraction
@@ -22,9 +23,10 @@ from typing import Any, cast
 from unittest import mock
 
 import numpy as np
-from _fakes import FakeAPI, FrozenClock, mock_backend, quiet_logging
+from _fakes import FakeAPI, FrozenClock, draw_only_the_text, mock_backend, quiet_logging
 
 from c64cast.app.config import ColorCfg
+from c64cast.app.playlist import Playlist
 from c64cast.audio import sampler as sampler_mod
 from c64cast.audio.audio import AudioStreamer, PumpInstallError
 from c64cast.audio.audio_handlers import CHUNK_SIZE, PREBUFFER_CHUNKS, VIDEO_EXTRA_QUEUED_SAMPLES
@@ -35,11 +37,12 @@ from c64cast.audio.splice import FlushCut
 from c64cast.control.transport import LoopPresetStore, timecode
 from c64cast.hw.api import Ultimate64API
 from c64cast.hw.backend import C64Backend, DacPacing, LinkError
-from c64cast.hw.c64 import DEFAULT_DAC_SAMPLE_RATE, RegionID
+from c64cast.hw.c64 import DEFAULT_DAC_SAMPLE_RATE, KEYBUF, RegionID
 from c64cast.scenes import scenes, video_transport
 from c64cast.scenes.scenes import VideoScene
 from c64cast.scenes.video_transport import VideoTransportControls, _Anchor
 from c64cast.video import video as video_mod
+from c64cast.video.modes import BlankDisplayMode
 from c64cast.video.palette import ColorFit, ColorFitAccumulator
 from c64cast.video.palette_shots import PaletteShot, PaletteShotTracker
 from c64cast.video.shots import ShotFit, ShotTracker
@@ -441,7 +444,7 @@ class ResamplerTailTest(unittest.TestCase):
         src._video_buf = []
         src._pts_offset = None
         src._pts_anchor_target = 0.0
-        src._tempo_scale = 1.0
+        src._tempo_map = (0.0, 1.0)
         src.target_sr = 44000
         src._resampler = av.AudioResampler(format="s16", layout="mono", rate=44000)
         src._atempo_graph = None
@@ -735,6 +738,7 @@ def _make_demux_source_stub(
     src._muted = False
     src.video_time_base = 1.0  # 1 PTS tick == 1 second
     src._video_buf = []
+    src._queued_stamps = deque(maxlen=480)
     _arm_locks(src)
     src._eof = False
     src.max_video_buffer = 240
@@ -752,7 +756,7 @@ def _make_demux_source_stub(
     src._dry_stall_level, src._dry_window = 0, None
     src._frames_taken, src._clock_read = 0, None
     src._decode_plan = video_mod._DecodePlan(decode_target)
-    src._tempo_scale = 1.0
+    src._tempo_map = (0.0, 1.0)
     src._atempo_graph = None
     src.last_frame_pts = 0.0
     src.path = "fake"
@@ -780,7 +784,7 @@ def _make_emit_audio_stub(sink: list[np.ndarray], *, tempo_scale: float = 1.0) -
     src._video_buf = []
     src.audio_noise_gate = 0
     src.audio_gain = 1.0
-    src._tempo_scale = tempo_scale
+    src._tempo_map = (0.0, tempo_scale)
     src._atempo_graph = None
     src._tempo_by_rate = False
     return src
@@ -1957,7 +1961,7 @@ class AlignedAudioBranchesTest(unittest.TestCase):
 
     def _graph_stub(self, sink: list[np.ndarray], tempo_scale: float = 0.5) -> AVFileSource:
         src = _aligned_stub(sink, rate=self.RATE)
-        src._tempo_scale = tempo_scale
+        src._tempo_map = (0.0, tempo_scale)
         src._atempo_graph = _build_atempo(self.RATE, tempo_scale)[0]
         return src
 
@@ -2057,14 +2061,14 @@ class AlignedAudioBranchesTest(unittest.TestCase):
         # 4.0 in it is 8.0 s of the file at 0.5.
         sink: list[np.ndarray] = []
         src = _aligned_stub(sink, rate=self.RATE)
-        src._tempo_scale = 0.5
+        src._tempo_map = (0.0, 0.5)
         src._fill_dry_stretch(0.0, 4.0)
         self.assertAlmostEqual(cast(float, src._audio_fed_s), 7.5)
         self.assertEqual(sum(a.size for a in sink), round(7.5 * self.RATE))
 
     def test_the_picture_read_position_is_kept_in_content_time(self):
         src = _aligned_stub([], rate=self.RATE)
-        src._tempo_scale = 0.5
+        src._tempo_map = (0.0, 0.5)
         src.max_video_buffer = 4
         self.assertTrue(src._enqueue_frame(4.0, np.zeros((2, 2, 3), dtype=np.uint8)))
         self.assertAlmostEqual(cast(float, src._video_read_s), 8.0)
@@ -2374,7 +2378,7 @@ class VideoSceneSpliceTest(unittest.TestCase):
             mock.patch.object(
                 scenes, "_annotate_frame_number", lambda img, lbl: labels.append(lbl) or img
             ),
-            mock.patch.object(scenes, "_render_with_overlays"),
+            mock.patch.object(scenes, "_render_with_overlays", draw_only_the_text),
         ):
             scene.process_frame(0.0)
         self.assertTrue(labels, "frame-number label was not rendered")
@@ -2426,7 +2430,7 @@ class VideoSceneSpliceTest(unittest.TestCase):
             mock.patch.object(
                 scenes, "_annotate_frame_number", lambda img, lbl: labels.append(lbl) or img
             ),
-            mock.patch.object(scenes, "_render_with_overlays"),
+            mock.patch.object(scenes, "_render_with_overlays", draw_only_the_text),
         ):
             scene.process_frame(0.0)
         self.assertTrue(labels, "frame-number label was not rendered")
@@ -2551,6 +2555,15 @@ class VideoSceneIdentitySkipTest(unittest.TestCase):
         api.delivery_epoch = 0
         self._renders(scene, 1)
         api.delivery_epoch = 1
+        self.assertEqual(self._renders(scene, 3), 1)
+
+    def test_a_held_frame_can_be_asked_for_again(self):
+        # The on-C64 menu closing over a video whose transport is paused.
+        scene = _make_video_scene_stub(_StubSource())
+        api = cast(mock.MagicMock, scene.api)
+        api.delivery_epoch = 0
+        self._renders(scene, 1)
+        scene.redraw()
         self.assertEqual(self._renders(scene, 3), 1)
 
     def test_a_frame_the_dead_link_dropped_is_rendered_again(self):
@@ -2976,6 +2989,43 @@ class VideoSceneProcessFrameLoopTest(unittest.TestCase):
         self.assertEqual(source.seeks, [5.0])
         self.assertEqual(scene.transport.anchor.clock, 5.0)
 
+    def test_a_pause_from_the_menu_waits_for_a_frame_without_the_panel(self):
+        # The loop passes B while the menu is open, so the frame after it
+        # closes wraps to A and draws nothing.
+        self.enterContext(quiet_logging())
+        api = FakeAPI()
+        mode = BlankDisplayMode()
+        scene = _make_video_scene_stub(_StubSource(duration=100.0))
+        scene.api = cast(C64Backend, api)
+        scene.display_mode = mode
+        pl = Playlist(
+            [scene],
+            cast(C64Backend, api),
+            target_fps=30.0,
+            menu_cfg=SimpleNamespace(enabled=True, prompt_to_save=True),
+        )
+        pl.current = scene
+        with _freeze_time(0.0):
+            scene.process_frame(current_time=0.0)
+            pl.menu_event.set()
+            pl.menu.service()
+            self.assertTrue(pl.menu_active.is_set())
+            scene.transport.touched = True
+            scene.transport.loop_state = "active"
+            scene.transport.loop_a = 5.0
+            scene.transport.loop_b = 10.0
+            scene.transport.anchor = _Anchor(10.0, 0.0, True)
+            pl.nav_queue.append(KEYBUF.RETURN)
+            with mock.patch.object(mode, "push", wraps=mode.push) as push:
+                for _ in range(3):
+                    pl.menu.service()
+                    pl.menu.repaint = False
+                    scene.process_frame(current_time=0.0)
+                    if pl.pause_event.is_set():
+                        break
+                self.assertTrue(pl.pause_event.is_set())
+                push.assert_called()
+
     def test_wraps_to_a_when_source_hits_eof_before_b(self):
         source = _StubSource(duration=100.0)
         source.finished = True
@@ -3177,7 +3227,7 @@ class VideoSceneFrameNumberLabelTest(unittest.TestCase):
 
         with (
             mock.patch.object(scenes, "_annotate_frame_number", side_effect=fake_annotate),
-            mock.patch.object(scenes, "_render_with_overlays"),
+            mock.patch.object(scenes, "_render_with_overlays", draw_only_the_text),
             _freeze_time(0.0),
         ):
             scene.process_frame(current_time=0.0)
@@ -5234,8 +5284,7 @@ class TempoRetuneMapTest(unittest.TestCase):
         """A source retuned from 0.88 to 0.8 at content 10 s: the map is
         clock = 0.8 + 0.8 × content, which no plain ratio reproduces."""
         src = _aligned_stub(sink, rate=self.SR)
-        src._tempo_scale = 0.8
-        src._tempo_offset = (0.88 - 0.8) * 10.0
+        src._tempo_map = ((0.88 - 0.8) * 10.0, 0.8)
         return src
 
     def test_the_transport_converts_through_the_retuned_map(self):
@@ -5246,6 +5295,63 @@ class TempoRetuneMapTest(unittest.TestCase):
         # 12 × 0.88 and 10.4 / 0.88.
         self.assertAlmostEqual(scene.transport.content_to_clock(12.0), 10.4)
         self.assertAlmostEqual(scene.transport.clock_to_content(10.4), 12.0)
+
+    def test_a_seek_in_a_scene_started_at_full_speed_lands_on_the_retuned_map(self):
+        scene = _make_video_scene_stub(_StubSource(duration=100.0))
+        self.assertEqual(scene.tempo_scale, 1.0)
+        source = _StubSource(duration=100.0)
+        source.tempo_scale, source.offset = 0.8, 0.8
+        scene.source = source  # type: ignore[assignment]  # not a full source
+        with _freeze_time(10.0):
+            scene.transport.seek(12.0)
+            # The frame at content 12 s is stamped 0.8 + 0.8 × 12.
+            self.assertAlmostEqual(scene.transport.clock_s(), source.content_to_clock(12.0))
+            self.assertAlmostEqual(scene.transport.position(), 12.0)
+        with _freeze_time(15.0):
+            self.assertAlmostEqual(scene.transport.position(), 17.0)
+            self.assertAlmostEqual(scene.transport.clock_s(), source.content_to_clock(17.0))
+
+    def test_a_loop_in_a_scene_started_at_full_speed_wraps_at_its_marks(self):
+        for loop_audio in ("mute", "on"):
+            with self.subTest(loop_audio=loop_audio):
+                source = _StubSource(duration=100.0, a_stream=object())
+                source.tempo_scale, source.offset = 0.8, 0.8
+                source._frame = None  # type: ignore[assignment]  # nothing to render
+                scene = _make_video_scene_stub(source)
+                scene.tempo_scale = 1.0
+                audio = _FakeSceneAudio()
+                scene.audio = audio  # type: ignore[assignment]
+                scene.transport.loop_audio = loop_audio
+
+                def play(
+                    until: float,
+                    scene: VideoScene = scene,
+                    source: _StubSource = source,
+                    audio: _FakeSceneAudio = audio,
+                ) -> None:
+                    source.seek_pending = False
+                    audio._position = until * 0.8
+                    with _freeze_time(until):
+                        scene.process_frame(0.0)
+
+                with _freeze_time(0.0):
+                    scene.transport.seek(20.0)
+                    scene.transport.loop_toggle()
+                play(10.0)
+                with _freeze_time(10.0):
+                    scene.transport.loop_toggle()
+                self.assertAlmostEqual(cast(float, scene.transport.loop_a), 20.0)
+                self.assertAlmostEqual(cast(float, scene.transport.loop_b), 30.0)
+                with _freeze_time(10.0):
+                    scene.transport.seek(28.0)
+                source.seeks.clear()
+                play(11.9)
+                self.assertEqual(source.seeks, [])
+                play(12.1)
+                self.assertEqual(len(source.seeks), 1)
+                self.assertAlmostEqual(source.seeks[0], 20.0)
+                with _freeze_time(12.1):
+                    self.assertAlmostEqual(scene.transport.position(), 20.0)
 
     def test_the_picture_read_position_follows_the_retuned_map(self):
         src = self._retuned([])
@@ -5263,7 +5369,7 @@ class TempoRetuneMapTest(unittest.TestCase):
     def test_the_demux_loop_applies_a_pending_retune(self):
         frames = [_FakeFrame(p, width=2, height=2) for p in (0, 1)]
         src = _make_demux_source_stub([_FakePacket(frames)])
-        src._tempo_scale = 0.88
+        src._tempo_map = (0.0, 0.88)
         src._atempo_graph = object()
         src._tempo_by_rate = False
         atempo = mock.MagicMock()
@@ -5706,7 +5812,7 @@ class VideoSceneAudioHoldTest(unittest.TestCase):
     def _process(self, scene: VideoScene, events: list[str], *, now: float = 0.0) -> None:
         with (
             mock.patch.object(
-                scenes, "_render_with_overlays", side_effect=lambda *a: events.append("render")
+                scenes, "_render_with_overlays", side_effect=lambda *a, **_: events.append("render")
             ),
             mock.patch.object(scenes.time, "monotonic", return_value=now),
         ):

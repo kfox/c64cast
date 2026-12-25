@@ -396,6 +396,8 @@ class AudioStreamer:
         # The byte the pause's RTS replaces at $C180.
         self._pump_body_opcode = 0
         self._pump_paused_at: float | None = None
+        self._pump_chunk = REU_PUMP_CHUNK_SIZE
+        self._pump_under_dispatcher = False
         # A failed install's $0314 restore that never confirmed: stop() owes
         # it even though no pump armed (_unwind_pump_install).
         self._irq_vector_restore_owed = False
@@ -1656,13 +1658,8 @@ class AudioStreamer:
     def set_scene_rate(self, rate: int, display_mode: str | None) -> None:
         """Take `rate`, the backend's DAC rate for a scene in `display_mode`,
         when no rate was configured. Called at scene setup, with the streamer
-        stopped: every start_* arms the NMI and paces from the rate in force.
-        Records either way whether the scene draws a VIC bitmap, for the stall
-        watchdog's look for a crash (`machine_crash_sign`), and whether its
-        picture has badlines."""
-        mode = (display_mode or "").lower()
-        self.nmi.badlines = mode not in KAWARI_PICTURE_MODES
-        self.bitmap_scene = mode in NMI_BITMAP_SEED_MODES and self.nmi.badlines
+        stopped: every start_* arms the NMI and paces from the rate in force."""
+        self.note_display(display_mode)
         if not self._rate_follows_scene:
             return
         if rate == self.sample_rate:
@@ -1670,6 +1667,14 @@ class AudioStreamer:
         log.info("audio: DAC rate %d Hz for display mode %s", rate, display_mode)
         self.sample_rate = rate
         self._dsp = AudioDSP(self._dsp_params, sample_rate=rate, is_mic=False)
+
+    def note_display(self, display_mode: str | None) -> None:
+        """Record whether the picture is a VIC bitmap, for the stall watchdog's
+        look for a crash (`machine_crash_sign`), and whether it has badlines.
+        Unlike :meth:`set_scene_rate`, safe while the sound plays."""
+        mode = (display_mode or "").lower()
+        self.nmi.badlines = mode not in KAWARI_PICTURE_MODES
+        self.bitmap_scene = mode in NMI_BITMAP_SEED_MODES and self.nmi.badlines
 
     def take_machine_crash(self) -> bool:
         """True once after the stall watchdog found the C64 crashed."""
@@ -1722,7 +1727,7 @@ class AudioStreamer:
         # A blob refused while a write waits for the link would leave the sound
         # ahead of the picture by its length.
         writing = self._reu_stream is not None and self._reu_stream.writing
-        return self._start_hold.is_set() and not self._output_paused and not writing
+        return self._start_hold.is_set() and not self.output_paused and not writing
 
     def _tell_if_held_full(self) -> None:
         held = self._worker_parked and not self._start_hold.is_set()
@@ -1830,7 +1835,7 @@ class AudioStreamer:
     def _mic_callback(self, indata: np.ndarray, frames: int, time_info: Any, status: Any) -> None:
         # Ahead of the running check, which stop()'s bump precedes.
         epoch = self._flush_epoch
-        if status or not self.running or self._output_paused:
+        if status or not self.running or self.output_paused:
             return
         mono = downmix_to_mono(indata)
         mono = mono * self.sensitivity
@@ -1851,7 +1856,7 @@ class AudioStreamer:
         match-rate. The REUWRITE is bus-clean — no SID perturbation per
         callback — so we can do it directly from the sounddevice thread
         without a worker hop."""
-        if status or not self.running or self._output_paused:
+        if status or not self.running or self.output_paused:
             return
         mono = downmix_to_mono(indata)
         mono = mono * self.sensitivity
@@ -2123,6 +2128,7 @@ class AudioStreamer:
                 self._park_tracked_pump(dispatcher_owns_irq, entry_may_be_up=stage == "entry")
                 raise
         self._pump_body_opcode = body[0]
+        self._pump_under_dispatcher = dispatcher_owns_irq
         if dispatcher_owns_irq:
             # Not left owed to _arm_installed_pump: the entry's confirmed unmask
             # already held, and a second one lost there would unwind the pump.
@@ -2337,7 +2343,7 @@ class AudioStreamer:
             steps.append(self._cia1_unmask_step())
         run_teardown_steps(log, type(self).__name__, steps)
 
-    def _abandon_pump_bring_up(self, err: PumpInstallError) -> None:
+    def _abandon_pump_bring_up(self, err: Exception) -> None:
         """Undo the NMI bring-up a failed pump install left behind and say so
         loudly; the scene carries on without audio."""
         log.error("audio: %s — this scene plays without audio", err)
@@ -2814,7 +2820,7 @@ class AudioStreamer:
         Raises PumpInstallError, with nothing left running, when the ring or
         the pump never confirms. An arm that fails after the release plays the
         scene on silent, its clock on the wall's."""
-        chunk = REU_PUMP_CHUNK_SIZE if chunk_size is None else chunk_size
+        self._pump_chunk = REU_PUMP_CHUNK_SIZE if chunk_size is None else chunk_size
         self._listen_mode = False
         silence = bytes([self._neutral_byte] * REU_UPLOAD_SLICE)
         try:
@@ -2827,11 +2833,7 @@ class AudioStreamer:
         self.reset_position()
         try:
             self._install_tracked_pump(
-                patch_chunk_size(
-                    REU_STREAM_PUMP_BODY_SUBROUTINE,
-                    REU_STREAM_PUMP_BODY_SUBROUTINE_CHUNK_OFFSETS,
-                    chunk,
-                ),
+                self._stream_pump_body(),
                 src=REU_MIC_BASE + REU_PUMP_INITIAL_MARGIN,
                 dst=RING_BUFFER_ADDR + REU_PUMP_INITIAL_MARGIN,
                 dispatcher_owns_irq=skip_irq_vector_hook,
@@ -2840,22 +2842,18 @@ class AudioStreamer:
             self._abandon_pump_bring_up(e)
             raise
 
-        def program_rec_and_rate() -> None:
-            self.api.write_memory(f"{REU.ADDR_CONTROL:04X}", "00")
-            self._program_reu_pump_rate(chunk, overdrive=REU_GOVERNOR_PUMP_OVERDRIVE)
-
         def arm(opening: bytes) -> bool:
             self.api.write_memory_file(f"{RING_BUFFER_ADDR:04X}", opening)
             try:
                 self._arm_installed_pump(
-                    program_rec_and_rate, dispatcher_owns_irq=skip_irq_vector_hook
+                    self._program_stream_pump, dispatcher_owns_irq=self._pump_under_dispatcher
                 )
             except PumpInstallError:
                 return False
             log.info(
                 "audio: streaming through the REU pump @ %d Hz, chunk=%d, CIA #1 latch=$%04X",
                 self.sample_rate,
-                chunk,
+                self._pump_chunk,
                 self._reu_cia1_latch_nominal,
             )
             return True
@@ -2881,7 +2879,7 @@ class AudioStreamer:
         self._start_hold.set()
 
     @property
-    def _output_paused(self) -> bool:
+    def output_paused(self) -> bool:
         stream_paused = self._reu_stream is not None and self._reu_stream.paused
         return (
             stream_paused or self._pump_paused_at is not None or not self._output_running.is_set()
@@ -2893,7 +2891,7 @@ class AudioStreamer:
         once paused. A live input's sound is dropped until the resume, so it
         comes back no later than it was. Call :meth:`release_hold` first on a
         held start."""
-        if self._output_paused:
+        if self.output_paused:
             return
         if self._reu_stream is not None:
             self._reu_stream.pause()
@@ -2938,6 +2936,103 @@ class AudioStreamer:
         self.nmi.resume()
         if self._mic_lead is not None:
             self._mic_lead.paused = False
+
+    def _stream_pump_body(self) -> bytes:
+        return patch_chunk_size(
+            REU_STREAM_PUMP_BODY_SUBROUTINE,
+            REU_STREAM_PUMP_BODY_SUBROUTINE_CHUNK_OFFSETS,
+            self._pump_chunk,
+        )
+
+    def _program_stream_pump(self) -> None:
+        self.api.write_memory(f"{REU.ADDR_CONTROL:04X}", "00")
+        self._program_reu_pump_rate(self._pump_chunk, overdrive=REU_GOVERNOR_PUMP_OVERDRIVE)
+
+    @property
+    def pump_running(self) -> bool:
+        """Whether the C64-side REU pump carries this scene's sound."""
+        return self._reu_pump_armed and self.running
+
+    def rehook_reu_pump(self, *, chunk_size: int | None, dispatcher_owns_irq: bool) -> None:
+        """Put the pump back after another display mode was set up over it,
+        for :meth:`resume_output` to play on from the sample it stopped at.
+        Call it with the output paused. The mode's setup and the teardown
+        before it may have replaced the entry, the body and $0314; the
+        trackers keep the pump's place, so they are not written.
+
+        The arguments are :meth:`start_for_reu_stream`'s, for the new mode.
+        A streamed soundtrack never goes over to a larger chunk: its trackers
+        need not be a multiple of one, and the copy that reaches the end of
+        the $4000 ring would then run on past it.
+
+        Raises PumpInstallError, or whatever the link raises, with the pump
+        parked; call :meth:`silence_pump` then."""
+        if self._reu_stream is not None:
+            requested = REU_PUMP_CHUNK_SIZE if chunk_size is None else chunk_size
+            self._pump_chunk = min(self._pump_chunk, requested)
+            self._reu_stream.rehook(
+                functools.partial(self._rehook_pump, self._stream_pump_body(), dispatcher_owns_irq)
+            )
+        elif self.pump_running:
+            self._rehook_pump(REU_MIC_PUMP_BODY_SUBROUTINE, dispatcher_owns_irq, True)
+
+    def _rehook_pump(self, body: bytes, dispatcher_owns_irq: bool, armed: bool) -> None:
+        """In the order that is safe with CIA #1 ticking: a body that returns
+        at once, the entry that calls it, then the vector that reaches the
+        entry. A pump not ``armed`` yet gets what `_install_tracked_pump`
+        leaves, and its arm does the rest."""
+        self._pump_under_dispatcher = dispatcher_owns_irq
+        if armed:
+            body = bytes([RTS_OPCODE]) + body[1:]
+        self._require_confirmed(
+            "body",
+            lambda: self.api.write_memory_file(f"{REU_PUMP_BODY_SUBROUTINE_ADDR:04X}", body),
+        )
+        # Masked with or without a dispatcher: between two character modes
+        # $0314 still names the entry being written.
+        self._cia1_unmask_owed = True
+        self._require_confirmed(
+            "entry",
+            lambda: self._write_pump_entry(REU_IRQ_HANDLER_TRACKED, dispatcher_owns_irq=True),
+        )
+        self._cia1_unmask_owed = False
+        if not armed:
+            return
+        if self._reu_stream is not None:
+            self._require_confirmed("REC and CIA #1 latch", self._program_stream_pump)
+        else:
+            # The latch is the ring governor's, and no mode writes it.
+            self._require_confirmed(
+                "REC", lambda: self.api.write_memory(f"{REU.ADDR_CONTROL:04X}", "00")
+            )
+        if not dispatcher_owns_irq:
+            self._require_confirmed(
+                "IRQ vector", lambda: self._write_irq_vector(REU_PUMP_HANDLER_ADDR)
+            )
+
+    def silence_pump(self, err: Exception, *, dispatcher_owns_irq: bool) -> None:
+        """Take a pump that could not be parked or put back off the machine;
+        the scene plays on silent, a streamed soundtrack's clock on the
+        wall's. ``dispatcher_owns_irq`` is whether a merged dispatcher owns
+        $0314 now, which is then left alone."""
+        with self._pump_trim_lock:
+            self._pump_trim_token += 1
+        self._stop_mic_lead_servo()
+        # Kept from the unwind, which leaves a mask it finds owed in place when
+        # its $0314 restore fails. A rehook masks only over a confirmed setup,
+        # so whatever $0314 names here is whole.
+        rehook_masked, self._cia1_unmask_owed = self._cia1_unmask_owed, False
+        self._unwind_pump_install(
+            restore_irq_vector=not dispatcher_owns_irq, dispatcher_owns_irq=dispatcher_owns_irq
+        )
+        if rehook_masked:
+            self._cia1_unmask_owed = True
+            run_teardown_steps(log, type(self).__name__, [self._cia1_unmask_step()])
+        self._pump_paused_at = None
+        if self._reu_stream is not None:
+            self._reu_stream.fall_silent()
+        self.running = False
+        self._abandon_pump_bring_up(err)
 
     def _write_pump_body_opcode(self, opcode: int) -> None:
         """One byte, so the 6510 never fetches a torn instruction."""

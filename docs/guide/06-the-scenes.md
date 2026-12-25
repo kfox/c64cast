@@ -485,8 +485,8 @@ interrupted mid-level. Set `max_duration_s` if you do want a hard ceiling,
 and `min_duration_s` to guarantee a minimum before the idle timer can fire.
 
 The keyboard belongs to the program too: the Commodore key, <kbd>CTRL</kbd>
-and <kbd>SHIFT</kbd> do not pause, skip or restyle while it runs. MIDI and
-the web console still can.
+and <kbd>SHIFT</kbd> do not change the display mode, skip or restyle while it
+runs. MIDI and the web console can still pause and skip.
 
 On an Ultimate 64 with firmware 3.15 or newer, or a C64 Ultimate with 1.2.1 or
 newer, the launched game can also be played from a MIDI pad grid or keyboard: map a note to a joystick direction or

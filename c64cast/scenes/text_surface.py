@@ -46,6 +46,53 @@ def _glyph_table() -> np.ndarray:
     return np.frombuffer(bitmap_text.load_glyphs(), dtype=np.uint8).reshape(256, CELL_PX)
 
 
+# Screen codes of the 16 characters that fill some of a cell's quarters,
+# indexed by those quarters: 8 = top left, 4 = top right, 2 = bottom left,
+# 1 = bottom right.
+_QUARTER_CODES = np.array(
+    # fmt: off
+    [
+        0x20,
+        0x6C,
+        0x7B,
+        0x62,
+        0x7C,
+        0xE1,
+        0xFF,
+        0xFE,
+        0x7E,
+        0x7F,
+        0x61,
+        0xFC,
+        0xE2,
+        0xFB,
+        0xEC,
+        0xA0,
+    ],
+    # fmt: on
+    dtype=np.uint8,
+)
+_BLANK = 0x20
+_BIG_GLYPH_CELLS = CELL_PX // 2
+
+
+def message_codes(text: str, cols: int) -> np.ndarray:
+    """The rows of screen codes that show `text` on a `cols`-wide character
+    screen, one blank cell around it: letters four cells high built from
+    quarter-filled blocks where that fits, else plain characters, cut to the
+    width."""
+    room = cols - 2
+    if len(text) * _BIG_GLYPH_CELLS <= room:
+        px = bitmap_text.glyphs_to_mask(bitmap_text.load_glyphs(), text)
+        quarters = 8 * px[::2, ::2] + 4 * px[::2, 1::2] + 2 * px[1::2, ::2] + px[1::2, 1::2]
+        rows = _QUARTER_CODES[quarters]
+    else:
+        rows = np.array(
+            [[bitmap_text.ascii_to_screen_code(ch) for ch in text[:room]]], dtype=np.uint8
+        )
+    return np.pad(rows, 1, constant_values=_BLANK)
+
+
 def corner_origin(corner: str, width: int, height: int, cols: int, rows: int) -> tuple[int, int]:
     """Top-left (col, row) of a ``width``×``height`` block in ``corner`` of a
     ``cols``×``rows`` grid. ``corner`` is one of top/bottom × left/right."""

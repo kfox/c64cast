@@ -39,6 +39,22 @@ def content_score(prev_hsv: np.ndarray, hsv: np.ndarray) -> float:
     return float(diff.reshape(-1, 3).mean(axis=0).mean())
 
 
+def picture_change(prev_bgr: np.ndarray, bgr: np.ndarray) -> float:
+    """`content_score` between two pictures, at the smaller one's size where
+    they differ: another display mode has the decoder make another size."""
+    height, width = np.minimum(prev_bgr.shape[:2], bgr.shape[:2])
+    return content_score(
+        *(
+            _hsv(
+                img
+                if img.shape[:2] == (height, width)
+                else cv2.resize(img, (int(width), int(height)), interpolation=cv2.INTER_AREA)
+            )
+            for img in (prev_bgr, bgr)
+        )
+    )
+
+
 class AdaptiveCutDetector:
     """PySceneDetect's AdaptiveDetector: a frame is a cut when its content
     score is at least `ratio` times the mean score of the `window` frames on
@@ -57,18 +73,17 @@ class AdaptiveCutDetector:
         self.window = window
         self.min_score = min_score
         self.min_shot = min_shot
-        self._prev_hsv: np.ndarray | None = None
+        self._prev: np.ndarray | None = None
         self._scores: deque[tuple[int, float]] = deque(maxlen=2 * window + 1)
         self._index = -1
         self._last_cut: int | None = None
 
     def push(self, frame: np.ndarray) -> list[int]:
         self._index += 1
-        hsv = _hsv(frame)
-        prev, self._prev_hsv = self._prev_hsv, hsv
+        prev, self._prev = self._prev, frame
         if prev is None:
             return []
-        self._scores.append((self._index, content_score(prev, hsv)))
+        self._scores.append((self._index, picture_change(prev, frame)))
         if len(self._scores) < 2 * self.window + 1:
             return []
         target, score = self._scores[self.window]
@@ -134,8 +149,7 @@ class ShotTracker:
     def _lands_on_another_shot(self, small: np.ndarray) -> bool:
         if self._before_seek is None:
             return True
-        score = content_score(_hsv(self._before_seek), _hsv(small))
-        return score >= self._detector.min_score
+        return picture_change(self._before_seek, small) >= self._detector.min_score
 
     def observe(self, pts: float, frame_bgr: np.ndarray) -> tuple[float, ShotFit] | None:
         """Fold in the next decoded frame. Returns the pts of a frame just

@@ -12,11 +12,11 @@
 # adds no U64 traffic. Set `reactive = false` for the pure time-driven look.
 #
 # Display note: a SID audio source can't relocate the C64 display, so the SID
-# payload must clear the display's RAM. A CHAR display (mcm here, or petscii)
-# reserves only screen RAM at $0400, so it works with the typical HVSC tune
-# that loads at $1000. A BITMAP display (mhires/hires) also reserves $2000 —
-# most tunes overlap it and are refused with an actionable error. Use mcm/
-# petscii unless you have a SID that loads above $3F40.
+# payload must clear the display's RAM. petscii reserves only screen RAM at
+# $0400, so it works with the most tunes. mcm (here) also reserves its character
+# set at $3000-$37FF, so a tune that loads at $1000 has to end below $3000. A
+# BITMAP display (mhires/hires) reserves $2000-$3F3F, which most tunes overlap.
+# A tune that overlaps is refused with an actionable error; use petscii for it.
 #
 # `audio_source = "sid"` ignores [audio].enabled (the chip plays on its own)
 # and forces a host-DMA display (the SID player owns the IRQ used for PLAY).

@@ -758,6 +758,25 @@ class _DecodePlan:
         self.size = None if self.target is None else _plan_decode_size(*source, self.target)
         return True
 
+    def retargeted(self, target: DecodeTarget | None) -> _DecodePlan:
+        """The plan for ``target`` and the same source."""
+        plan = _DecodePlan(target)
+        if self._source is not None:
+            plan._source = self._source
+            plan.size = None if target is None else _plan_decode_size(*self._source, target)
+        return plan
+
+    def picture_lines(self) -> int:
+        """The height `_frame_to_picture` gives a picture; 0 before a frame
+        has said what the source is."""
+        if self._source is None:
+            return 0
+        width, height = self.size or self._source
+        frame = np.broadcast_to(np.uint8(0), (height, width, 3))
+        if self.target is None:
+            return height
+        return int(crop_for_mode(frame, self.target.aspect_mode, self.target.aspect).shape[0])
+
 
 # PyAV is imported lazily on first AVFileSource construction. On macOS the av
 # wheel bundles a different libavdevice major version than the cv2 wheel, so as
@@ -1373,19 +1392,98 @@ class WebcamSource:
             self.cap = None
 
 
+class _TempoStage(NamedTuple):
+    """How the sound is compressed to a tempo map: `AVFileSource`'s
+    ``tempo_by_rate``, ``tempo_pitch`` and ``tempo_follow``."""
+
+    by_rate: bool
+    pitch: float
+    follow: bool
+
+
+class _BufferRefresh:
+    """Decodes pictures already waiting in a video buffer again, for a display
+    mode that shows more of them than they were decoded for. On a container
+    and a thread of its own: read again through the demuxer's, they would hold
+    up the sound that comes after them."""
+
+    def __init__(
+        self,
+        path: str,
+        target: DecodeTarget | None,
+        wanted: dict[int, float],
+        waiting: Callable[[float], bool],
+        replace: Callable[[float, np.ndarray], None],
+    ) -> None:
+        """``wanted`` maps a frame's own timestamp to its stamp in the buffer.
+        ``waiting`` says whether a stamp is still there."""
+        self._path = path
+        self._plan = _DecodePlan(target)
+        self._wanted = wanted
+        self._waiting = waiting
+        self._replace = replace
+        self._poll = PollThread(self._run, name="av-refresh", manual=True, join_timeout=1.0)
+
+    def start(self) -> None:
+        self._poll.start()
+
+    def cancel(self) -> None:
+        """Without waiting for the thread; `close` does."""
+        self._poll.stop_event.set()
+
+    def close(self) -> None:
+        self._poll.stop()
+
+    def _run(self, stop: threading.Event) -> None:
+        try:
+            self._decode(stop)
+        except Exception as e:
+            log.warning(
+                "av %s: could not decode the waiting pictures again (%s); they show as they are",
+                media_log_name(self._path),
+                media_error_text(e),
+            )
+
+    def _decode(self, stop: threading.Event) -> None:
+        container = av_open(self._path)
+        closer = _ContainerCloser(container)
+        try:
+            v_stream = container.streams.video[0]
+            v_stream.codec_context.thread_type = "AUTO"
+            _seek(container, self._path, min(self._wanted), closer=closer, stream=v_stream)
+            last = max(self._wanted)
+            for frame in _video_frames(container, self._path, v_stream):
+                if stop.is_set():
+                    return
+                stamp = self._wanted.get(frame.pts)
+                if stamp is not None and self._waiting(stamp):
+                    self._replace(stamp, _frame_to_picture(frame, self._plan))
+                if frame.pts is not None and frame.pts >= last:
+                    return
+        finally:
+            closer.release()
+
+
 class AVFileSource:
     """PyAV-backed demuxer with shared PTS."""
 
-    # The clock stamp of content time c is _tempo_offset + c × _tempo_scale:
-    # an offset that keeps a mid-stream retune of the scale continuous
-    # (`_apply_pending_tempo`). The retune the scene asked for, applied by the
-    # demux thread at its next packet, and the atempo filter it retunes.
-    _tempo_offset = 0.0
+    # (offset, scale): the clock stamp of content time c is offset + c × scale.
+    # The offset keeps a mid-stream retune of the scale continuous
+    # (`_apply_pending_tempo`). One tuple, because `move_tempo` stores it off
+    # the demux thread, and an offset read with another map's scale is off by
+    # the whole position times the change.
+    _tempo_map = (0.0, 1.0)
+    # The retune the scene asked for, applied by the demux thread at its next
+    # packet, and the atempo filter it retunes.
     _pending_tempo: float | None = None
     _pending_by_rate = False
     _tempo_frozen = False
     _atempo_filter: Any = None
     _tempo_pitch = 1.0
+    # What `move_tempo` asked the sound to be compressed by, until the demux
+    # thread builds it.
+    _tempo_stage_due: _TempoStage | None = None
+    _refresh: _BufferRefresh | None = None
     # The newest decoded picture before the pass's target, held until one at
     # or after it arrives; see `_admit_frame`.
     _pre_target: Any = None
@@ -1524,7 +1622,7 @@ class AVFileSource:
         # compensate for.
         if tempo_by_rate:
             tempo_scale = _RateScaler.nearest_scale(target_sample_rate, tempo_scale)
-        self._tempo_scale = tempo_scale if self.a_stream is not None else 1.0
+        self._tempo_map = (0.0, tempo_scale if self.a_stream is not None else 1.0)
         # av.filter.Graph when tempo compensation is active, else None. Typed Any
         # because `av` is a lazily-imported module-global (`av: Any`), so
         # `av.filter.Graph` is not usable as a static type here.
@@ -1542,7 +1640,11 @@ class AVFileSource:
 
         # PTS-sorted decoded video frames: (pts_seconds, BGR np.ndarray)
         self._video_buf: list[tuple[float, np.ndarray]] = []
-        # Set by VideoScene before the demuxer starts; None skips the work.
+        # (timestamp in the file, stamp in the buffer) of the newest frames
+        # queued, enough for a full buffer at its most grown.
+        self._queued_stamps: deque[tuple[int, float]] = deque(maxlen=2 * max_video_buffer)
+        # Set by VideoScene; None skips the work. A change of display mode sets
+        # another under a running demuxer, so read it once per use.
         self.shot_tracker: ShotTracker | PaletteShotTracker | None = None
         # Shot cuts among the buffered frames, by the cut frame's pts.
         self._shot_marks: dict[float, ShotFit | PaletteShot] = {}
@@ -1820,6 +1922,8 @@ class AVFileSource:
             # applied after the seek would stamp the target off it.
             self._pending_tempo = None
             self._video_buf.clear()
+            if self._refresh is not None:
+                self._refresh.cancel()
             self._shot_marks.clear()
             self._shot_due = None
             if unmute:
@@ -1939,28 +2043,30 @@ class AVFileSource:
             # In the same critical section that retires the request, or
             # `finished` could see neither a pending seek nor a live pass.
             self._eof = False
+            # Here too: `move_tempo` pivots on these once no seek is pending.
+            self._pts_anchor_target = target
+            self._audio_fed_s = None
+            self._video_read_s = None
         _seek(self.container, self.path, self._seek_us(target), closer=self._closer)
         if self.a_stream is not None:
             self._resampler = av.AudioResampler(format="s16", layout="mono", rate=self.target_sr)
         if self._atempo_graph is not None:
             self._atempo_graph, self._atempo_filter = self._new_tempo_stage(self._tempo_scale)
         self._pts_offset = self._origin_s if exact else None
-        self._pts_anchor_target = target
         self._pre_target = None
         self._released_s = None
         self._requeued_to_s = None
         if self._read_watch is not None:
             self._read_watch.restart((self._origin_s or 0.0) + target)
-        self._audio_fed_s = None
         self._audio_trim = 0
-        self._video_read_s = None
         self._shown_pts = None
         self._audio_lag_s = 0.0
         self._dry_stall_level, self._dry_window = 0, None
         self._audio_shift_s = 0.0
         self._audio_jump_warned = False
-        if self.shot_tracker is not None:
-            self.shot_tracker.restart(shown)
+        tracker = self.shot_tracker
+        if tracker is not None:
+            tracker.restart(shown)
         log.info("av %s: transport seek to %.3fs", media_short_name(self.path), target)
         return True
 
@@ -1998,7 +2104,8 @@ class AVFileSource:
         1/tempo_scale-compressed audio (both then net to real time under the
         ~tempo_scale drain-clock slowdown), plus the offset a retune leaves
         (`_apply_pending_tempo`)."""
-        return self._tempo_offset + self._content_time(self._frame_pts_s(frame)) * self._tempo_scale
+        offset, scale = self._tempo_map
+        return offset + self._content_time(self._frame_pts_s(frame)) * scale
 
     def _frame_pts_s(self, frame: Any) -> float:
         return timestamp_s(frame.pts, self.video_time_base) or 0.0
@@ -2051,27 +2158,138 @@ class AVFileSource:
         return self._enqueue_decoded(held)
 
     def _enqueue_decoded(self, frame: Any) -> bool:
-        return self._enqueue_frame(self._rebase_pts(frame), self._frame_to_bgr(frame))
+        plan = self._decode_plan
+        stamp, img = self._rebase_pts(frame), self._frame_to_bgr(frame)
+        if frame.pts is not None:
+            with self._lock:
+                self._queued_stamps.append((frame.pts, stamp))
+        return self._enqueue_frame(stamp, img, decoded=(frame, plan))
+
+    def retarget(self, decode_target: DecodeTarget | None) -> None:
+        """Decode for ``decode_target`` from here on, and again whatever waits
+        in the buffer with fewer lines than it now takes. The coarse pictures
+        play until the finer ones replace them. A live stream has nothing to
+        read again, so its buffer plays out as it is."""
+        with self._lock:
+            plan = self._decode_plan.retargeted(decode_target)
+            self._decode_plan = plan
+            lines = plan.picture_lines()
+            coarse = {stamp for stamp, img in self._video_buf if img.shape[0] < lines}
+            wanted = {pts: stamp for pts, stamp in self._queued_stamps if stamp in coarse}
+            replaced, self._refresh = self._refresh, None
+        if replaced is not None:
+            replaced.cancel()
+        if not wanted or self.duration_s is None:
+            return
+
+        def waiting(stamp: float) -> bool:
+            with self._lock:
+                return any(queued == stamp for queued, _ in self._video_buf)
+
+        def replace(stamp: float, img: np.ndarray) -> None:
+            with self._lock:
+                if self._decode_plan is not plan:
+                    return
+                for i, (queued, coarse_img) in enumerate(self._video_buf):
+                    if queued == stamp:
+                        self._video_buf[i] = (stamp, img)
+                        if self._shown_frame is coarse_img:
+                            self._shown_frame = img
+                        return
+
+        self._refresh = _BufferRefresh(self.path, decode_target, wanted, waiting, replace)
+        self._refresh.start()
+
+    @property
+    def _tempo_scale(self) -> float:
+        return self._tempo_map[1]
 
     def _clock_to_content(self, clock_s: float) -> float:
         """A clock stamp back on the content timeline (rebased, unscaled)."""
-        return (clock_s - self._tempo_offset) / (self._tempo_scale or 1.0)
+        offset, scale = self._tempo_map
+        return (clock_s - offset) / (scale or 1.0)
 
     @property
     def tempo_scale(self) -> float:
         """The tempo compensation in force: 1.0 for none."""
-        with self._lock:
-            return self._tempo_scale
+        return self._tempo_scale
 
     def content_to_clock(self, content_s: float) -> float:
         """Content seconds on this pass's rebased timeline → clock stamp."""
-        with self._lock:
-            return self._tempo_offset + content_s * self._tempo_scale
+        offset, scale = self._tempo_map
+        return offset + content_s * scale
 
     def clock_to_content(self, clock_s: float) -> float:
         """Inverse of `content_to_clock`."""
+        return self._clock_to_content(clock_s)
+
+    def _turn_tempo_map(self, scale: float, pivot: float) -> None:
+        """Under `_lock`: compress by ``scale`` from content time ``pivot`` on,
+        whose own clock stamp stays put."""
+        offset, old = self._tempo_map
+        self._tempo_map = (offset + (old - scale) * pivot, scale)
+
+    def _tempo_pivot(self) -> float:
+        """Under `_lock`: the content time the audio fed so far reaches."""
+        if self._audio_fed_s is not None:
+            return self._audio_fed_s
+        return self._video_read_s if self._video_read_s is not None else self._pts_anchor_target
+
+    def move_tempo(
+        self,
+        tempo_scale: float,
+        *,
+        by_rate: bool = False,
+        pitch: float = 1.0,
+        follow: bool = False,
+        pivot: float | None = None,
+    ) -> None:
+        """Change the tempo compensation to what a new display mode needs:
+        `__init__`'s ``tempo_scale``, ``tempo_by_rate``, ``tempo_pitch`` and
+        ``tempo_follow``. Unlike `request_tempo_scale` it starts or ends the
+        compensation as well, and `freeze_tempo` does not refuse it, because
+        the map has changed by the time it returns: a position converted
+        before it is stale, one converted after it is not.
+
+        ``pivot`` is the content time whose clock stamp must not move, for a
+        clock held there; None is where the sound fed so far ends, or the
+        target of a seek not yet applied. A no-op with no sound, whose clock
+        has no drain."""
+        if self.a_stream is None:
+            return
+        if by_rate:
+            tempo_scale = _RateScaler.nearest_scale(self.target_sr, tempo_scale)
+        stage = _TempoStage(by_rate, _RateScaler.nearest_scale(self.target_sr, pitch), follow)
         with self._lock:
-            return self._clock_to_content(clock_s)
+            if pivot is None:
+                pivot = self._pending_seek
+            if pivot is None:
+                pivot = self._tempo_pivot()
+            old = self._tempo_scale
+            self._turn_tempo_map(tempo_scale, pivot)
+            self._pending_tempo = None
+            self._tempo_stage_due = stage
+        log.info(
+            "av %s: tempo compensation moved s=%.4f → %.4f at %.2fs",
+            media_short_name(self.path),
+            old,
+            tempo_scale,
+            pivot,
+        )
+
+    def _build_due_tempo_stage(self) -> None:
+        """Demux-thread-only: compress the sound fed from here on the way
+        `move_tempo` last asked for."""
+        if self._tempo_stage_due is None:
+            return
+        with self._lock:
+            stage, self._tempo_stage_due = self._tempo_stage_due, None
+            scale = self._tempo_scale
+        self._flush_atempo()
+        self._tempo_by_rate, self._tempo_pitch = stage.by_rate, stage.pitch
+        self._atempo_graph = self._atempo_filter = None
+        if scale < 1.0 or stage.follow:
+            self._atempo_graph, self._atempo_filter = self._new_tempo_stage(scale)
 
     def request_tempo_scale(self, tempo_scale: float, *, by_rate: bool | None = None) -> None:
         """Retune the tempo compensation to ``tempo_scale``, which the demux
@@ -2112,22 +2330,16 @@ class AVFileSource:
         stamped from here on follows the new ratio without a jump. Pictures
         already stamped keep their stamps; one decoded ahead of the audio by
         a fraction of a second is off by that fraction times the change."""
+        self._build_due_tempo_stage()
         with self._lock:
             new = self._pending_tempo
             by_rate = self._pending_by_rate
             self._pending_tempo = None
             if new is None or new == self._tempo_scale or self._atempo_filter is None:
                 return
-            pivot = self._audio_fed_s
-            if pivot is None:
-                pivot = (
-                    self._video_read_s
-                    if self._video_read_s is not None
-                    else self._pts_anchor_target
-                )
+            pivot = self._tempo_pivot()
             old = self._tempo_scale
-            self._tempo_offset += (old - new) * pivot
-            self._tempo_scale = new
+            self._turn_tempo_map(new, pivot)
         if by_rate != self._tempo_by_rate:
             self._flush_atempo()
             self._tempo_by_rate = by_rate
@@ -2172,9 +2384,13 @@ class AVFileSource:
             self._pts_offset = pts_s - self._pts_anchor_target
         return pts_s - self._pts_offset
 
-    def _enqueue_frame(self, pts: float, img: np.ndarray) -> bool:
+    def _enqueue_frame(
+        self, pts: float, img: np.ndarray, decoded: tuple[Any, _DecodePlan] | None = None
+    ) -> bool:
         """Append (pts, img) to the video buffer, blocking while it is full.
         Returns False only when the source closed mid-wait (stop demuxing).
+        ``decoded`` is the frame and plan ``img`` was made from, to make it
+        again if `retarget` changes the plan during the wait.
 
         Dropping the oldest frames instead was rejected: with no audio push to
         throttle it (a scene that plays silent), the demuxer
@@ -2187,7 +2403,12 @@ class AVFileSource:
         while True:
             if self._closed:
                 return False
+            if decoded is not None and decoded[1] is not self._decode_plan:
+                decoded = (decoded[0], self._decode_plan)
+                img = self._frame_to_bgr(decoded[0])
             with self._lock:
+                if decoded is not None and decoded[1] is not self._decode_plan:
+                    continue
                 if self._pending_seek is not None:
                     # A seek landed while blocked on a full buffer, so this
                     # frame predates it. The pass ends at its next packet
@@ -2225,6 +2446,11 @@ class AVFileSource:
         if tracker is not None:
             return tracker.observe(pts, img)
         return None
+
+    def _end_shot_input(self) -> None:
+        tracker = self.shot_tracker
+        if isinstance(tracker, PaletteShotTracker):
+            tracker.input_ended()
 
     def _watch_dry_pace(
         self,
@@ -2368,6 +2594,7 @@ class AVFileSource:
         the source is muted, or while the audio fed already reaches that far."""
         if not self._dry_fill_applies():
             return
+        self._build_due_tempo_stage()
         oldest, newest = self._clock_to_content(oldest_pts), self._clock_to_content(newest_pts)
         margin = max(DRY_FILL_INTERLEAVE_S, self._audio_lag_s + AUDIO_ALIGN_TOLERANCE_S)
         target = newest - margin
@@ -2400,6 +2627,7 @@ class AVFileSource:
         preceded by silence up to its start, and one that starts before it
         (audio a dry-stretch fill already covered, or a muxer's overlap) loses
         that overlap. A frame with no timestamp follows on."""
+        self._build_due_tempo_stage()
         self._dry_stall_level, self._dry_window = 0, None
         duration = audio_frame_duration_s(frame, self.target_sr)
         fed = self._audio_fed_s if self._audio_fed_s is not None else self._pts_anchor_target
@@ -2504,8 +2732,7 @@ class AVFileSource:
             while (end := self._demux_pass()) != "closed":
                 if end == "eof":
                     # Ahead of the flushes, which can block on a full audio sink.
-                    if isinstance(self.shot_tracker, PaletteShotTracker):
-                        self.shot_tracker.input_ended()
+                    self._end_shot_input()
                     self._flush_resampler()
                     self._fill_to_last_picture()
                     self._flush_atempo()
@@ -2528,8 +2755,7 @@ class AVFileSource:
                 )
                 return
             log_media_failure(log, "demux %s crashed", self.path, e)
-            if isinstance(self.shot_tracker, PaletteShotTracker):
-                self.shot_tracker.input_ended()
+            self._end_shot_input()
             # The crash is this input's end too: a clip that pushed less than
             # the sink's prebuffer before it would otherwise never be played.
             self._end_audio_input()
@@ -2583,6 +2809,7 @@ class AVFileSource:
         33 fps."""
         if not self._dry_fill_applies() or self._closed:
             return
+        self._build_due_tempo_stage()
         with self._lock:
             if not self._video_buf:
                 return
@@ -2646,8 +2873,9 @@ class AVFileSource:
                     self._apply_pending_tempo()
                 if not self._release_held_picture(packet):
                     return "closed"
-                if isinstance(self.shot_tracker, PaletteShotTracker):
-                    self.shot_tracker.hand_over_if_due(self._shown_pts)
+                tracker = self.shot_tracker
+                if isinstance(tracker, PaletteShotTracker):
+                    tracker.hand_over_if_due(self._shown_pts)
                 if packet.stream.type == "video":
                     for frame in packet.decode():
                         if not self._admit_frame(frame):
@@ -2731,6 +2959,12 @@ class AVFileSource:
                 del self._video_buf[:consumed_through]
             return chosen_img
 
+    def shown_picture(self) -> np.ndarray | None:
+        """The frame `current_frame` last returned, or the finer decode of it
+        that `retarget` asked for once that is in."""
+        with self._lock:
+            return self._shown_frame
+
     def take_shot(self) -> ShotFit | PaletteShot | None:
         """What the shot tracker marked at a shot whose first frame
         `current_frame` has returned or passed since the last call, or None.
@@ -2772,6 +3006,9 @@ class AVFileSource:
         with self._lock:
             self._closed = True
             self._wake.notify_all()
+        if self._refresh is not None:
+            self._refresh.close()
+            self._refresh = None
         if self._demux_poll is not None:
             self._demux_poll.stop()
             self._demux_poll = None

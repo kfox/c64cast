@@ -460,19 +460,42 @@ The mouse is on control port 1, so keep any `joystick` mappings on port 2.
 MIDI is not the only way in.
 
 **The Commodore's own keyboard works.** With no extra configuration, the
-Commodore key pauses the show and a second tap resumes it, <kbd>CTRL</kbd>
+Commodore key shows the current scene in the next display mode, from
+characters to bitmaps and round again, <kbd>CTRL</kbd>
 skips to the next scene, and <kbd>SHIFT</kbd> cycles the current scene's
 style — except under a `launcher` scene, where the keyboard belongs to the
-game. <kbd>SPACE</kbd> pauses and resumes too, unless you turn on the
+game. The sound plays on through a change of mode, and the scene keeps the one you
+chose until you quit.
+
+<kbd>SPACE</kbd> pauses the show and a second tap resumes it, unless you turn on the
 `[menu]` section: then it opens a menu on the Commodore itself for adjusting
-the running scene, which is a pleasing thing to demonstrate.
+the running scene, which is a pleasing thing to demonstrate. The menu's first
+row is PAUSE, so <kbd>SPACE</kbd> and then <kbd>RETURN</kbd> pauses, and
+<kbd>SPACE</kbd> resumes. In a display mode the menu can't be drawn over,
+<kbd>SPACE</kbd> goes on pausing by itself.
+
+On an Ultimate that includes `hires` and `mhires`, unless you ask for the
+menu there:
+
+```toml
+[video]
+use_reu_staged = false
+
+[menu]
+enabled = true
+```
+
+The price is some tearing in the colors of a moving `mhires` picture, and no
+flicker blending. The Reference Guide has
+[the details](../reference/07-inputs-and-outputs.md#the-on-c64-menu).
 
 A pause freezes the picture and the sound where they are, and resuming picks
-up from the same moment. A `midi` or `asid` scene goes quiet while the player or
+up from the same moment. The Commodore key works on the frozen picture too: each
+press shows it in the next display mode, still paused. A `midi` or `asid` scene goes quiet while the player or
 the host carries on, and the resume joins in where they have got to. A
 `launcher` scene cannot be held that way, nor can a rare few SID tunes: pausing one stops it and clears the screen, and resuming starts
-it again. On an Ultimate, resume one of those with the Commodore key;
-<kbd>SPACE</kbd> does nothing there.
+it again. The Commodore key resumes one of those, as there is no picture to
+change; on an Ultimate <kbd>SPACE</kbd> does nothing there.
 
 **A small web service** can be enabled with the `[control]` section,
 offering endpoints to pause, resume, skip and reload. It is the practical

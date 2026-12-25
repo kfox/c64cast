@@ -1370,8 +1370,9 @@ class SceneCfg:
             "[audio].enabled for the capture subsystem. 'mic', 'listen' and "
             "'sid' all drive reactive visuals (see `reactive`); the input "
             "analyzer is tunable under [audio_features]. A SID source forces a "
-            "host-DMA display and needs a char display (petscii/mcm) for most "
-            "tunes (see `file`).",
+            "host-DMA display, and the tune has to clear that display's memory: "
+            "petscii fits the most tunes, mcm refuses one that reaches "
+            "$3000-$37FF, and hires/mhires refuse most (see `file`).",
             "choices": _AUDIO_SOURCE_CHOICES,
             "applies_to": ("generative",),
         },
@@ -3131,14 +3132,22 @@ class PerformanceCfg:
 class MenuCfg:
     """On-C64 menu. When enabled, SPACE on the C64 keyboard opens an on-screen
     panel of context-sensitive knobs for the current scene (palette mode, style,
-    forced palette, etc.) with a live preview; cursor keys navigate, RETURN
-    saves. Needs a backend that can read C64 memory; a no-op on a read-free
+    duration, etc.) with a live preview; cursor keys navigate, RETURN saves, or
+    pauses the show from the PAUSE row. On a scene the panel cannot be drawn
+    over, SPACE pauses instead. Needs a backend that can read C64 memory; a no-op on a read-free
     backend (an older TeensyROM firmware without ReadC64Mem). The Ultimate and
     cycle-clean TR+ (fw v0.7.2.5+) both read."""
 
     enabled: bool = field(
         default=False,
-        metadata={"help": "Enable the on-C64 SPACE-key menu for live scene tweaks."},
+        metadata={
+            "help": "Enable the on-C64 SPACE-key menu for live scene tweaks. To use "
+            "it in a hires or mhires scene on an Ultimate, also set "
+            "[video].use_reu_staged = false: the menu cannot be drawn over a picture "
+            "staged in the REU, and SPACE pauses there instead. That setting makes "
+            "moving mhires pictures tear in one of each cell's colors and turns off "
+            "[color].flicker_tolerance."
+        },
     )
     prompt_to_save: bool = field(
         default=True,

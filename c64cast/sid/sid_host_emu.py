@@ -22,14 +22,22 @@ from __future__ import annotations
 import logging
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import NamedTuple
 
 from py65.devices.mpu6502 import MPU
 
 from c64cast.hw.api import parse_psid_for_player
-from c64cast.hw.c64 import CIA1, CPU, RESERVED_IO_WINDOWS, ROM, SCREEN, SID, VECTORS, VIC_BANK_0
+from c64cast.hw.c64 import (
+    CIA1,
+    CPU,
+    RESERVED_IO_WINDOWS,
+    ROM,
+    SID,
+    VECTORS,
+    RamRegion,
+)
 
 from .sidemu import SID_REG_COUNT
 
@@ -469,26 +477,20 @@ def _play_bank_for_footprints(
     return None
 
 
-def payload_overlaps_bank0_display(
-    sid_bytes: bytes, *, is_bitmapped: bool
-) -> tuple[int, int] | None:
-    """Return the conflicting display region (lo, hi exclusive) when the SID
-    payload would clobber a VIC bank-0 display, else None.
+def payload_overlaps_display_ram(
+    sid_bytes: bytes, regions: Iterable[RamRegion]
+) -> RamRegion | None:
+    """The first of `regions`, a display mode's `bank0_ram`, that the SID
+    payload would load over, else None.
 
-    A `SourceScene`'s display mode is hardwired to VIC bank 0 and — unlike
-    WaveformScene — cannot relocate. Char modes (`is_bitmapped=False`) reserve
-    only screen RAM at $0400; bitmap modes also reserve the hires bitmap at
-    $2000. Color RAM ($D800) is I/O space, never main RAM, so a payload can't
-    overlap it. The caller refuses a SID whose payload extent hits either
-    region (most HVSC tunes load at $1000 with multi-KB payloads, so bitmap
-    displays frequently conflict — char modes are the robust pairing)."""
+    A `SourceScene`'s display mode is hardwired to VIC bank 0 and, unlike
+    WaveformScene, cannot relocate, so the caller refuses such a SID. Most HVSC
+    tunes load at $1000 with multi-KB payloads, so bitmap displays frequently
+    conflict and petscii is the robust pairing."""
     payload_lo, payload_hi = _sid_payload_extent(sid_bytes)
-    regions = [(VIC_BANK_0.SCREEN, SCREEN.N_CELLS)]
-    if is_bitmapped:
-        regions.append((VIC_BANK_0.BITMAP, SCREEN.BITMAP_BYTES))
-    for region_lo, region_size in regions:
-        if _overlaps(payload_lo, payload_hi, region_lo, region_size):
-            return region_lo, region_lo + region_size
+    for region in regions:
+        if _overlaps(payload_lo, payload_hi, region.base, region.size):
+            return region
     return None
 
 

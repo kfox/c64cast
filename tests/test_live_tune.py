@@ -115,6 +115,17 @@ class OsdStateTests(unittest.TestCase):
         self.assertTrue((top[:100].astype(int).sum()) > (top[100:].astype(int).sum()))
         self.assertTrue((bot[100:].astype(int).sum()) > (bot[:100].astype(int).sum()))
 
+    def test_every_mode_name_fits_and_leaves_most_of_the_picture_visible(self):
+        import numpy as np
+
+        for w, h in ((80, 50), (160, 200), (320, 200), (640, 480)):
+            for name in scene_factory.DISPLAY_CYCLE:
+                with self.subTest(name, size=(w, h)):
+                    img = np.full((h, w, 3), 128, dtype=np.uint8)
+                    drawn = (scenes._annotate_osd(img, name) != img).any(axis=2)
+                    self.assertFalse(drawn[:, -1].any(), "cut off at the right")
+                    self.assertLess(drawn.any(axis=1).sum(), h / 4)
+
 
 class LiveChoicesDriftTests(unittest.TestCase):
     """Every discrete live-tune choice tuple must equal the config-metadata

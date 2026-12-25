@@ -40,6 +40,8 @@ class PETSCIIDisplayMode(CharDisplayMode):
 
     name = "petscii"
     is_petscii_compatible = True
+    # A picture 40 dots wide has no room for letters.
+    draws_text_as_characters = True
     frame_target_size = (40, 25)
     LIVE_PARAMS = {"auto_fit_strength": (0.0, 1.0)}
     LIVE_CHOICES = {"color_match": COLOR_MATCH_MODES}

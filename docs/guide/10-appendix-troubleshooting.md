@@ -220,8 +220,8 @@ Commodore-key poll reads the machine ten times a second for the whole run,
 and its requests would otherwise be ten lines a second saying only that the
 poll is still running; the console's access log is a line per asset a
 browser fetches, and its WebSocket log a line per frame pushed to a
-connected phone. Add a third `v` when one of *those* is the question — a C=
-hold that never resumes, a launcher scene that never goes idle, a console
+connected phone. Add a third `v` when one of *those* is the question — a key
+press that never registers, a launcher scene that never goes idle, a console
 that will not load or will not update. Add `--log-file run.log` to keep
 it. That file rotates: when it reaches 4 MiB it becomes `run.log.1` and a
 fresh `run.log` starts, four older copies are kept beside it, and the set

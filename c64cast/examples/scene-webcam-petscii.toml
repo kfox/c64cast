@@ -10,7 +10,8 @@
 #   c64cast --config example:scene-webcam-petscii
 #
 # Single-scene mode: no interstitial, CTRL skip ignored, loops forever
-# until Ctrl+C. C= (Commodore key) pause/resume still works.
+# until Ctrl+C. SPACE pauses and resumes, and C= (the Commodore key) shows the
+# next display mode.
 
 [ultimate64]
 url = "http://192.168.2.64"

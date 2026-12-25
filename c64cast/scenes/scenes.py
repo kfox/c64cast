@@ -5,6 +5,7 @@ See docs/architecture/scenes.md#scenespy--scene-state-machine.
 
 from __future__ import annotations
 
+import copy
 import logging
 import math
 import os
@@ -17,7 +18,7 @@ from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
 from functools import partial
-from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple, cast
+from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple, TypeGuard, cast
 from urllib.parse import urlsplit
 
 import cv2
@@ -28,10 +29,7 @@ from c64cast._teardown import run_teardown_steps
 from c64cast._transport_log import quiet_transport
 from c64cast.app.profiler import get_profiler
 from c64cast.audio.audio import AudioInputDeviceError, AudioStreamer, PumpInstallError
-from c64cast.audio.audio_handlers import (
-    REU_PUMP_CHUNK_SIZE_HEAVY_BUS,
-    VIDEO_EXTRA_QUEUED_SAMPLES,
-)
+from c64cast.audio.audio_handlers import VIDEO_EXTRA_QUEUED_SAMPLES
 from c64cast.audio.audio_marker import synthesize_marker
 from c64cast.audio.audio_servo import NMI_BITMAP_SEED_MODES
 from c64cast.audio.sampler import UltimateAudioSampler
@@ -74,14 +72,16 @@ from c64cast.video.video import (
 )
 
 from .bitmap_text import glyphs_to_mask, load_glyphs
+from .display_move import move_display, pump_chunk_size
 from .picture_header import is_jpeg, picture_size
 from .setup_progress import SegmentedProgress, make_setup_bar
+from .text_surface import TextSurface, message_codes
 from .video_transport import VideoTransportControls
 
 if TYPE_CHECKING:
     from c64cast.app.config import AudioCfg, ColorCfg
     from c64cast.app.quickcast import ResolvedMedia
-    from c64cast.app.scene_factory import DisplayWiring
+    from c64cast.app.scene_factory import DisplaySwitch, DisplayWiring
     from c64cast.audio.audio_source import AudioSource
     from c64cast.hw.hardware_palette import HardwarePalette, ShotPusher
 
@@ -183,6 +183,11 @@ def _display_name(path: str) -> str:
     return os.path.splitext(_media_basename(path))[0]
 
 
+_MAX_TEXT_HEIGHT_FRAC = 0.16
+_BLACK = 0
+_WHITE = 1
+
+
 def _blit_c64_text(
     img: np.ndarray,
     text: str,
@@ -199,7 +204,8 @@ def _blit_c64_text(
     :mod:`c64cast.hw.char_rom` resolves, with a builtin fallback), so the
     pre-quantization overlays share the same font the on-C64 renderers use. The
     8×8 cells are nearest-neighbor upscaled by an integer factor chosen so the
-    block spans ~`width_frac` of the frame width regardless of source resolution
+    block spans ~`width_frac` of the frame width regardless of source resolution,
+    or less for a short text, which stops at `_MAX_TEXT_HEIGHT_FRAC` of the height
     — that keeps the text legible through the downscale to 160/320-wide C64
     output and preserves the blocky, authentically-C64 pixel edges (no
     anti-aliasing). White glyph pixels over a black halo read on any background.
@@ -210,8 +216,10 @@ def _blit_c64_text(
         return out
     h, w = out.shape[:2]
     mask = glyphs_to_mask(load_glyphs(), text)
-    gw = mask.shape[1]
-    scale = max(1, int(round((width_frac * w) / max(gw, 1))))
+    gh, gw = mask.shape
+    fills_width = (width_frac * w) / max(gw, 1)
+    fills_height = (_MAX_TEXT_HEIGHT_FRAC * h) / gh
+    scale = max(1, int(round(min(fills_width, fills_height))))
     up = np.repeat(np.repeat(mask, scale, axis=0), scale, axis=1)
     bh, bw = up.shape
     x0 = max(0, int(0.02 * w))
@@ -234,8 +242,8 @@ def _annotate_frame_number(img: np.ndarray, label: str) -> np.ndarray:
     """Draw `label` (timecode + frame #) into the top-left corner of a BGR
     frame using the C64 character ROM font, returning an annotated COPY.
 
-    Drawn before quantization, so it works on any display mode (the digits
-    become part of the quantized bitmap). Spans ~55% of the frame width so it
+    Drawn before quantization, so the digits become part of the quantized
+    bitmap. Spans ~55% of the frame width so it
     survives the downscale to 160/320-wide C64 output legibly. Diagnostic aid
     only (see [debug].frame_numbers). See :func:`_blit_c64_text`."""
     return _blit_c64_text(img, label, width_frac=0.55, vpos="top", margin_y_frac=0.10)
@@ -255,8 +263,9 @@ class OsdState:
     performance mode (``Playlist.performance_mode``) sets. Ask :attr:`visible`,
     not either gate, whenever the question is "is the OSD up?" — see
     docs/architecture/control.md#the-osd. `position` is "top" or "bottom".
-    Rendered pre-quantization via :func:`_annotate_osd`, so it works on every
-    display mode, exactly like the ``--frame-numbers`` debug label."""
+    Drawn like the ``--frame-numbers`` debug label: into the picture before
+    quantization (:func:`_annotate_osd`), or as characters
+    (:func:`_write_message`) on a mode with `draws_text_as_characters`."""
 
     __slots__ = ("_lock", "_text", "_expires_at", "position", "enabled", "suppressed")
 
@@ -303,10 +312,19 @@ def _annotate_osd(img: np.ndarray, text: str, position: str = "bottom") -> np.nd
     view onto a shared source buffer; see _annotate_frame_number). Spans ~85% of
     the frame width regardless of source resolution — legible through the
     downscale to 160/320-wide C64 output, and shrinks a long ``param.name value``
-    line to fit rather than clipping it. Pre-quantization, so it works on any
-    display mode. See :func:`_blit_c64_text`."""
+    line to fit rather than clipping it. Pre-quantization. See
+    :func:`_blit_c64_text`."""
     vpos = "top" if position == "top" else "bottom"
     return _blit_c64_text(img, text, width_frac=0.85, vpos=vpos, margin_y_frac=0.06)
+
+
+def _write_message(surface: TextSurface, text: str, position: str) -> None:
+    """Put `text` on a character screen as white letters on blank cells, at the
+    left of its top or bottom."""
+    rows = message_codes(text, surface.cols)
+    first = 0 if position == "top" else surface.rows - len(rows)
+    for i, codes in enumerate(rows):
+        surface.paint_run(first + i, 0, codes, _WHITE, _BLACK)
 
 
 def _dac_pacing_for(api: C64Backend, mode: DisplayMode | None) -> DacPacing:
@@ -342,6 +360,13 @@ class Scene:
     # A class attribute so a scene built without __init__ (tests) still has one.
     _derived_duration_s: float | None = None
     setup_failure: str | None = None
+    redraw_due: bool = False
+    # Wall-clock time the playlist holds this scene from, None while it plays.
+    held_at: float | None = None
+    # What the last frame was drawn from, for `redraw_held` to draw again.
+    _drawn_at: float = 0.0
+    _drawn_beat: MusicModulation | None = None
+    _held_look: tuple[np.ndarray, str | None, int] | None = None
     # `[hardware].pixel_aspect`, which scene_factory passes to every scene
     # that fits a source picture to the screen.
     pixel_aspect: str = "auto"
@@ -398,6 +423,9 @@ class Scene:
         self._is_conductor: bool = False
         self._system_index: int = 0
         self.dac_pacing: DacPacing | None = None
+        # The display modes the scene can move to; None where it draws none of
+        # its own frames, or was not built by scene_factory.
+        self.display_switch: DisplaySwitch | None = None
 
     def pin_name(self, name: str) -> None:
         """Give the scene its configured name, which `name_after_content`
@@ -544,6 +572,43 @@ class Scene:
             "scene %r: mode=%s duration=%s %s [%s]", self.name, mode_name, dur_str, fps_str, ov_str
         )
 
+    def move_to_display(self, mode: DisplayMode) -> bool:
+        """Show the rest of this scene in ``mode``, with its sound playing on
+        and its place kept. Call it between frames. False when ``mode`` could
+        not be shown, with the scene as it was, or silent when the sound could
+        not be brought through. Raises LinkError with no picture up at all."""
+        old = self.display_mode
+        assert old is not None
+        streamer = self.audio if isinstance(self.audio, AudioStreamer) else None
+        mode.nmi_audio = streamer is not None
+        mode.user_dim = old.user_dim
+        mode.set_color_fit(old._color_fit)
+        mode.set_color_map(old._color_map)
+        self._hold_palette_changes()
+        if not move_display(self.api, streamer, old, mode):
+            self._carry_on_palette_changes()
+            self.redraw()
+            return False
+        self.display_mode = mode
+        if self.audio is not None:
+            self.dac_pacing = _dac_pacing_for(self.api, mode)
+        self._display_changed()
+        self._carry_on_palette_changes()
+        self.redraw()
+        return True
+
+    def _display_changed(self) -> None:
+        """`display_mode` is another one, already on screen."""
+
+    def _hold_palette_changes(self) -> None:
+        """`display_mode` is about to be taken down. A scene whose machine
+        palette changes with the picture sends no change until
+        `_carry_on_palette_changes`: the C64 code that starts one, and the
+        memory it reads, belong to the display mode."""
+
+    def _carry_on_palette_changes(self) -> None:
+        """`display_mode`, the same one or another, is up."""
+
     def apply_smoothing(self, img: np.ndarray) -> np.ndarray:
         lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
         l, a, b = cv2.split(lab)
@@ -560,16 +625,60 @@ class Scene:
             img = self.prev_frame.astype(np.uint8)
         return img
 
-    def _apply_osd(self, img: np.ndarray) -> np.ndarray:
-        """Annotate `img` with the current OSD message, if any (an annotated
-        copy), else return it unchanged. The frame-bearing scenes call this right
-        before quantization, after the frame-number debug label. VideoScene
-        handles OSD inline instead (it must also bust its identity-skip on an OSD
-        change), so it doesn't use this helper."""
-        text = self.osd.current()
+    def _add_text(self, img: np.ndarray, t: float) -> np.ndarray:
+        """`img` with the frame-number debug label and the on-screen message
+        that belong on the frame for time `t`, if any, drawn into a copy."""
+        if self.show_frame_numbers:
+            img = _annotate_frame_number(img, self._frame_label(t))
+        text = self._message_to_show()
         return _annotate_osd(img, text, self.osd.position) if text else img
 
+    def _write_text(self, surface: TextSurface, t: float) -> None:
+        """What `_add_text` draws, in characters of a character screen."""
+        if self.show_frame_numbers:
+            _write_message(surface, self._frame_label(t), "top")
+        text = self._message_to_show()
+        if text:
+            _write_message(surface, text, self.osd.position)
+
+    def _frame_label(self, t: float) -> str:
+        raise NotImplementedError
+
+    def _message_to_show(self) -> str | None:
+        return self.osd.current()
+
     def process_frame(self, current_time: float) -> bool:
+        raise NotImplementedError
+
+    def redraw(self) -> None:
+        """Have the next frame drawn even if its picture is the one already on
+        screen, because something else has drawn over it. `redraw_due` is set
+        until one has been: a tick can pass without a frame to draw."""
+        self.redraw_due = True
+
+    def redraw_held(self) -> None:
+        """Draw the frame a held scene stopped at, in the display mode it has
+        now. Call it repeatedly: it draws only when a redraw is due or the
+        frame would look different, because its on-screen message expired, a
+        finer decode of its picture came in or a write of it was lost."""
+        img = self._picture_on_screen()
+        if img is None:
+            return
+        text, epoch = self.osd.current(), self.api.delivery_epoch
+        if not self.redraw_due and self._held_look is not None:
+            drawn_img, drawn_text, drawn_epoch = self._held_look
+            if drawn_img is img and (drawn_text, drawn_epoch) == (text, epoch):
+                return
+        self._draw(img, self._drawn_at)
+        self._held_look = (img, text, epoch)
+
+    def _picture_on_screen(self) -> np.ndarray | None:
+        """The source picture the last frame was drawn from, or None before
+        the first."""
+        return None
+
+    def _draw(self, img: np.ndarray, t: float) -> None:
+        """Put the source picture `img` on screen as the frame for time `t`."""
         raise NotImplementedError
 
     def freeze(self) -> bool:
@@ -596,14 +705,20 @@ class Scene:
                 log.exception("display_mode.teardown failed; continuing")
 
 
+def _forces_a_palette(color: ColorCfg | None, mode: DisplayMode | None) -> TypeGuard[ColorCfg]:
+    """Whether `mode` draws in the forced palette `color` asks for, or SHIFT
+    can have it do so again."""
+    asked = color is not None and color.force_palette
+    return asked and mode is not None and "palette_mode" in mode.LIVE_CHOICES
+
+
 def _maybe_start_rolling_palette(
     scene: Scene, color: ColorCfg | None, display_mode: DisplayMode | None
 ) -> RollingForcePalette | None:
     """Start a live rolling force_palette for a scene that can't pre-scan (webcam,
-    wled sink, generative), when `[color].force_palette` is on AND the mode
-    actually applies it (`_force_palette`, i.e. mcm/mhires). Returns the started
-    driver, or None when it doesn't apply (a no-op on char/blank/hires modes)."""
-    if color is None or not getattr(display_mode, "_force_palette", False):
+    wled sink, generative). Returns the started driver, or None when
+    `_forces_a_palette` says it doesn't apply."""
+    if not _forces_a_palette(color, display_mode):
         return None
     from c64cast.app.config import resolved_force_palette
 
@@ -612,6 +727,20 @@ def _maybe_start_rolling_palette(
     fp.start()
     log.info("%s: live rolling force_palette (adapts to the source over ~30s)", scene.name)
     return fp
+
+
+def _rolling_palette_for_new_display(
+    fp: RollingForcePalette | None,
+    scene: Scene,
+    color: ColorCfg | None,
+) -> RollingForcePalette | None:
+    """The rolling palette `scene` needs in the display mode it has moved to:
+    `fp` itself where both modes use one, so the colors found so far stay."""
+    if _forces_a_palette(color, scene.display_mode):
+        return fp or _maybe_start_rolling_palette(scene, color, scene.display_mode)
+    if fp is not None:
+        fp.stop()
+    return None
 
 
 def _scene_hardware_palette(
@@ -670,6 +799,20 @@ def _apply_rolling_palette(
         log.debug("rolling force_palette → %d colors %s", len(cmap.indices), list(cmap.indices))
 
 
+def _color_held_picture(
+    scene: Scene, fp: RollingForcePalette | None, img: np.ndarray | None
+) -> None:
+    """Give a held picture the forced palette its new display mode applies,
+    when the mode it came from had found none to hand on. One it did hand on
+    stays, so that the held colors do not drift."""
+    mode = scene.display_mode
+    if img is None or mode is None or mode._color_map is not None:
+        return
+    _apply_rolling_palette(fp, mode, img)
+    if mode._color_map is not None:
+        scene.redraw()
+
+
 def _start_scene_mic(scene: Scene, audio_cfg: AudioCfg) -> None:
     """Start the live mic for a webcam or blank scene. The mic path is always
     the 4-bit DAC streamer; the sampler is a video-only backend.
@@ -725,13 +868,18 @@ class WebcamScene(Scene):
         self._frame_count = 0
         self._color = color
         self._rolling_fp: RollingForcePalette | None = None
+        self._shown: np.ndarray | None = None
 
     def setup(self) -> None:
         super().setup()
         self.start_time = time.time()
         self._frame_count = 0
+        self._shown = None
         self._rolling_fp = _maybe_start_rolling_palette(self, self._color, self.display_mode)
         _start_scene_mic(self, self.audio_cfg)
+
+    def _display_changed(self) -> None:
+        self._rolling_fp = _rolling_palette_for_new_display(self._rolling_fp, self, self._color)
 
     def _read_frame(self) -> np.ndarray | None:
         img = self.source.read()
@@ -749,16 +897,32 @@ class WebcamScene(Scene):
             # Before annotation, so the rolling force_palette stats the shown
             # picture and not the debug digits.
             _apply_rolling_palette(self._rolling_fp, self.display_mode, img)
-            if self.show_frame_numbers:
-                self._frame_count += 1
-                label = f"{timecode(current_time - self.start_time)} f{self._frame_count}"
-                img = _annotate_frame_number(img, label)
-            img = self._apply_osd(img)
-            assert self.display_mode is not None
-            _render_with_overlays(
-                self.display_mode, self.api, img, self.overlays, current_time, self
-            )
+            self._shown = img
+            self._frame_count += 1
+            self._draw(img, current_time)
         return True
+
+    def _picture_on_screen(self) -> np.ndarray | None:
+        return self._shown
+
+    def _frame_label(self, t: float) -> str:
+        return f"{timecode(t - self.start_time)} f{self._frame_count}"
+
+    def _draw(self, img: np.ndarray, t: float) -> None:
+        assert self.display_mode is not None
+        _render_with_overlays(
+            self.display_mode,
+            self.api,
+            img,
+            self.overlays,
+            t,
+            self,
+            add_text=self._add_text,
+        )
+
+    def redraw_held(self) -> None:
+        _color_held_picture(self, self._rolling_fp, self._shown)
+        super().redraw_held()
 
     def freeze(self) -> bool:
         if self.audio:
@@ -786,13 +950,16 @@ def _effect_modulation(
     """The MusicModulation snapshot a layer should react to, per its
     `mod_source`: "audio" → the scene's feed, "clock" → the beat grid (via
     `scene.clock_modulation`, None-safe), "off" (or anything else) → None (never
-    react — the byte-stable baseline)."""
+    react — the byte-stable baseline). The beat goes on during a pause, so a
+    held scene keeps the snapshot of the frame it stopped at."""
     src = getattr(eff, "mod_source", "audio")
     if src == "audio":
         return audio_mod
     if src == "clock":
         clock = scene.clock_modulation
-        return clock.features() if clock is not None else None
+        if scene.held_at is None:
+            scene._drawn_beat = clock.features() if clock is not None else None
+        return scene._drawn_beat
     return None
 
 
@@ -804,8 +971,10 @@ def _apply_effect_chain(
     gets the snapshot its `mod_source` selects. A layer that raises is dropped
     from the chain (disabled) and the pre-layer frame carries on — one bad
     effect never kills the scene. Iterates a copy of the list so a failing
-    layer can be removed without disturbing the loop."""
-    for eff in list(scene.effects):
+    layer can be removed without disturbing the loop, and copies of the layers
+    while the scene is held, whose trails are not to fade meanwhile."""
+    held = scene.held_at is not None
+    for eff in copy.deepcopy(scene.effects) if held else list(scene.effects):
         if not getattr(eff, "enabled", True):
             continue
         try:
@@ -829,6 +998,7 @@ def _render_with_overlays(
     t: float,
     scene: Scene,
     modulation: MusicModulation | None = None,
+    add_text: Callable[[np.ndarray, float], np.ndarray] | None = None,
 ) -> None:
     """Compose the frame, let buffer-painting overlays mutate it, then push.
 
@@ -856,12 +1026,18 @@ def _render_with_overlays(
     Skipped entirely when there's no frame (Blank). A failing layer disables
     itself (dropped from the chain) rather than killing the scene."""
     prof = get_profiler()
-    if frame is not None and scene.effects:
-        frame = _apply_effect_chain(scene, frame, t, modulation)
+    scene._drawn_at = t
+    if frame is not None:
+        if scene.effects:
+            frame = _apply_effect_chain(scene, frame, t, modulation)
+        if add_text is not None and not display_mode.draws_text_as_characters:
+            # After the effects: trails would smear the text into later frames.
+            frame = add_text(frame, t)
     frame_arg = frame if frame is not None else np.empty(0, dtype=np.uint8)
     if not display_mode.supports_compose:
         with prof.stage("render"):
             display_mode.render(api, frame_arg)
+        scene.redraw_due = False
         return
     with prof.stage("compose"):
         buffers = display_mode.compose(frame_arg)
@@ -880,6 +1056,8 @@ def _render_with_overlays(
                     scene.name,
                 )
                 ov.disabled = True
+    if add_text is not None and display_mode.draws_text_as_characters:
+        scene._write_text(buffers["text"], t)
     # Cached at full brightness so a freeze+dim fade-out can re-push without
     # re-composing; apply_fade never mutates the cached buffers.
     display_mode.last_buffers = buffers
@@ -887,6 +1065,7 @@ def _render_with_overlays(
         buffers = display_mode.apply_fade(buffers)
     with prof.stage("push"):
         display_mode.push(api, buffers)
+    scene.redraw_due = False
 
 
 class SourceScene(Scene):
@@ -928,6 +1107,8 @@ class SourceScene(Scene):
         self._frame_count = 0
         self._color = color
         self._rolling_fp: RollingForcePalette | None = None
+        self._shown: np.ndarray | None = None
+        self._shown_modulation: MusicModulation | None = None
         self.duration_follows_audio = False
         self._unsized_duration_s: float | None = None
 
@@ -959,6 +1140,11 @@ class SourceScene(Scene):
         self.start_time += held_s
         self.audio_source.unfreeze(held_s)
 
+    def _display_changed(self) -> None:
+        assert self.display_mode is not None
+        self.audio_source.follow_display(self.display_mode)
+        self._rolling_fp = _rolling_palette_for_new_display(self._rolling_fp, self, self._color)
+
     def play_next_file(self) -> bool:
         if not getattr(self.audio_source, "has_other_files", False):
             return False
@@ -969,6 +1155,7 @@ class SourceScene(Scene):
         super().setup()
         self.start_time = time.time()
         self._frame_count = 0
+        self._shown = None
         self.source.setup()
         self.audio_source.setup()
         self.sync_duration_to_audio()
@@ -990,16 +1177,33 @@ class SourceScene(Scene):
         frame = self.source.read(current_time - self.start_time, modulation)
         if frame is not None:
             _apply_rolling_palette(self._rolling_fp, self.display_mode, frame)
-            if self.show_frame_numbers:
-                self._frame_count += 1
-                label = f"{timecode(current_time - self.start_time)} f{self._frame_count}"
-                frame = _annotate_frame_number(frame, label)
-            frame = self._apply_osd(frame)
-            assert self.display_mode is not None
-            _render_with_overlays(
-                self.display_mode, self.api, frame, self.overlays, current_time, self, modulation
-            )
+            self._shown, self._shown_modulation = frame, modulation
+            self._frame_count += 1
+            self._draw(frame, current_time)
         return True
+
+    def _picture_on_screen(self) -> np.ndarray | None:
+        return self._shown
+
+    def _frame_label(self, t: float) -> str:
+        return f"{timecode(t - self.start_time)} f{self._frame_count}"
+
+    def _draw(self, img: np.ndarray, t: float) -> None:
+        assert self.display_mode is not None
+        _render_with_overlays(
+            self.display_mode,
+            self.api,
+            img,
+            self.overlays,
+            t,
+            self,
+            self._shown_modulation,
+            add_text=self._add_text,
+        )
+
+    def redraw_held(self) -> None:
+        _color_held_picture(self, self._rolling_fp, self._shown)
+        super().redraw_held()
 
     def teardown(self) -> None:
         fp, self._rolling_fp = self._rolling_fp, None
@@ -1407,8 +1611,32 @@ class SlideshowScene(MediaFileMixin, Scene):
         if decoder is not None:
             decoder.shutdown(wait=True, cancel_futures=True)
 
+    def _display_changed(self) -> None:
+        """Take the slide on screen and the one after it at the size the new
+        mode shows. The slide keeps the time it has left. The scene stays in
+        this mode on later laps too, a "random" display included."""
+        if self.display_spec == "random":
+            assert self.display_mode is not None
+            self.display_spec = self.display_mode.name
+        self._stop_decoder()
+        if self._current_path is not None:
+            img = self._load_slide(self._current_path)
+            if img is not None:
+                self._install_slide(img)
+        self._queue_next_slide()
+
     def _show_slide(self, path: str, img: np.ndarray) -> None:
         self._current_path = path
+        self._install_slide(img)
+        self.name_after_content(self._content_name_for(path))
+        self._image_start = time.time()
+        log.info(
+            "slideshow: showing %s (%d remaining in bag)",
+            os.path.basename(path),
+            len(self._shuffle_bag),
+        )
+
+    def _install_slide(self, img: np.ndarray) -> None:
         self._current_picture = img
         self._current_img = pad_for_mode(img, self.aspect_mode, self.fit_aspect())
         if self.display_mode is not None:
@@ -1426,13 +1654,6 @@ class SlideshowScene(MediaFileMixin, Scene):
                 map_acc = ColorMapAccumulator(n_colors=n_colors, indices=indices)
                 map_acc.add(img)
                 self.display_mode.set_color_map(map_acc.result())
-        self.name_after_content(self._content_name_for(path))
-        self._image_start = time.time()
-        log.info(
-            "slideshow: showing %s (%d remaining in bag)",
-            os.path.basename(path),
-            len(self._shuffle_bag),
-        )
 
     def _shrink_for_display(self, img: np.ndarray, target: DecodeTarget | None) -> np.ndarray:
         """`img` at the size VideoScene decodes to, once per slide: the mode
@@ -1520,6 +1741,14 @@ class SlideshowScene(MediaFileMixin, Scene):
         self._slide_pusher = ShotPusher(control, cue)
         self._slide_pusher.start()
 
+    def _hold_palette_changes(self) -> None:
+        pusher, self._slide_pusher = self._slide_pusher, None
+        if pusher is not None:
+            pusher.hold()
+
+    def _carry_on_palette_changes(self) -> None:
+        self._start_cued_palettes()
+
     def _prepare_slide_palette(self) -> PaletteShot | None:
         """The new slide's colors, loaded for the render that shows it, or
         None when they were pushed outright."""
@@ -1578,25 +1807,32 @@ class SlideshowScene(MediaFileMixin, Scene):
                 return False
             new_colors = self._prepare_slide_palette()
             self._queue_next_slide()
-        img = self._current_img
-        if self.show_frame_numbers:
-            label = (
-                f"{timecode(current_time - self.start_time)} "
-                f"{os.path.basename(self._current_path or '')}"
-            )
-            img = _annotate_frame_number(img, label)
-        img = self._apply_osd(img)
+        self._draw(self._current_img, current_time, new_colors)
+        return True
+
+    def _picture_on_screen(self) -> np.ndarray | None:
+        return self._current_img
+
+    def _frame_label(self, t: float) -> str:
+        return f"{timecode(t - self.start_time)} {os.path.basename(self._current_path or '')}"
+
+    def _draw(self, img: np.ndarray, t: float, new_colors: PaletteShot | None = None) -> None:
         assert self.display_mode is not None
         pusher = self._slide_pusher
         pushes_colors = pusher is not None and pusher.before_render(new_colors)
         try:
             _render_with_overlays(
-                self.display_mode, self.api, img, self.overlays, current_time, self
+                self.display_mode,
+                self.api,
+                img,
+                self.overlays,
+                t,
+                self,
+                add_text=self._add_text,
             )
         finally:
             if pusher is not None and pushes_colors:
                 pusher.after_render()
-        return True
 
 
 class VideoScene(MediaFileMixin, Scene):
@@ -1684,6 +1920,9 @@ class VideoScene(MediaFileMixin, Scene):
         self.tempo_from_link = tempo_scale is None
         self._fixed_tempo = 1.0 if tempo_scale is None else tempo_scale
         self.tempo_scale = self._fixed_tempo
+        # `tempo_scale` as another display mode would have it. Set
+        # post-construction by scene_factory._build_video; None keeps this one's.
+        self.tempo_for_mode: Callable[[DisplayMode], float | None] | None = None
         # Retune that compensation to the drain measured while the scene plays
         # (`_follow_drain`), from tempo_scale as the starting point. Off for a
         # configured value, which is what the operator measured.
@@ -1713,6 +1952,7 @@ class VideoScene(MediaFileMixin, Scene):
         # The backend's delivery_epoch at the last render; a move busts the
         # identity-skip, since that frame may never have reached the machine.
         self._last_render_epoch: int | None = None
+        self._shown_file_s = 0.0
         # A/V-lag telemetry: per-displayed-frame audio_clock − frame PTS.
         self._av_lag_min = math.inf
         self._av_lag_max = -math.inf
@@ -1839,11 +2079,7 @@ class VideoScene(MediaFileMixin, Scene):
                     tempo_scale=self._starting_tempo(),
                     tempo_follow=self.tempo_follow,
                     tempo_by_rate=self.lost_ticks_lower_the_pitch,
-                    tempo_pitch=(
-                        REU_STREAM_PITCH
-                        if self.streams_to_reu and not self.lost_ticks_lower_the_pitch
-                        else 1.0
-                    ),
+                    tempo_pitch=self._tempo_pitch,
                     audio_url=self.audio_url,
                     on_scan_progress=on_scan_progress,
                 )
@@ -2024,36 +2260,115 @@ class VideoScene(MediaFileMixin, Scene):
     def _start_shot_pushes(self, control: HardwarePalette) -> None:
         from c64cast.hw.hardware_palette import ShotPusher
 
-        assert self.source is not None and self.display_mode is not None
-        mode = self.display_mode
-        cue = None
-        if mode.cues_palette_changes:
-            cue = partial(mode.cue_palette_change, control.frame_cue)
-        elif not control.goes_from_host:
-            log.info(
-                "video: the Kawari follows shots only in kawari160, kawari320 or a "
-                "double-buffered bitmap mode; %s keeps one palette for the video",
-                mode.name,
-            )
+        assert self.source is not None
+        if not self._display_follows_shots(control):
             return
+        cue = self._palette_cue(control)
         pusher = ShotPusher(control, cue)
         self.source.shot_tracker = PaletteShotTracker(
-            partial(self.display_mode.quantizer_input, fitted=True),
+            self._shaped_for_palette,
             pusher.ready,
-            min_stretch_s=min_stretch_s(control.ack_delay_s(cue is not None) + control.load_time_s),
+            min_stretch_s=self._min_palette_stretch_s(control),
             ready_ahead_s=ready_ahead_s(control.load_time_s),
         )
         pusher.start()
         self._shot_pusher = pusher
         log.info("video: hardware palette follows the shots")
 
-    def _pump_chunk_size(self) -> int | None:
-        """Bitmap modes already halt the bus in long bursts that cost the NMI
-        ticks, so their pump DMAs stay short; char modes keep the default. The
-        CIA #1 latch scales with the chunk, so the byte rate does not change."""
-        if isinstance(self.display_mode, BitmapDisplayMode):
-            return REU_PUMP_CHUNK_SIZE_HEAVY_BUS
-        return None
+    def _display_follows_shots(self, control: HardwarePalette) -> bool:
+        mode = self.display_mode
+        assert mode is not None
+        if mode.cues_palette_changes or control.goes_from_host:
+            return True
+        log.info(
+            "video: the Kawari follows shots only in kawari160, kawari320 or a "
+            "double-buffered bitmap mode; %s keeps one palette for the video",
+            mode.name,
+        )
+        return False
+
+    def _palette_cue(self, control: HardwarePalette) -> Callable[[], None] | None:
+        mode = self.display_mode
+        assert mode is not None
+        if not mode.cues_palette_changes:
+            return None
+        return partial(mode.cue_palette_change, control.frame_cue)
+
+    def _min_palette_stretch_s(self, control: HardwarePalette) -> float:
+        assert self.display_mode is not None
+        cued = self.display_mode.cues_palette_changes
+        return min_stretch_s(control.ack_delay_s(cued) + control.load_time_s)
+
+    def _shaped_for_palette(self, img: np.ndarray) -> np.ndarray:
+        assert self.display_mode is not None
+        return self.display_mode.quantizer_input(img, fitted=True)
+
+    def _hold_palette_changes(self) -> None:
+        if self._shot_pusher is not None:
+            self._shot_pusher.hold()
+
+    def _carry_on_palette_changes(self) -> None:
+        control, source, pusher = self._hw_palette, self.source, self._shot_pusher
+        if control is None or source is None:
+            return
+        if pusher is None:
+            if self._color.hardware_palette_shots and control.follows_shots:
+                self._start_shot_pushes(control)
+        elif self._display_follows_shots(control):
+            tracker = source.shot_tracker
+            assert isinstance(tracker, PaletteShotTracker)
+            tracker.min_stretch_s = self._min_palette_stretch_s(control)
+            pusher.carry_on(self._palette_cue(control))
+        else:
+            self._shot_pusher = source.shot_tracker = None
+            sampled = self._hw_prescan.frames if self._hw_prescan is not None else []
+            _push_source_palette(self, control, sampled)
+
+    def _display_changed(self) -> None:
+        source = self.source
+        if source is None:
+            return
+        source.retarget(self.decode_target(self._aspect))
+        self._take_mode_tempo()
+        self._move_tempo(source)
+        self._last_rendered_img = None
+
+    def _take_mode_tempo(self) -> None:
+        """Start from the new mode's drain, in this pass and the next laps."""
+        self._followed_tempo = None
+        if self.tempo_for_mode is not None:
+            assert self.display_mode is not None
+            configured = self.tempo_for_mode(self.display_mode)
+            self.tempo_from_link = configured is None
+            self._fixed_tempo = 1.0 if configured is None else configured
+
+    def _move_tempo(self, source: AVFileSource) -> None:
+        """Compensate for the new mode's drain instead of the old one's. Not
+        for a sampler, which drains at real time, nor on the transport's mute
+        path, where the clock is the wall's."""
+        tr = self.transport
+        if not isinstance(self.audio, AudioStreamer) or (tr.touched and not tr.resync):
+            return
+        clock_stands = tr.paused or self.held_at is not None
+        held_s = 0.0 if self.held_at is None else time.time() - self.held_at
+        self._take_tempo()
+        source.move_tempo(
+            self.tempo_scale,
+            by_rate=self.lost_ticks_lower_the_pitch,
+            pitch=self._tempo_pitch,
+            follow=self.tempo_follow,
+            pivot=source.clock_to_content(tr.clock_s()) if clock_stands else None,
+        )
+        self._drain_marks.clear()
+        self._drain_trust = None
+        # `unfreeze` moves it on by the whole hold.
+        self._follow_start = time.monotonic() - held_s
+        self._last_retune_t = -math.inf
+
+    @property
+    def _tempo_pitch(self) -> float:
+        streams_evenly = self.streams_to_reu and not self.lost_ticks_lower_the_pitch
+        return REU_STREAM_PITCH if streams_evenly else 1.0
 
     def _start_dac_stream(
         self, audio: AudioStreamer, on_held_full: Callable[[], None] | None
@@ -2069,7 +2384,7 @@ class VideoScene(MediaFileMixin, Scene):
             return True
         try:
             audio.start_for_reu_stream(
-                chunk_size=self._pump_chunk_size(),
+                chunk_size=pump_chunk_size(self.display_mode),
                 skip_irq_vector_hook=reu_pump_skips_irq_hook(self.display_mode),
                 on_held_full=on_held_full,
             )
@@ -2318,12 +2633,10 @@ class VideoScene(MediaFileMixin, Scene):
             shot = self.source.take_shot()
             if isinstance(shot, ShotFit):
                 self._install_shot_fit(shot)
-        pushes_colors = False
-        if self._shot_pusher is not None:
-            shot = self.source.take_shot() if new_source else None
-            pushes_colors = self._shot_pusher.before_render(
-                shot if isinstance(shot, PaletteShot) else None
-            )
+        new_colors: PaletteShot | None = None
+        if self._shot_pusher is not None and new_source:
+            shot = self.source.take_shot()
+            new_colors = shot if isinstance(shot, PaletteShot) else None
         # Before padding and annotation, so the letterbox bars and the debug
         # digits stay out of the contrast/saturation stats.
         if (
@@ -2335,20 +2648,42 @@ class VideoScene(MediaFileMixin, Scene):
             self._online_fit.add(img)
             self._online_fit_frames += 1
             self._apply_fit()
-        img = pad_for_mode(img, self.aspect_mode, self._aspect)
         if self.show_frame_numbers:
-            fps = self.source.video_fps or 30.0
-            file_s = tr.clock_to_content(frame_clock_s)
-            label = f"{timecode(file_s)} f{int(round(file_s * fps))}"
-            img = _annotate_frame_number(img, label)
-        if osd_now:
-            img = _annotate_osd(img, osd_now, self.osd.position)
+            self._shown_file_s = tr.clock_to_content(frame_clock_s)
+        self._draw(img, current_time, new_colors)
+        self.release_audio_hold()
+        self._first_frame_shown = True
+        return True
+
+    def _picture_on_screen(self) -> np.ndarray | None:
+        return self.source.shown_picture() if self.source is not None else None
+
+    def _frame_label(self, t: float) -> str:
+        assert self.source is not None
+        fps = self.source.video_fps or 30.0
+        file_s = self._shown_file_s
+        return f"{timecode(file_s)} f{int(round(file_s * fps))}"
+
+    def _message_to_show(self) -> str | None:
+        return self._last_osd_shown
+
+    def _draw(self, img: np.ndarray, t: float, new_colors: PaletteShot | None = None) -> None:
+        assert self.source is not None and self.display_mode is not None
+        osd_now, epoch = self.osd.current(), self.api.delivery_epoch
+        pusher = self._shot_pusher
+        pushes_colors = pusher is not None and pusher.before_render(new_colors)
+        img = pad_for_mode(img, self.aspect_mode, self._aspect)
         self._last_osd_shown = osd_now
         self._last_render_epoch = epoch
-        assert self.display_mode is not None
         try:
             _render_with_overlays(
-                self.display_mode, self.api, img, self.overlays, current_time, self
+                self.display_mode,
+                self.api,
+                img,
+                self.overlays,
+                t,
+                self,
+                add_text=self._add_text,
             )
         except LinkError:
             # The identity skip would otherwise count this frame as shown, and
@@ -2356,12 +2691,8 @@ class VideoScene(MediaFileMixin, Scene):
             self._last_render_epoch = None
             raise
         finally:
-            if pushes_colors:
-                assert self._shot_pusher is not None
-                self._shot_pusher.after_render()
-        self.release_audio_hold()
-        self._first_frame_shown = True
-        return True
+            if pusher is not None and pushes_colors:
+                pusher.after_render()
 
     def _install_shot_fit(self, shot: ShotFit) -> None:
         self._shot = shot
@@ -2467,6 +2798,10 @@ class VideoScene(MediaFileMixin, Scene):
             self.audio, self._audio_set_aside = self._audio_set_aside, None
         if self.audio:
             self.audio.stop()
+
+    def redraw(self) -> None:
+        super().redraw()
+        self._last_render_epoch = None
 
     def _reset_identity_skip_cache(self) -> None:
         # Nothing resets these in setup(), so a stale value would reach lap 2

@@ -480,7 +480,7 @@ duration_s = 30.0
 
   [[scenes.overlays]]
   type = "marquee"
-  text = "PRESS COMMODORE KEY TO PAUSE"
+  text = "PRESS SPACE TO PAUSE"
   row = 0
 ```
 

@@ -11,7 +11,7 @@ See docs/architecture/hardware-io.md#c64py--the-hardware-constant-register.
 
 from __future__ import annotations
 
-from typing import Final, Literal
+from typing import Final, Literal, NamedTuple
 
 
 class VIC:
@@ -166,7 +166,21 @@ class VIC_BANK_0:
     SCREEN: Final = 0x0400  # $D018 matrix nibble = 1
     SCREEN_ALT: Final = 0x0C00  # flicker-blend second page — see D018_HIRES_PAGE_*
     BITMAP: Final = 0x2000  # $D018 bitmap nibble = 8
+    MCM_CHARSET: Final = 0x3000  # $D018 char nibble = C
     CHAR_ROM: Final = 0x1000  # $D018 char nibble = 4 (kernal-mapped)
+
+
+class RamRegion(NamedTuple):
+    """A span of main RAM a display mode draws from."""
+
+    label: str
+    base: int
+    size: int
+
+    @property
+    def end(self) -> int:
+        """The first address past it."""
+        return self.base + self.size
 
 
 class VIC_BANK_2:
@@ -332,6 +346,13 @@ class SCREEN:
     # for chars above 0x40; e.g. PETSCII '@' = 0x40 but screen code 0x00).
     SC_SPACE: Final = 0x20  # blank cell — invisible against bg
     SC_FULL_BLOCK: Final = 0xA0  # inverse space — fully filled in FG color
+
+
+CHARSET_BYTES: Final = 2048  # 256 characters of 8 rows
+
+SCREEN_REGION: Final = RamRegion("screen RAM", VIC_BANK_0.SCREEN, SCREEN.N_CELLS)
+MCM_CHARSET_REGION: Final = RamRegion("character set", VIC_BANK_0.MCM_CHARSET, CHARSET_BYTES)
+BITMAP_REGION: Final = RamRegion("hires bitmap", VIC_BANK_0.BITMAP, SCREEN.BITMAP_BYTES)
 
 
 class KEYBUF:

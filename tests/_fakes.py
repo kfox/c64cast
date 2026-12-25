@@ -1228,3 +1228,11 @@ class FakeMidiSystem:
         port = FakeMidiPort()
         self.opened.append(port)
         return port
+
+
+def draw_only_the_text(
+    _mode: object, _api: object, img: Any, _overlays: object, t: float, *_: object, **kwargs: Any
+) -> None:
+    """Stands in for `scenes._render_with_overlays` where a test wants the text
+    a scene puts on its frames and none of the rendering."""
+    kwargs["add_text"](img, t)

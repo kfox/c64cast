@@ -798,7 +798,11 @@ class EffectTest(unittest.TestCase):
 
         mode = _FakeMode()
         scene = SimpleNamespace(
-            name="s", effects=[_RecordingEffect()], overlays=[], clock_modulation=None
+            name="s",
+            effects=[_RecordingEffect()],
+            overlays=[],
+            clock_modulation=None,
+            held_at=None,
         )
         frame = np.zeros((2, 2, 3), np.uint8)
         _render_with_overlays(
@@ -826,7 +830,11 @@ class EffectTest(unittest.TestCase):
 
         mode = _FakeMode()
         scene = SimpleNamespace(
-            name="s", effects=[_RecordingEffect()], overlays=[], clock_modulation=None
+            name="s",
+            effects=[_RecordingEffect()],
+            overlays=[],
+            clock_modulation=None,
+            held_at=None,
         )
         _render_with_overlays(
             cast(DisplayMode, mode),
@@ -1063,6 +1071,7 @@ class AudioSourceTest(unittest.TestCase):
 class _FakeMode:
     name = "fake"
     supports_compose = False
+    draws_text_as_characters = False
 
     def __init__(self):
         self.rendered = []
@@ -1309,7 +1318,9 @@ class EffectHookTest(unittest.TestCase):
         eff = _RecordingEffect()
         scene = cast(
             Scene,
-            SimpleNamespace(name="x", effects=[eff], overlays=[], clock_modulation=None),
+            SimpleNamespace(
+                name="x", effects=[eff], overlays=[], clock_modulation=None, held_at=None
+            ),
         )
         frame = np.zeros((2, 2, 3), np.uint8)
         _render_with_overlays(
@@ -2720,8 +2731,8 @@ class ExactSeekTest(unittest.TestCase):
         seen: list[int] = []
         enqueue = AVFileSource._enqueue_frame
 
-        def enqueue_then_look(src: AVFileSource, pts: float, img: np.ndarray) -> bool:
-            queued = enqueue(src, pts, img)
+        def enqueue_then_look(src: AVFileSource, *args: Any, **kwargs: Any) -> bool:
+            queued = enqueue(src, *args, **kwargs)
             shown = src.current_frame(0.0)
             if not seen and shown is not None:
                 seen.append(frame_index(shown))

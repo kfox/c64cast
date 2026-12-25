@@ -51,6 +51,9 @@ ARM_TO_COMMIT_S = 0.1
 # wedge the machine. So the next table loads only once both have surely run,
 # since a load into an interface still holding the answer would be lost.
 CUED_ANSWER_WAIT_S = ARM_TO_COMMIT_S + 0.1
+# How long `ShotPusher.hold` waits for a change on its way to be answered.
+# Longer than a Kawari's `ack` takes to find that its copy never started.
+HOLD_WAIT_S = ARM_TO_COMMIT_S + COPY_WAIT_S + 0.4
 
 
 class PaletteWriter(Protocol):
@@ -677,7 +680,10 @@ class ShotPusher:
         # Stretches numbered below this were queued before a seek.
         self._floor_seq = -1
         self._stopping = False
-        self._thread = threading.Thread(target=self._run, name="palette-shots", daemon=True)
+        self._thread = self._worker()
+
+    def _worker(self) -> threading.Thread:
+        return threading.Thread(target=self._run, name="palette-shots", daemon=True)
 
     def start(self) -> None:
         self._thread.start()
@@ -692,9 +698,27 @@ class ShotPusher:
             self._thread.join()
         with self._cond:
             outstanding = self._loaded is not None or self._went is not None
+            if self._loaded is not None:
+                self._to_load.appendleft(self._loaded)
             self._loaded = self._went = None
         if outstanding:
             self._control.abort(self._cued)
+
+    def hold(self) -> None:
+        """Send the machine nothing until `carry_on`, a change on its way
+        first seen through: the display mode that commits it is about to go.
+        The stretches not shown yet are kept, `ready` ones included."""
+        with self._cond:
+            self._cond.wait_for(lambda: self._went is None, HOLD_WAIT_S)
+        self.stop()
+
+    def carry_on(self, cue: Callable[[], None] | None) -> None:
+        """End a `hold`, with the `cue` of the display mode now up."""
+        self._cue = cue
+        self._cued = cue is not None
+        self._stopping = False
+        self._thread = self._worker()
+        self._thread.start()
 
     def ready(self, shot: PaletteShot) -> None:
         with self._cond:
@@ -803,6 +827,7 @@ class ShotPusher:
         self._control.ack(self._cued)
         with self._cond:
             self._went = None
+            self._cond.notify_all()
 
     def _drop_loaded(self) -> None:
         self._control.abort(self._cued)
@@ -825,6 +850,9 @@ class ShotPusher:
                 self._cond.notify_all()
         else:
             self._control.abort(self._cued)
+            with self._cond:
+                if self._stopping:
+                    self._to_load.appendleft(shot)
 
 
 def settle_for(api: object, scene: object) -> None:
