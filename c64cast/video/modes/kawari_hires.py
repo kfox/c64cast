@@ -189,7 +189,6 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
         self._armed = False
         self._palette_cue = 0
         mask_irq_sources(api, drain_reu_copy=api.profile.supports_reu)
-        api.write_memory(f"{VIC.D020_BORDER:04X}", "00")
         # The text screen shows until the Kawari's own mode covers it.
         clear_char_screen(api)
         api.write_memory(f"{VIC.D018_MEMORY:04X}", f"{VIC.D018_CHAR_DEFAULT:02X}")

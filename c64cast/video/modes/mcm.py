@@ -164,6 +164,9 @@ class MCMDisplayMode(CharDisplayMode):
 
     def setup(self, api):
         super().setup(api)
+        # Before the charset, which a bitmap scene still on screen would show
+        # as a picture.
+        clear_char_screen(api)
         # Every setup(), not just the first: the charset at $3000 sits inside
         # the $2000-$3F3F bitmap area hires/mhires write to, so an intervening
         # bitmap scene in a looping playlist leaves stale bitmap bytes here.
@@ -176,9 +179,6 @@ class MCMDisplayMode(CharDisplayMode):
             charset[i * 8 + 4 : i * 8 + 8] = [row_bot] * 4
         api.write_memory_file("3000", bytes(charset))
         self._smoothed_counts = None
-        # Clear-then-reveal: screen code 0x00 selects bg slot 0 for every
-        # sub-pixel, so $D020-$D023 are pinned black too and $D011 flips last.
-        clear_char_screen(api, screen_code=0x00)
         api.write_memory("d018", "1c")
         api.write_memory("d016", "18")
         api.write_regs("d020", 0, 0, 0, 0)

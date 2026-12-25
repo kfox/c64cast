@@ -17,6 +17,7 @@ from c64cast.app.config import InterstitialCfg
 from c64cast.hw.backend import C64Backend
 from c64cast.hw.c64 import CIA2, VIC, RegionID
 from c64cast.hw.irq_unhook import release_leaked_raster_irq
+from c64cast.video.modes import clear_char_screen
 from c64cast.video.modes_irq import wait_out_reu_copy
 from c64cast.video.palette import C64_COLORS, resolve_color
 
@@ -114,11 +115,10 @@ class InterstitialScene(Scene):
             "interstitial",
             drain=wait_out_reu_copy if self.api.profile.supports_reu else None,
         )
-        # Standard PETSCII char mode, black border/bg.
+        clear_char_screen(self.api)
         self.api.write_memory("d018", f"{VIC.D018_CHAR_DEFAULT:02X}")
         self.api.write_memory("d016", "08")
         self.api.write_memory("d011", "1b")
-        self.api.write_regs("d020", 0x00, 0x00)
 
         name = self.next_scene_name.upper()[:MAX_WIDTH]
         self.lines = [LABEL, name]

@@ -1199,8 +1199,7 @@ class GrayscaleModeTest(unittest.TestCase):
         m = MultiHiresDisplayMode(palette_mode="grayscale")
         m.setup(api)
         m.render(api, self._fake_frame())
-        # bg0 is written via write_regs("d021", bg0).
-        bg0 = api.regs["D021"][0]
+        bg0 = api.regions[0xD021][0]
         self.assertIn(int(bg0), GRAY_INDICES)
         # Screen RAM byte = (c1 << 4) | c2.
         screen_byte = api.regions[0x0400][0]
