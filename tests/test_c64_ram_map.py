@@ -254,6 +254,7 @@ _REGIONS: tuple[Region, ...] = (
     Region("asid", "src tracker", ap.TRACKER_ADDR, 3, f"{_AP}:TRACKER_ADDR"),
     Region("asid", "tick counter", ap.TICK_COUNTER_ADDR, 1, f"{_AP}:TICK_COUNTER_ADDR"),
     Region("asid", "op-loop counter", ap.NOPS_COUNTER_ADDR, 1, f"{_AP}:NOPS_COUNTER_ADDR"),
+    Region("asid", "played ticks", ap.PLAYED_TICKS_ADDR, 1, f"{_AP}:PLAYED_TICKS_ADDR"),
     Region(
         "char_rom_dump",
         "4 KB landing zone",

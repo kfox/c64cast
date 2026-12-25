@@ -483,7 +483,7 @@ The *buffered* path (`asid_buffered_player`, default `auto`) fixes this on the
 U64 by moving frame consumption onto the C64. The host serializes each frame
 into a fixed-size slot and REUWRITEs it (bus-clean) into a REU ring ahead of a
 **computed** read head; a 6502 player fired by CIA #1 Timer A at the ASID
-cadence pops one slot per tick and applies the writes honoring the `0x30`
+cadence plays the slots due and applies the writes honoring the `0x30`
 write-order + inter-write waits — no frames dropped, decoupled from host jitter.
 It is the open-loop producer-ahead-of-read-head pattern the FPGA sampler uses
 (the C64 crystal is exact, so no servo and **no C64→host reads during
@@ -505,9 +505,9 @@ never blanked). A buffered run folds the ASID ring into the REU auto-provisioner
 
 * **Frame-fit ceiling.** The handler's per-frame cost (per-op overhead + `0x30`
   waits, summed across all chips) must fit the frame period, and an overrun does
-  not queue politely — the CIA fires again before the handler returns, so the
-  6510 stays inside the ASID IRQ and the kernal tail (jiffy clock, `SCNKEY`)
-  stops until the stream lets up or the scene tears down. The wire-supplied half
+  not queue politely — another frame is due before the handler finishes one, so
+  the 6510 spends its time in the ASID IRQ, the sound falls behind, and the
+  kernal tail (jiffy clock, `SCNKEY`) runs only once every eight frames. The wire-supplied half
   of that cost is **bounded**: a `0x30` recipe caps at 28 pairs with each
   register named once (so one chip's frame can never serialize past
   `MAX_OPS_PER_CHIP`, and a slot that still has to truncate logs it), and the

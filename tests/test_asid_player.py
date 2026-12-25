@@ -33,7 +33,7 @@ from _fakes import (  # noqa: E402
 )
 
 from c64cast.hw.backend import C64Backend  # noqa: E402
-from c64cast.hw.c64 import CLOCK_NTSC  # noqa: E402
+from c64cast.hw.c64 import CIA1, CLOCK_NTSC, KERNAL  # noqa: E402
 from c64cast.sid import asid_player as ap  # noqa: E402
 
 
@@ -137,13 +137,13 @@ def _straight_cycles(blob: bytes, origin: int, start: int, end: int) -> int:
 # HANDLER_ADDR relocated onto LANDING_BUF — both left the ASID suite green.
 # Regenerate only on a deliberate handler change; read the diff opcode by opcode.
 _GOLDEN_PLAYER_128_1 = bytes.fromhex(
-    "ad00c88d04dfad01c88d05dfad02c88d06dfa9008d02dfa9c48d03dfa9808d07"
-    "dfa9008d08dfa9008d0adfa9918d01df18ad00c869808d00c8ad01c869008d01"
-    "c8ad02c869008d02c8ad02c8c9319021d010ad01c8c9009018d007ad00c8c900"
-    "900fa9008d00c8a9008d01c8a9308d02c8a90085fba9c485fca000b1fbf0378d"
-    "04c8e6fbd002e6fca000b1fb8d9bc0a001b1fb8d9cc0a002b1fb8d0000a003b1"
-    "fbf00320c9c0a5fb18690485fb9002e6fcce04c8d0d2ce03c8d008a9018d03c8"
-    "4c31eaad0ddc4c81eaa888d0fd60"
+    "a208f00dad05c8cd06dcd013ce03c8d008a9018d03c84c31eaad0ddc4c81eace"
+    "05c8ad00c88d04dfad01c88d05dfad02c88d06dfa9008d02dfa9c48d03dfa980"
+    "8d07dfa9008d08dfa9008d0adfa9918d01df18ad00c869808d00c8ad01c86900"
+    "8d01c8ad02c869008d02c8ad02c8c9319021d010ad01c8c9009018d007ad00c8"
+    "c900900fa9008d00c8a9008d01c8a9308d02c8a90085fba9c485fca000b1fbf0"
+    "338d04c8e6fba000b1fb8db9c0a001b1fb8dbac0a002b1fb8d0000a003b1fbf0"
+    "0320d8c0a5fb18690485fb9002e6fcce04c8d0d2ca4c02c0a888d0fd60"
 )
 
 
@@ -596,6 +596,7 @@ class MemoryMapTest(unittest.TestCase):
         self.assertEqual(ap.TRACKER_ADDR, 0xC800)
         self.assertEqual(ap.TICK_COUNTER_ADDR, 0xC803)
         self.assertEqual(ap.NOPS_COUNTER_ADDR, 0xC804)
+        self.assertEqual(ap.PLAYED_TICKS_ADDR, 0xC805)
 
     def test_handler_does_not_overlap_the_landing_buffer_or_tracker(self):
         # The 8-SID worst case is the biggest landing buffer and the longest
@@ -625,11 +626,12 @@ class BuildPlayerTest(unittest.TestCase):
         self.assertEqual(ap.build_player(128, 1), blob1)  # deterministic
         self.assertEqual(len(blob1), len(blob2))
 
-    def test_starts_by_loading_the_tracker_into_reu_src(self):
+    def test_a_slot_starts_by_loading_the_tracker_into_reu_src(self):
         # LDA $C800 ; STA $DF04  (reload REU src LO from the main-RAM tracker).
-        blob = ap.build_player(128, 1)
+        blob, symbols = ap.build_player_symbols(128, 1)
+        play = symbols["play"] - ap.HANDLER_ADDR + 3  # past the DEC $C805
         self.assertEqual(
-            tuple(blob[:6]),
+            tuple(blob[play : play + 6]),
             (0xAD, ap.TRACKER_ADDR & 0xFF, (ap.TRACKER_ADDR >> 8) & 0xFF, 0x8D, 0x04, 0xDF),
         )
 
@@ -638,6 +640,97 @@ class BuildPlayerTest(unittest.TestCase):
         self.assertIn(bytes([0x4C, 0x31, 0xEA]), blob)  # JMP $EA31 (full tail)
         self.assertIn(bytes([0x4C, 0x81, 0xEA]), blob)  # JMP $EA81 (lean exit)
         self.assertEqual(blob[-1], 0x60)  # delay subroutine RTS
+
+
+class MissedTickTest(unittest.TestCase):
+    """The player IRQ on py65, with Timer B showing how many ticks have passed
+    since the IRQ before."""
+
+    SLOT = 128
+
+    def setUp(self):
+        from py65.devices.mpu6502 import MPU
+        from py65.memory import ObservableMemory
+
+        self.mem: Any = ObservableMemory()
+        blob, self.symbols = ap.build_player_symbols(self.SLOT, 1)
+        for i, b in enumerate(blob):
+            self.mem[ap.HANDLER_ADDR + i] = b
+        for i in range(3):
+            self.mem[ap.TRACKER_ADDR + i] = (ap.RING_BASE >> (8 * i)) & 0xFF
+        self.mem[ap.TICK_COUNTER_ADDR] = 1
+        self.mem[ap.PLAYED_TICKS_ADDR] = 0xFF
+        self.mem[CIA1.TIMER_B_LO] = 0xFF
+        self.mpu = MPU(memory=self.mem)
+
+    def _irq_after(self, ticks: int) -> int:
+        """Slots one IRQ plays, `ticks` after the last."""
+        self.mem[CIA1.TIMER_B_LO] = (self.mem[CIA1.TIMER_B_LO] - ticks) & 0xFF
+        before = self._tracker()
+        self.mpu.pc = ap.HANDLER_ADDR
+        self._run_to(KERNAL.IRQ_HANDLER, KERNAL.IRQ_RETURN)
+        return (self._tracker() - before) // self.SLOT
+
+    def _run_to(self, *stops: int) -> None:
+        for _ in range(20_000):
+            if self.mpu.pc in stops:
+                return
+            self.mpu.step()
+        raise AssertionError("the IRQ handler never got there")
+
+    def _tracker(self) -> int:
+        return sum(self.mem[ap.TRACKER_ADDR + i] << (8 * i) for i in range(3))
+
+    def test_an_irq_plays_the_slots_of_the_ticks_it_missed(self):
+        self.assertEqual([self._irq_after(n) for n in (1, 3, 1)], [1, 3, 1])
+
+    def test_an_irq_from_another_source_plays_nothing(self):
+        self.assertEqual([self._irq_after(n) for n in (0, 1)], [0, 1])
+
+    def test_the_tick_count_wraps(self):
+        for ticks in (200, 100):
+            played = self._irq_after(ticks)
+            while more := self._irq_after(0):
+                played += more
+            self.assertEqual(played, ticks)
+
+    def test_frames_longer_than_a_tick_leave_the_kernal_its_irq(self):
+        # Every slot takes longer than a tick, so one is always due: without a
+        # bound the keyboard scan stops for as long as the stream lasts.
+        self.mem[CIA1.TIMER_B_LO] = 0x80
+        self.mem[ap.TICK_COUNTER_ADDR] = 16
+        self.assertEqual(self._irq_after(0), ap.MAX_SLOTS_PER_IRQ)
+        self.assertEqual(self.mpu.pc, KERNAL.IRQ_HANDLER)
+
+    def test_a_restart_or_teardown_stops_it_after_the_slot_under_way(self):
+        def cut(api):
+            ap.AsidRingPlayer(api, system="NTSC", n_chips=1)._unhook()
+
+        for stop in (cut, lambda api: ap.restore_kernal_irq(api, "NTSC")):
+            with self.subTest(stop=stop):
+                self.setUp()
+                self.mem[CIA1.TIMER_B_LO] = 0xFF - 6
+                before = self._tracker()
+                self.mpu.pc = ap.HANDLER_ADDR
+                self._run_to(self.symbols["no_wrap"])
+                api, fake = _fake_backend()
+                stop(api)
+                for addr, data in fake.memories.items():
+                    for i, b in enumerate(bytes.fromhex(data)):
+                        if int(addr, 16) < 0xD000:
+                            self.mem[int(addr, 16) + i] = b
+                self._run_to(KERNAL.IRQ_HANDLER, KERNAL.IRQ_RETURN)
+                self.assertEqual(self._tracker() - before, self.SLOT)
+
+    def test_arming_undoes_the_stop(self):
+        api, fake = _fake_backend()
+        p = ap.AsidRingPlayer(api, system="NTSC", n_chips=1)
+        p._unhook()
+        p._arm_on([ap.hold_slot(p.slot_size)])
+        self.addCleanup(setattr, p, "_armed", False)
+        addr, original = ap._play_branch()
+        self.assertEqual(fake.memories[f"{addr:04X}"], f"{original:02X}")
+        self.assertEqual(self.mem[addr], original)
 
 
 class LostReuRegisterWriteTest(unittest.TestCase):
@@ -657,6 +750,8 @@ class LostReuRegisterWriteTest(unittest.TestCase):
             mem[ap.HANDLER_ADDR + i] = b
         for i in range(3):
             mem[ap.TRACKER_ADDR + i] = (ap.RING_BASE >> (8 * i)) & 0xFF
+        mem[ap.PLAYED_TICKS_ADDR] = 0xFF
+        mem[CIA1.TIMER_B_LO] = 0xFE
         regs = dict.fromkeys(range(0xDF02, 0xDF09), 0)
         latched = []
 
@@ -942,7 +1037,14 @@ class CutTest(unittest.TestCase):
         self.assertEqual(restart, (ap.RING_BASE, cut + holds))
         self.assertEqual(b"".join(data for _, data in cleared), bytes(ap.RING_SLOTS * p.slot_size))
         self.assertEqual(
-            events, ["unhook", "wait 0.033", "rewind", *["slots"] * len(cleared), "slots", "hook"]
+            events,
+            ["C00B", "unhook", "wait 0.033", "rewind", *["slots"] * len(cleared), "slots"]
+            + ["C00B", "C805", "DC06", "DC0F", "hook"],
+        )
+        self.assertEqual(
+            [fake.memories[a] for a in ("C805", "DC06", "DC0F")],
+            ["FF", "FFFF", "51"],
+            "the C64 has to start with no tick due and Timer B counting Timer A's",
         )
         self.assertEqual((p._read_head(), p._write_pos), (0, p._lead_target))
         self.assertTrue(p._q.empty(), "a frame from before the cut is still queued")
@@ -1073,7 +1175,7 @@ class BringUpTeardownTest(unittest.TestCase):
         # The latch half is the one guard on a CHANGELOG-recorded regression:
         # writing PAL's $4025 back on an NTSC machine ran the jiffy clock ~3.8%
         # fast. Asserting the vector alone let a hardcoded 0x4025 stay green.
-        from c64cast.hw.c64 import KERNAL, kernal_cia1_latch
+        from c64cast.hw.c64 import kernal_cia1_latch
 
         for system in ("NTSC", "PAL"):
             with self.subTest(system=system):
@@ -1096,7 +1198,7 @@ class BringUpTeardownTest(unittest.TestCase):
         # frame, which a sender controls absolutely (one 0x31, no 0x4E). Restoring
         # on _armed left Timer A at the wire's rate: at 960 Hz the machine burns a
         # third of its cycles in $EA31 and the jiffy clock runs 16x fast.
-        from c64cast.hw.c64 import KERNAL, kernal_cia1_latch
+        from c64cast.hw.c64 import kernal_cia1_latch
 
         p, api = self._player()  # real prebuffer, empty queue → never arms
         p.start(60.0)
@@ -1132,13 +1234,12 @@ class BringUpTeardownTest(unittest.TestCase):
         self.assertEqual(
             fake.memories[f"{ap.CIA1.TIMER_A_LO:04X}"], _packed_latch(kernal_cia1_latch("NTSC"))
         )
+        self.assertEqual(fake.memories["DC0F"], "08")
 
     def test_an_unknown_system_cannot_make_the_restore_raise(self):
         # kernal_cia1_latch raises ValueError on a system string it does not
         # know, and this function promises never to raise — teardown callers
         # are already on the shutdown path.
-        from c64cast.hw.c64 import KERNAL
-
         api, fake = _fake_backend()
         with self.assertLogs("c64cast.sid.asid_player", level="ERROR"):
             ap.restore_kernal_irq(api, "SECAM")
@@ -1151,8 +1252,6 @@ class BringUpTeardownTest(unittest.TestCase):
         # after a timed-out join, and _try_arm blocks in DMA before it hooks $0314.
         # The abandoned writer used to hook the vector after the scene had moved
         # on, leaving an ASID IRQ rewriting the REU control block at up to 960 Hz.
-        from c64cast.hw.c64 import KERNAL
-
         api, fake = _fake_backend()
         p = ap.AsidRingPlayer(api, system="NTSC", n_chips=1, prebuffer_seconds=0.0)
         p.start(60.0)  # empty queue → installed but not armed
