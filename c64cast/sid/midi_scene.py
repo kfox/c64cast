@@ -751,7 +751,6 @@ class MidiScene(VoiceScopeRenderer, Scene):
         self._feed_emulator(retrigger=retrigger)
 
     def _program_global_sid(self) -> None:
-        # Cutoff defaults open, so a lowpass patch is neutral until CC74 sweeps.
         self._write_filter()
 
     def _drain_envelopes(self) -> None:
@@ -795,7 +794,7 @@ class MidiScene(VoiceScopeRenderer, Scene):
         voice note/velocity isn't shown — the colored-vs-gray voice strips
         already convey which voices are sounding."""
         pw_pct = round(self.pulse_width * 100 / 4095)
-        cut = "OPEN" if self.filter_cutoff >= 0x07FF else f"{self.filter_cutoff:4d}"
+        cut = "OPEN" if self.filter_cutoff >= _CUTOFF_OPEN else f"{self.filter_cutoff:4d}"
         a, d, _, r = self.adsr
         line = f"PW{pw_pct:3d}% CUT {cut} RES {self.filter_resonance:2d} A{a:X} D{d:X} R{r:X}"
         return line[:40].ljust(40)

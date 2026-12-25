@@ -374,6 +374,13 @@ class ControlChangeTests(_MidiTestCase):
                 scene._control_change(74, value)
                 self.assertEqual(api.regs["D415"][2:], route_and_mode_vol)
 
+    def test_cc74_at_maximum_reads_open(self):
+        scene, _ = _make_scene()
+        for value, shown in ((126, "CUT 2016"), (127, "CUT OPEN")):
+            with self.subTest(value=value):
+                scene._control_change(74, value)
+                self.assertIn(shown, scene._build_meta_line())
+
     def test_open_bandpass_and_highpass_stay_engaged(self):
         for mode, nibble in (("bandpass", 0x2), ("highpass", 0x4)):
             with self.subTest(mode=mode):
