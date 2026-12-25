@@ -5247,6 +5247,21 @@ class TempoRetuneMapTest(unittest.TestCase):
         self.assertAlmostEqual(scene.transport.content_to_clock(12.0), 10.4)
         self.assertAlmostEqual(scene.transport.clock_to_content(10.4), 12.0)
 
+    def test_a_seek_in_a_scene_started_at_full_speed_lands_on_the_retuned_map(self):
+        scene = _make_video_scene_stub(_StubSource(duration=100.0))
+        self.assertEqual(scene.tempo_scale, 1.0)
+        source = _StubSource(duration=100.0)
+        source.tempo_scale, source.offset = 0.8, 0.8
+        scene.source = source  # type: ignore[assignment]  # not a full source
+        with _freeze_time(10.0):
+            scene.transport.seek(12.0)
+            # The frame at content 12 s is stamped 0.8 + 0.8 × 12.
+            self.assertAlmostEqual(scene.transport.clock_s(), source.content_to_clock(12.0))
+            self.assertAlmostEqual(scene.transport.position(), 12.0)
+        with _freeze_time(15.0):
+            self.assertAlmostEqual(scene.transport.position(), 17.0)
+            self.assertAlmostEqual(scene.transport.clock_s(), source.content_to_clock(17.0))
+
     def test_the_picture_read_position_follows_the_retuned_map(self):
         src = self._retuned([])
         src.max_video_buffer = 4
