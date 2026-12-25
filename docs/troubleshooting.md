@@ -268,22 +268,15 @@ relaunch Terminal. OpenCV's AVFoundation backend will then enumerate.
 
 ### "The preview window (or the recording) is black, but the C64 looks fine"
 
-Expected, and not a bug in the scene: the preview is a host-side
-reconstruction of the writes c64cast sends, so any frame that reaches the
-VIC by a route other than host DMA is invisible to it.
+Expected in a `launcher` scene: the preview is a host-side reconstruction of
+the writes c64cast sends, and a `.prg` or `.crt` draws on the Commodore with no
+host-side pixel writes at all, so there is nothing to reconstruct. Expected in
+a `kawari160` or `kawari320` scene too, whose picture is in the VIC-II Kawari's
+own video memory. Neither has a workaround. Any other scene should show its
+picture there.
 
-1. **A bitmap scene on the REU-staged path** — the common case, because
-   `[video].use_reu_staged = "auto"` stages hires/mhires frames through the
-   REU wherever one can hold them, and those writes never reach the listener
-   the shadow watches. Set `[video].use_reu_staged = false` to bring the
-   picture back into the window; `double_buffer = "auto"` then page-flips
-   those scenes, which the window does show.
-2. **A `launcher` scene** — the `.prg`/`.crt` draws on the Commodore with no
-   host-side pixel writes at all, so there is nothing to reconstruct. This
-   one has no workaround.
-
-Neither is visual verification of what the VIC drew; that needs a capture
-device. Full list of blind spots:
+The preview is not visual verification of what the VIC drew; that needs a
+capture device. Full list of blind spots:
 ["Preview window fidelity + limits"](caveats.md#preview-window-fidelity--limits).
 
 ### "Multi-line preview window or recording, but they don't match what the U64 shows"

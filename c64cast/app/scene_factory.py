@@ -270,12 +270,12 @@ def resolve_flicker_tolerance(
     setting: str,
     display: str,
     *,
+    use_reu_staged: bool,
     has_buffer_overlays: bool = False,
-    audio_reu_pump_active: bool = False,
 ) -> str:
     """Resolve [color].flicker_tolerance for one scene's display mode (the
-    field-alternating page flip — see modes_irq.FLICKER_SWAP_IRQ_HANDLER),
-    returning "off" where blending cannot be honored.
+    page turn every field — see modes_irq._bank_swap_dispatcher), returning
+    "off" where blending cannot be honored.
 
     Opt-in, so there is no "auto" to resolve; this only decides where an
     explicit tolerance can actually be honored. Three gates, all structural:
@@ -293,19 +293,17 @@ def resolve_flicker_tolerance(
       * no buffer-painting text overlay. The second screen page sits at the
         $0C00 offset, which is also where overlays/big_text.py page-flips its
         own strip; the two cannot both own it.
-      * not while the REU mic pump is running, which owns $0314.
-
-    Blending brings its own bank-swapping double-buffer, so the caller clears
-    both use_reu_staged and double_buffer when this returns anything but
-    "off" — neither of those handlers carries the $D018 phase toggle, and all
-    three want $0314."""
+      * REU staging. A host-DMA page flip tears color RAM, which both banks
+        share, and waiting for each flip to commit costs it frame rate. The
+        validate passes do not know whether there is an REU, so the warning is
+        `_warn_if_flicker_is_dropped`'s, at the build."""
     if setting not in FLICKER_TOLERANCES:
         raise ValueError(
             f"[color].flicker_tolerance must be one of {tuple(FLICKER_TOLERANCES)}, got {setting!r}"
         )
     if setting == "off" or display not in _FLICKER_DISPLAY_MODES:
         return "off"
-    return setting if not (has_buffer_overlays or audio_reu_pump_active) else "off"
+    return setting if use_reu_staged and not has_buffer_overlays else "off"
 
 
 def resolve_audio_backend(
@@ -801,22 +799,14 @@ class FrameDelivery(NamedTuple):
 
 def resolve_frame_delivery(display: str, wiring: DisplayWiring) -> FrameDelivery:
     """Resolve `wiring`'s staging, page-flip and flicker settings against the
-    concrete mode `display`. At most one of the three is on: each needs the
-    $0314 raster IRQ to itself.
+    concrete mode `display`. Staging and the page flip exclude each other, as
+    each needs the $0314 raster IRQ to itself, and flicker rides on staging.
 
     `wiring.force_host_dma` turns all three off, an explicit `= true` included.
     Used for SID-audio scenes, whose player owns $0314 for PLAY."""
     if wiring.force_host_dma:
         return FrameDelivery(False, False, "off")
     color = wiring.color if wiring.color is not None else ColorCfg()
-    flicker_tolerance = resolve_flicker_tolerance(
-        color.flicker_tolerance,
-        display,
-        has_buffer_overlays=wiring.has_buffer_overlays,
-        audio_reu_pump_active=wiring.audio_reu_pump_active,
-    )
-    if flicker_tolerance != "off":
-        return FrameDelivery(False, False, flicker_tolerance)
     use_reu_staged = resolve_use_reu_staged(
         wiring.use_reu_staged,
         display,
@@ -828,6 +818,12 @@ def resolve_frame_delivery(display: str, wiring: DisplayWiring) -> FrameDelivery
         display,
         use_reu_staged=use_reu_staged,
         audio_reu_pump_active=wiring.audio_reu_pump_active,
+    )
+    flicker_tolerance = resolve_flicker_tolerance(
+        color.flicker_tolerance,
+        display,
+        use_reu_staged=use_reu_staged,
+        has_buffer_overlays=wiring.has_buffer_overlays,
     )
     return FrameDelivery(use_reu_staged, double_buffer, flicker_tolerance)
 
@@ -841,12 +837,43 @@ def _stages_a_bitmap_scene(s: SceneCfg, cfg: Config) -> bool:
         reu_available=True,
         force_host_dma=s.type == "generative" and s.audio_source == "sid",
     )
-    display = resolve_scene_display(s.display, s.type)
-    displays = SLIDESHOW_RANDOM_DISPLAYS if display == "random" else (display,)
     return any(
         d in _REU_BITMAP_MODES and resolve_frame_delivery(d, wiring).use_reu_staged
-        for d in displays
+        for d in _displays_a_scene_may_use(s)
     )
+
+
+def _displays_a_scene_may_use(s: SceneCfg) -> tuple[str, ...]:
+    display = resolve_scene_display(s.display, s.type)
+    return SLIDESHOW_RANDOM_DISPLAYS if display == "random" else (display,)
+
+
+def _warn_if_flicker_is_dropped(ctx: _SceneBuildContext) -> None:
+    """Say so when a scene asks for flicker blending and only the missing REU
+    staging keeps it from getting any."""
+    s = ctx.s
+    if s.type not in _EFFECT_SCENE_TYPES or (s.type == "generative" and s.audio_source == "sid"):
+        return
+    wiring = display_wiring_for_scene(s, ctx.cfg, reu_available=ctx.reu_available)
+    for display in _displays_a_scene_may_use(s):
+        delivery = resolve_frame_delivery(display, wiring)
+        if delivery.use_reu_staged:
+            continue
+        wanted = resolve_flicker_tolerance(
+            ctx.color.flicker_tolerance,
+            display,
+            use_reu_staged=True,
+            has_buffer_overlays=wiring.has_buffer_overlays,
+        )
+        if wanted != "off":
+            log.warning(
+                "[%s] [color].flicker_tolerance = %r is ignored: blending needs a "
+                "RAM Expansion Unit that is on and big enough to stage frames, and "
+                '[video].use_reu_staged at "auto" or true',
+                s.name or s.type,
+                wanted,
+            )
+            return
 
 
 def stages_a_bitmap(cfg: Config) -> bool:
@@ -3225,6 +3252,7 @@ def build_scene(
         reu_available=reu_available,
         sampler_available=sampler_available,
     )
+    _warn_if_flicker_is_dropped(ctx)
     scene = _BUILDERS[s.type](ctx)
     if s.name:
         scene.pin_name(s.name)

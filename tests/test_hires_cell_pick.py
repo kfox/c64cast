@@ -164,7 +164,7 @@ class CellPickTest(unittest.TestCase):
         before = palette.C64_PALETTE_BGR.copy(), palette.active_host_palette_name()
         self.addCleanup(lambda: palette.set_host_palette(before[0], name=before[1]))
         palette.set_host_palette(palette.C64_WIKI_PALETTE_BGR, name="c64-wiki")
-        mode = HiresDisplayMode(flicker_tolerance="clean")
+        mode = HiresDisplayMode(flicker_tolerance="clean", use_reu_staged=True)
         assert mode._blend_table is not None
         brown, blend = 9, 18
         for entry in (brown, blend):

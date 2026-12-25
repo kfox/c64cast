@@ -2223,7 +2223,9 @@ class ColorCfg:
         default=DEFAULT_TOLERANCE,
         metadata={
             "help": "Temporal color blending for the hires/mhires display modes, "
-            "and how much visible flicker you'll accept to get it: hold two "
+            "and how much visible flicker you'll accept to get it. Needs a RAM "
+            "Expansion Unit and [video].use_reu_staged at 'auto' or true; the "
+            "scene plays unblended without them. Hold two "
             "screen pages and "
             "alternate them at the VIC field rate, so the eye fuses each cell's "
             "pair of hardware colors into a shade the VIC cannot draw. Targets "

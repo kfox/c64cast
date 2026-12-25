@@ -595,10 +595,15 @@ reports the same.)
 
 ## Flicker blending flashes at 25/30 Hz, and cameras can't see it
 
-`[color].flicker_tolerance` makes the bitmap modes hold two screen pages and
+`[color].flicker_tolerance` makes the `hires` and `mhires` modes hold two screen pages and
 alternate them at the VIC field rate, so the eye fuses each cell's pair of
 hardware colors into a shade the machine cannot draw. It is `"off"` by default,
 and there are two reasons worth reading before turning it on.
+
+It needs a RAM Expansion Unit that can hold the frames, which c64cast turns on
+for the run on an Ultimate 64. Without one, or with `[video].use_reu_staged =
+false`, the scene plays unblended and the log says so. The on-C64 menu's panel
+is not drawn over REU-staged pictures, so it is not drawn over a blended one.
 
 In mhires only two of a cell's four colors can blend — the two the screen byte
 carries. The third lives in color RAM at `$D800`, which both fields read from
@@ -667,14 +672,14 @@ Because of the second point, this also can't be checked the usual way with the
 `hw-visual-verify` skill. Capture at 60 fps and average consecutive frame pairs
 offline, then compare against the preview's render.
 
-**Two frames at once, on the Ultimate II+ and the TeensyROM+.** Flicker blending
-and the host-DMA `double_buffer` write each frame into the VIC bank off screen
-and let the C64 flip to it at the next safe vblank. On an Ultimate 64 the C64
+**Two frames at once, on the Ultimate II+ and the TeensyROM+.** The host-DMA
+`double_buffer` writes each frame into the VIC bank off screen and lets the C64
+flip to it at the next safe vblank. Flicker blending does not use it. On an Ultimate 64 the C64
 reports each flip back over the DMA link, and the next frame waits for it. The
 other machines cannot report one, so a frame that starts before the flip is
 written into the picture on screen, showing the frames before and after it
-together with a jagged seam: measured on an Ultimate 64 without the report, 1 to
-2% of flicker frames and almost none on the plain double buffer.
+together with a jagged seam. Measured on an Ultimate 64 without the report, that
+was at most 1 frame in about 940.
 
 ## Preview window fidelity + limits
 
@@ -688,24 +693,11 @@ that costs you:
   program draws for itself aren't modeled.
 * **Launcher scenes show nothing.** A `.prg`/`.crt` renders on the C64 with no
   host-side pixel writes at all, so the window (and the recording) stay blank.
-* **REU-staged bitmap scenes show black.** With `[video].use_reu_staged`
-  active (the default on a REU-enabled U64 for hires/mhires/dmcm), frames go out
-  via `REUWRITE` and a C64-side IRQ DMAs them into the off-screen VIC bank.
-  Those writes never reach `add_write_listener`, so the shadow never sees the
-  pixels. `[video].use_reu_staged = false` routes them back through host DMA
-  and the preview fills in — verified on hardware.
-
-  The host-DMA `double_buffer` page flip (and `flicker_tolerance`'s own
-  bank-swapping double buffer) writes both banks over the observable path, so
-  the pixels ARE in the shadow — but the swap that decides which bank is
-  *live* is a C64-side `STA $DD00` inside the raster IRQ, which the host never
-  issues and so never reaches `add_write_listener` either. `render()` follows
-  the frame tracker's own pending-bank byte instead (see
-  `Framebuffer._vic_bank_base`) — the same byte the IRQ itself reads to decide
-  what to commit at the next safe vblank — rather than the (permanently stale)
-  shadowed `$DD00`. That is exact whenever the real swap has already
-  committed by the time something calls `render()`, which the raster gate
-  bounds to at most one field of lag (see `modes_irq.py`).
+* **Kawari scenes show nothing.** `kawari160` and `kawari320` draw into the
+  VIC-II Kawari's own video memory, which the mirror does not model.
+* **It shows a frame once the C64 has been told about it**, not once the VIC has
+  drawn it. A page flip and an REU copy both finish on the C64, in an IRQ the
+  host cannot see, so the window leads the monitor by up to a few fields.
 * **Text needs a real CHARGEN dump** — see below.
 * **It is not visual verification.** Proving what the VIC actually put on
   HDMI needs a capture device (the `hw-visual-verify` skill), not this.
@@ -804,13 +796,13 @@ command and reopens the connection first, so the write is not lost
 Sharing the API instance is safe because `SocketDMAClient` serializes
 every command on the wire via an internal lock. The combined rate reaches
 the ≈200/sec DMA ceiling on a heavy scene, though. A 30 fps
-video in host-DMA `mhires` with `flicker_tolerance = "clean"` on an
-Ultimate 64 at 3.15a sent 170–262 commands a second: 83–137 render
-writes, 40–110 page-flip commit polls (`read_debug_register`) and 38
-sampler REU writes; with `[audio].backend = "dac"` the audio drip's 82–88
-writes replaced the sampler's and the total ran 185–225. The playlist
-heartbeat's `writes=` counts render and DAC writes only, not the REU
-writes or the polls.
+video in host-DMA `mhires` on an Ultimate 64 at 3.15a sent 185–206
+commands a second: 116–123 render writes, 30–47 page-flip commit polls
+(`read_debug_register`) and 39–41 sampler REU writes; with
+`[audio].backend = "dac"` the audio drip's writes replaced the sampler's
+and the total ran 188–200. The same video staged through the REU, with
+flicker blending on, sent 161–164. The playlist heartbeat's `writes=`
+counts render and DAC writes only, not the REU writes or the polls.
 
 ## Writes go over Socket DMA, not REST
 

@@ -23,8 +23,6 @@ from c64cast.hw.uci import (
 from c64cast.video import modes_irq
 from c64cast.video.modes_irq import (
     BANK_SWAP_IRQ_HANDLER_ADDR,
-    FLICKER_SWAP_IRQ_HANDLER,
-    FLICKER_SWAP_REPORTING_IRQ_HANDLER,
     HOSTDMA_SWAP_IRQ_HANDLER,
     HOSTDMA_SWAP_REPORTING_IRQ_HANDLER,
     REU_PUMP_BODY_SUBROUTINE_ADDR,
@@ -39,9 +37,7 @@ HANDSHAKE_PUSH = 0x01
 HANDLERS = (
     *((name, handler, True) for name, handler, _ in DISPATCHERS),
     ("hostdma", HOSTDMA_SWAP_IRQ_HANDLER, False),
-    ("flicker", FLICKER_SWAP_IRQ_HANDLER, False),
     ("hostdma reporting", HOSTDMA_SWAP_REPORTING_IRQ_HANDLER, False),
-    ("flicker reporting", FLICKER_SWAP_REPORTING_IRQ_HANDLER, False),
 )
 
 

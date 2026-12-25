@@ -156,9 +156,10 @@ class OfflineRendererTest(unittest.TestCase):
         self.assertTrue(shown <= u64, shown - u64)
 
     def test_a_bank_swapping_push_shows_its_staged_background(self):
-        """Flicker blending stages bg0 in the swap tracker for the C64's IRQ to
-        copy into $D021; the offline framebuffer has no IRQ."""
+        """A staged frame carries bg0 in the swap tracker for the C64's IRQ to
+        copy into $D021; the host never writes it there."""
         from c64cast.app.config import ColorCfg
+        from c64cast.video.modes_irq import FRAME_TRACKER_ADDR, MHIRES_TRACKER_OFF_BG0
         from scripts.diags._offline_video import OfflineVideo
 
         renderer = OfflineVideo(
@@ -167,7 +168,7 @@ class OfflineRendererTest(unittest.TestCase):
         gray = np.tile(np.array([200, 200, 200], np.uint8), (400, 640, 1))
         for i in range(3):
             renderer.show(gray, i / 25)
-        staged = renderer.framebuffer.ram[0xC700] & 0x0F
+        staged = renderer.framebuffer.ram[FRAME_TRACKER_ADDR + MHIRES_TRACKER_OFF_BG0] & 0x0F
         self.assertNotEqual(staged, 0)
         self.assertEqual(renderer.framebuffer.ram[0xD021] & 0x0F, staged)
 

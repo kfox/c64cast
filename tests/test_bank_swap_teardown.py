@@ -240,7 +240,7 @@ def _hooking_modes() -> list[HiresDisplayMode | MultiHiresDisplayMode]:
         for mode in (
             cls(use_reu_staged=True),
             cls(double_buffer=True),
-            cls(flicker_tolerance="clean"),
+            cls(flicker_tolerance="clean", use_reu_staged=True),
         )
     ]
 

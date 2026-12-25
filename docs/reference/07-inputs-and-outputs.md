@@ -1132,9 +1132,8 @@ blind spots the method implies:
   running program does for itself are not modeled.
 - A `launcher` scene shows nothing at all — the program draws on the Commodore
   and c64cast writes no pixels.
-- REU-staged bitmap scenes show black, because those frames never pass through
-  the host-side write path the shadow watches. Setting
-  `[video].use_reu_staged = false` brings the picture back into the window.
+- A `kawari160` or `kawari320` scene shows nothing either: its picture is in the
+  VIC-II Kawari's own video memory.
 - Text needs a real character ROM; without one it is the fallback font.
 
 The window is pumped from the process's main thread, which is a hard requirement

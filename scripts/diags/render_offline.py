@@ -52,8 +52,8 @@ class RenderBackend(BufferedWriteBackend):
     def _emit(self, addr: int, payload: bytes) -> None:
         self._note_emit_success()
 
-    def reu_write(self, reu_offset: int, data: bytes) -> None:  # pragma: no cover
-        return None
+    def reu_write(self, reu_offset: int, data: bytes) -> None:
+        self._notify_reu(reu_offset, data)
 
     def flush(self) -> None:
         return None
@@ -123,6 +123,7 @@ def main() -> None:
     api = RenderBackend()
     fb = Framebuffer()
     api.add_write_listener(fb.on_write)
+    api.add_reu_write_listener(fb.on_reu_write)
 
     mode = _build_display_mode(args.display, cell_strategy=args.cell_strategy)
     mode.setup(api)

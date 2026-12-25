@@ -1,6 +1,6 @@
 """Temporal color blending ([color].flicker_tolerance).
 
-Three layers: the blend-pair vocabulary in video/flicker.py, the 6502 handler
+Three layers: the blend-pair vocabulary in video/flicker.py, the dispatcher
 that alternates the pages (verified by executing it, not just comparing bytes),
 and the compose/push wiring that produces and uploads a second screen page.
 """
@@ -11,28 +11,33 @@ and the compose/push wiring that produces and uploads a second screen page.
 from __future__ import annotations
 
 import collections
+import itertools
 import sys
 import unittest
+from dataclasses import replace
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 from unittest import mock
 
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parent))
 from _fakes import FakeAPI, quiet_logging  # noqa: E402
-from _handler_shape import exit_branches  # noqa: E402
 
 from c64cast.app.scene_factory import resolve_flicker_tolerance  # noqa: E402
+from c64cast.hw.backend import C64Backend, HardwareProfile  # noqa: E402
 from c64cast.hw.c64 import (  # noqa: E402
+    CIA2,
     D018_HIRES_PAGE_A,
     D018_HIRES_PAGE_B,
-    VECTORS,
+    KERNAL,
+    RASTER_VBLANK_LINE,
+    REU,
+    VIC,
     VIC_BANK_0,
     VIC_BANK_2,
-    RegionID,
 )
-from c64cast.video import flicker, palette  # noqa: E402
+from c64cast.video import flicker, modes_irq, palette  # noqa: E402
 from c64cast.video.flicker import FLICKER_TOLERANCES  # noqa: E402
 from c64cast.video.framebuffer import Framebuffer  # noqa: E402
 from c64cast.video.modes.base import (  # noqa: E402
@@ -46,14 +51,10 @@ from c64cast.video.modes.mhires import MultiHiresDisplayMode, _solid_last  # noq
 from c64cast.video.modes_irq import (  # noqa: E402
     BANK_SWAP_IRQ_HANDLER_ADDR,
     DD00_BANK_0,
-    DD00_BANK_2,
-    FLICKER_SWAP_IRQ_HANDLER,
-    FLICKER_TRACKER_LEN,
-    FLICKER_TRACKER_OFF_D018,
-    FLICKER_TRACKER_OFF_PHASE,
-    FLICKER_TRACKER_OFF_READY,
-    FRAME_TRACKER_ADDR,
+    REU_VIDEO_BITMAP_SCREEN_BASE,
+    bank_swap_irq_handler,
 )
+from scripts.diags.render_offline import RenderBackend  # noqa: E402
 
 
 def gradient(c0=(136, 0, 0), c1=(238, 238, 119)) -> np.ndarray:
@@ -65,6 +66,9 @@ def gradient(c0=(136, 0, 0), c1=(238, 238, 119)) -> np.ndarray:
 
 
 DEFAULT_LUMA_DELTA = 0.075
+
+# From the raster IRQ's line to the first badline of a PAL field.
+_LINES_IN_VBLANK = 312 - RASTER_VBLANK_LINE + 51
 
 # Structural cases just need a populated table; the tier is the point only
 # where a test says so.
@@ -399,91 +403,163 @@ class FlickerFollowsPaletteTest(unittest.TestCase):
         self.assertLess(len(wiki & u64), min(len(wiki), len(u64)))
 
 
-class FlickerHandlerTest(unittest.TestCase):
-    """Executes the 6502 under py65 — branch offsets and the phase gate are
-    exactly the kind of thing a byte-comparison test cannot catch."""
+_LONG = HardwareProfile(name="Long", family="fake")
+_SHORT = replace(_LONG, name="Short", reu_short_chunks=True)
+_LOSSY = replace(_SHORT, name="Lossy", reu_register_writes_unreliable=True)
 
-    def _run_field(self, mem, raster=True):
+_CYCLES_PER_LINE = 63
+_LINES = 312
+_FIELD = _CYCLES_PER_LINE * _LINES
+_IDLE_PC = 0
+
+
+class FlickerC64:
+    """A flicker dispatcher under py65, with an REU that halts the CPU for a
+    byte per cycle and a raster that raises an IRQ at the top of each vblank.
+
+    `cpu_load` stretches the CPU's own cycles, for the badlines, NMIs and host
+    DMA that share the bus with it."""
+
+    def __init__(self, profile, *, mhires: bool, pump: bool, cpu_load: float = 1.0):
         from py65.devices.mpu6502 import MPU
-
-        mem[0xD019] = 0x01 if raster else 0x00
-        mpu = MPU(memory=mem)
-        mpu.pc = BANK_SWAP_IRQ_HANDLER_ADDR
-        for _ in range(200):
-            if mpu.pc == 0xEA31:
-                return
-            mpu.step()
-        self.fail("handler never chained to the kernal")
-
-    def _armed_memory(self):
         from py65.memory import ObservableMemory
 
-        mem = ObservableMemory()
-        for i, b in enumerate(FLICKER_SWAP_IRQ_HANDLER):
-            mem[BANK_SWAP_IRQ_HANDLER_ADDR + i] = b
-        mem[0xEA31] = 0x60  # RTS where the kernal handler would be
-        tracker = [0x05, DD00_BANK_2, 0x00, 0x00, D018_HIRES_PAGE_A, D018_HIRES_PAGE_B]
-        for off, value in enumerate(tracker):
-            mem[FRAME_TRACKER_ADDR + off] = value
-        mem[0xDD00] = DD00_BANK_0
-        mem[0xD018] = 0x00
-        mem[0xD021] = 0x00
-        return mem
+        self.mhires = mhires
+        self.mem: Any = ObservableMemory()
+        mem = self.mem
+        self.reu = bytearray(1 << 24)
+        handler = bank_swap_irq_handler(profile, mhires=mhires, pump=pump, flicker=True)
+        self._poke(BANK_SWAP_IRQ_HANDLER_ADDR, handler)
+        self._poke(modes_irq.BANK_SWAP_STATE_ADDR, modes_irq.BANK_SWAP_STATE_INIT)
+        mem[modes_irq.REU_PUMP_BODY_SUBROUTINE_ADDR] = 0x60  # RTS
+        mem[CIA2.PORT_A] = DD00_BANK_0
+        mem[VIC.D018_MEMORY] = D018_HIRES_PAGE_A
+        self.mpu = MPU(memory=mem)
+        self.mpu.pc = _IDLE_PC
+        self.field = 0
+        self.cpu_load = cpu_load
+        self.halted = 0
+        self.raster_irq = 0
+        self.turns: list[tuple[int, int]] = []
+        self.commits = 0
+        mem.subscribe_to_read([0xD012], lambda _a: self._line() & 0xFF)
+        mem.subscribe_to_read([0xD019], lambda _a: self.raster_irq)
+        mem.subscribe_to_write([0xD019], lambda _a, v: self._ack(v))
+        mem.subscribe_to_write([VIC.D018_MEMORY], lambda _a, v: self.turns.append((self.now(), v)))
+        mem.subscribe_to_write([CIA2.PORT_A], lambda _a, _v: self._count_commit())
+        mem.subscribe_to_write([REU.COMMAND], lambda _a, _v: self._transfer())
 
-    def test_pages_alternate_every_field(self):
-        mem = self._armed_memory()
-        seen = []
-        for _ in range(6):
-            self._run_field(mem)
-            seen.append(mem[0xD018])
-        self.assertEqual(
-            seen,
-            [D018_HIRES_PAGE_B, D018_HIRES_PAGE_A] * 3,
-            "the field alternation is not free-running",
+    def _poke(self, address, data):
+        for i, byte in enumerate(data):
+            self.mem[address + i] = byte
+
+    def now(self) -> int:
+        return int(self.mpu.processorCycles * self.cpu_load) + self.halted
+
+    def _line(self) -> int:
+        return (RASTER_VBLANK_LINE + self.now() // _CYCLES_PER_LINE) % _LINES
+
+    def _ack(self, value):
+        self.raster_irq &= ~value
+
+    def _count_commit(self):
+        self.commits += 1
+
+    def _transfer(self):
+        mem = self.mem
+        dest = mem[0xDF02] | mem[0xDF03] << 8
+        source = mem[0xDF04] | mem[0xDF05] << 8 | mem[0xDF06] << 16
+        length = mem[0xDF07] | mem[0xDF08] << 8
+        self._poke(dest, self.reu[source : source + length])
+        after = (dest + length).to_bytes(3, "little")[:2] + (source + length).to_bytes(3, "little")
+        self._poke(REU.C64_ADDR_LO, after)
+        self.halted += length
+
+    def stage(self, number: int):
+        """Frame `number`, every byte of each of its parts telling which."""
+
+        class Link:
+            def reu_write(_self, offset, data):
+                self.reu[offset : offset + len(data)] = data
+
+            def write_memory_file(_self, address, data):
+                self._poke(int(address, 16), data)
+
+        parts = (bytes([number]) * 8000, bytes([0x10 + number]) * 1000)
+        page_b = bytes([0x20 + number]) * 1000
+        link = cast(C64Backend, Link())
+        if self.mhires:
+            color = bytes([number]) * 1000
+            modes_irq.push_mhires_via_reu(link, *parts, color, 0, number, screen_b=page_b)
+        else:
+            modes_irq.push_bitmap_via_reu(link, *parts, 0, number, screen_b=page_b)
+
+    def run_fields(self, count: int):
+        """`count` more fields, serving each raster IRQ as it comes."""
+        until = self.field + count
+        while self.now() // _FIELD <= until:
+            if self.now() // _FIELD > self.field:
+                self.field = self.now() // _FIELD
+                self.raster_irq = 1
+            if self.mpu.pc == _IDLE_PC:
+                if not self.raster_irq:
+                    self.halted += _CYCLES_PER_LINE
+                    continue
+                self.mpu.pc = BANK_SWAP_IRQ_HANDLER_ADDR
+            self.mpu.step()
+            if self.mpu.pc == KERNAL.IRQ_HANDLER:
+                self.mpu.pc = _IDLE_PC
+
+    def shown(self) -> tuple[set[int], set[int], set[int]]:
+        """The distinct bytes in the shown bank's bitmap and two pages."""
+        bank = VIC_BANK_0 if self.mem[CIA2.PORT_A] == DD00_BANK_0 else VIC_BANK_2
+        return (
+            {self.mem[bank.BITMAP + i] for i in range(8000)},
+            {self.mem[bank.SCREEN + i] for i in range(1000)},
+            {self.mem[bank.SCREEN_ALT + i] for i in range(1000)},
         )
 
-    def test_alternation_does_not_wait_on_a_staged_frame(self):
-        """The whole reason this needs no fast link: the C64 owns the flicker."""
-        mem = self._armed_memory()
-        self.assertEqual(mem[FRAME_TRACKER_ADDR + FLICKER_TRACKER_OFF_READY], 0)
-        self._run_field(mem)
-        self.assertEqual(mem[0xD018], D018_HIRES_PAGE_B)
 
-    def test_swap_commits_only_on_phase_zero(self):
-        """A swap landing on an odd field would transpose the A/B page roles for
-        the rest of the scene — invisible on a still, a color shift on motion."""
-        mem = self._armed_memory()
-        self._run_field(mem)  # phase -> 1
-        self.assertEqual(mem[FRAME_TRACKER_ADDR + FLICKER_TRACKER_OFF_PHASE], 1)
-        mem[FRAME_TRACKER_ADDR + FLICKER_TRACKER_OFF_READY] = 1
-        self._run_field(mem)  # phase -> 0, commits here
-        self.assertEqual(mem[0xDD00], DD00_BANK_2)
-        self.assertEqual(mem[0xD021], 0x05)
-        self.assertEqual(mem[FRAME_TRACKER_ADDR + FLICKER_TRACKER_OFF_READY], 0)
+class FlickerDispatcherTest(unittest.TestCase):
+    """A copy takes more than two fields, all of them inside one IRQ, so the
+    page has to keep turning from within the copy."""
 
-    def test_a_frame_armed_on_phase_zero_waits_a_field(self):
-        mem = self._armed_memory()
-        mem[FRAME_TRACKER_ADDR + FLICKER_TRACKER_OFF_READY] = 1
-        self._run_field(mem)  # lands on phase 1 — must NOT commit
-        self.assertEqual(mem[0xDD00], DD00_BANK_0)
-        self.assertEqual(mem[FRAME_TRACKER_ADDR + FLICKER_TRACKER_OFF_READY], 1)
-        self._run_field(mem)  # phase 0 — commits
-        self.assertEqual(mem[0xDD00], DD00_BANK_2)
+    def _each(self):
+        for profile, mhires, pump, load in itertools.product(
+            (_LONG, _SHORT, _LOSSY), (False, True), (False, True), (1.0, 2.0)
+        ):
+            name = f"{profile.name} {mhires=} {pump=} {load=}"
+            yield name, FlickerC64(profile, mhires=mhires, pump=pump, cpu_load=load)
 
-    def test_a_non_raster_irq_changes_nothing(self):
-        """CIA #1's jiffy also vectors through $0314."""
-        mem = self._armed_memory()
-        self._run_field(mem)
-        before = (mem[0xD018], mem[FRAME_TRACKER_ADDR + FLICKER_TRACKER_OFF_PHASE], mem[0xDD00])
-        self._run_field(mem, raster=False)
-        after = (mem[0xD018], mem[FRAME_TRACKER_ADDR + FLICKER_TRACKER_OFF_PHASE], mem[0xDD00])
-        self.assertEqual(before, after)
+    def test_the_page_turns_once_in_every_field_through_the_copies(self):
+        for name, c64 in self._each():
+            with self.subTest(name):
+                c64.run_fields(2)
+                for number in (1, 2):
+                    c64.stage(number)
+                    c64.run_fields(8)
+                fields = [at // _FIELD for at, _ in c64.turns]
+                self.assertEqual(fields, list(range(1, 19)))
+                self.assertEqual({page for _, page in c64.turns[::2]}, {D018_HIRES_PAGE_B})
+                self.assertEqual({page for _, page in c64.turns[1::2]}, {D018_HIRES_PAGE_A})
+                late = max(at % _FIELD for at, _ in c64.turns)
+                self.assertLess(late, _LINES_IN_VBLANK * _CYCLES_PER_LINE, "a turn hit the picture")
 
-    def test_every_branch_targets_the_kernal_chain(self):
-        targets, chain = exit_branches(FLICKER_SWAP_IRQ_HANDLER)
-        self.assertTrue(targets, "no branches found — the offsets test is vacuous")
-        for t in targets:
-            self.assertEqual(t, chain, f"branch to ${t:04X} misses the chain at ${chain:04X}")
+    def test_a_committed_frame_has_both_of_its_pages(self):
+        for name, c64 in self._each():
+            with self.subTest(name):
+                for number in (1, 2):
+                    c64.stage(number)
+                    c64.run_fields(8)
+                    self.assertEqual(c64.commits, number)
+                    self.assertEqual(c64.shown(), ({number}, {0x10 + number}, {0x20 + number}))
+
+    def test_an_irq_from_another_source_turns_nothing(self):
+        c64 = FlickerC64(_LONG, mhires=False, pump=False)
+        c64.mpu.pc = BANK_SWAP_IRQ_HANDLER_ADDR
+        while c64.mpu.pc != KERNAL.IRQ_HANDLER:
+            c64.mpu.step()
+        self.assertEqual(c64.turns, [])
 
 
 class FlickerComposeTest(unittest.TestCase):
@@ -583,14 +659,16 @@ class FlickerSetupWarningTest(unittest.TestCase):
             (MultiHiresDisplayMode, "c64cast.video.modes.mhires"),
         ):
             with self.subTest(mode=cls.name), self.assertLogs(logger, level="WARNING") as cm:
-                cls(flicker_tolerance="visible").setup(FakeAPI())
+                cls(flicker_tolerance="visible", use_reu_staged=True).setup(FakeAPI())
             self.assertIn("photosensitive-seizure band", cm.records[0].getMessage())
 
     def test_a_fusing_tier_warns_about_nothing(self):
         with self.assertNoLogs("c64cast.video.modes.hires", level="WARNING"):
-            HiresDisplayMode("normal", flicker_tolerance="clean").setup(FakeAPI())
+            HiresDisplayMode("normal", flicker_tolerance="clean", use_reu_staged=True).setup(
+                FakeAPI()
+            )
         with self.assertNoLogs("c64cast.video.modes.mhires", level="WARNING"):
-            MultiHiresDisplayMode(flicker_tolerance="clean").setup(FakeAPI())
+            MultiHiresDisplayMode(flicker_tolerance="clean", use_reu_staged=True).setup(FakeAPI())
 
 
 class FlickerPushTest(unittest.TestCase):
@@ -599,47 +677,56 @@ class FlickerPushTest(unittest.TestCase):
         # FlickerSetupWarningTest owns that assertion.
         self.enterContext(quiet_logging())
 
-    def test_setup_installs_the_flicker_handler_and_seeds_the_pages(self):
-        api = FakeAPI()
-        HiresDisplayMode("normal", flicker_tolerance=ALL_TIERS).setup(api)
-        handler = api.mem_files.get(f"{BANK_SWAP_IRQ_HANDLER_ADDR:04X}")
-        self.assertEqual(handler, FLICKER_SWAP_IRQ_HANDLER)
-        tracker = api.mem_files.get(f"{FRAME_TRACKER_ADDR:04X}")
-        assert tracker is not None, "no tracker was uploaded"
-        self.assertEqual(len(tracker), FLICKER_TRACKER_LEN)
-        self.assertEqual(tracker[FLICKER_TRACKER_OFF_D018], D018_HIRES_PAGE_A)
-        self.assertEqual(tracker[FLICKER_TRACKER_OFF_D018 + 1], D018_HIRES_PAGE_B)
-        self.assertEqual(tracker[FLICKER_TRACKER_OFF_READY], 0, "armed before a frame was staged")
+    def _modes(self):
+        for mode in (
+            HiresDisplayMode("normal", flicker_tolerance=ALL_TIERS, use_reu_staged=True),
+            MultiHiresDisplayMode(flicker_tolerance=ALL_TIERS, use_reu_staged=True),
+        ):
+            with self.subTest(mode=mode.name):
+                yield mode
 
-    def test_push_writes_both_pages_into_the_offscreen_bank(self):
-        api = FakeAPI()
-        mode = HiresDisplayMode("normal", flicker_tolerance=ALL_TIERS)
-        mode.setup(api)
-        api.regions.clear()
-        mode.push(api, mode.compose(gradient()))
-        written = set(api.regions)
-        self.assertIn(VIC_BANK_2.SCREEN, written)
-        self.assertIn(VIC_BANK_2.SCREEN_ALT, written)
-        self.assertIn(VIC_BANK_2.BITMAP, written)
+    def test_setup_installs_the_flicker_dispatcher(self):
+        for mode in self._modes():
+            for pump in (False, True):
+                mode.audio_reu_pump_active = pump
+                api = FakeAPI()
+                mode.setup(api)
+                self.assertEqual(
+                    api.mem_files[f"{BANK_SWAP_IRQ_HANDLER_ADDR:04X}"],
+                    bank_swap_irq_handler(
+                        api.profile,
+                        mhires=mode.name == "mhires",
+                        pump=pump,
+                        flicker=True,
+                    ),
+                )
 
-    def test_each_page_gets_its_own_delta_region(self):
-        """Sharing an ID would make every frame look fully dirty on both, since
-        the pages differ by construction — that difference IS the blend."""
-        api = FakeAPI()
-        mode = HiresDisplayMode("normal", flicker_tolerance=ALL_TIERS)
-        mode.setup(api)
-        api.ops.clear()
-        mode.push(api, mode.compose(gradient()))
-        ids = [op[3] for op in api.ops if op[0] == "write_region"]
-        self.assertIn(RegionID.SCREEN_BANK2, ids)
-        self.assertIn(RegionID.SCREEN_ALT_BANK2, ids)
-        self.assertEqual(len(ids), len(set(ids)), "a region id was reused within one push")
+    def test_setup_blanks_the_second_page_of_both_banks(self):
+        for mode in self._modes():
+            api = FakeAPI()
+            mode.setup(api)
+            for bank in (VIC_BANK_0, VIC_BANK_2):
+                self.assertEqual(api.mem_files[f"{bank.SCREEN_ALT:04X}"], bytes(1000))
+
+    def test_push_stages_the_second_page_behind_the_first(self):
+        for mode in self._modes():
+            api = FakeAPI()
+            mode.setup(api)
+            staged = {}
+            api.reu_write = staged.__setitem__  # type: ignore[method-assign]
+            buffers = cast(FlickerComposeBuffers, mode.compose(gradient()))
+            mode.push(api, buffers)
+            self.assertNotEqual(buffers["screen"].tobytes(), buffers["screen_b"].tobytes())
+            self.assertEqual(
+                staged[REU_VIDEO_BITMAP_SCREEN_BASE],
+                buffers["screen"].tobytes() + buffers["screen_b"].tobytes(),
+            )
 
     def test_cycling_to_an_edges_style_keeps_both_pages_in_step(self):
         """The handler alternates whatever the two pages hold, so an armed
         scene cycled onto a 2-color style owes push() a real copy in page B."""
         api = FakeAPI()
-        mode = HiresDisplayMode("normal", flicker_tolerance=ALL_TIERS)
+        mode = HiresDisplayMode("normal", flicker_tolerance=ALL_TIERS, use_reu_staged=True)
         mode.setup(api)
         for style in ("edges", "edges_inverted"):
             with self.subTest(style=style):
@@ -650,54 +737,116 @@ class FlickerPushTest(unittest.TestCase):
                 page_b = cast(FlickerComposeBuffers, buffers)["screen_b"]
                 np.testing.assert_array_equal(page_b, buffers["screen"])
 
-    def test_teardown_restores_d018(self):
-        """Nothing else re-asserts it, so a following char scene would read its
-        matrix from the $0C00 offset."""
-        api = FakeAPI()
-        mode = HiresDisplayMode("normal", flicker_tolerance=ALL_TIERS)
-        mode.setup(api)
-        api.memories.clear()
-        mode.teardown(api)
-        self.assertEqual(api.memories.get("D018"), "14")
+    def test_teardown_leaves_the_first_bitmap_page_on_screen(self):
+        """The VIC draws the bitmap until the next scene writes $D011."""
+        for mode in self._modes():
+            api = FakeAPI()
+            mode.setup(api)
+            api.memories.clear()
+            mode.teardown(api)
+            self.assertEqual(api.memories.get("D018"), "18")
 
 
 class FlickerResolveTest(unittest.TestCase):
+    def _resolve(self, setting, display, **gates):
+        return resolve_flicker_tolerance(setting, display, **{"use_reu_staged": True, **gates})
+
     def test_opt_in(self):
-        self.assertEqual("off", resolve_flicker_tolerance("off", "hires"))
-        self.assertEqual("clean", resolve_flicker_tolerance("clean", "hires"))
+        self.assertEqual("off", self._resolve("off", "hires"))
+        self.assertEqual("clean", self._resolve("clean", "hires"))
 
     def test_the_two_bitmap_modes_only(self):
         """A mode blends only if its per-cell color lives in the screen matrix,
         which is the one thing the field flip re-points."""
-        self.assertEqual("clean", resolve_flicker_tolerance("clean", "mhires"))
-        self.assertEqual("off", resolve_flicker_tolerance("clean", "mcm"))
-        self.assertEqual("off", resolve_flicker_tolerance("clean", "petscii"))
-        self.assertEqual("off", resolve_flicker_tolerance("clean", "hires_edges"))
+        self.assertEqual("clean", self._resolve("clean", "mhires"))
+        self.assertEqual("off", self._resolve("clean", "mcm"))
+        self.assertEqual("off", self._resolve("clean", "petscii"))
+        self.assertEqual("off", self._resolve("clean", "hires_edges"))
 
     def test_refused_when_a_buffer_overlay_owns_the_second_page(self):
-        self.assertEqual(
-            "off", resolve_flicker_tolerance("clean", "hires", has_buffer_overlays=True)
-        )
+        self.assertEqual("off", self._resolve("clean", "hires", has_buffer_overlays=True))
 
-    def test_refused_while_the_reu_pump_owns_the_irq_vector(self):
-        self.assertEqual(
-            "off", resolve_flicker_tolerance("clean", "hires", audio_reu_pump_active=True)
-        )
+    def test_refused_without_reu_staging(self):
+        self.assertEqual("off", self._resolve("clean", "hires", use_reu_staged=False))
 
-    def test_a_plain_hires_scene_actually_gets_a_blend_table(self):
-        """End-to-end through the factory, because the gate agreeing in
-        isolation proves nothing about what the caller hands it."""
+
+class FlickerSceneTest(unittest.TestCase):
+    """End-to-end through the factory, because the gate agreeing in isolation
+    proves nothing about what the caller hands it."""
+
+    def _build(self, *, reu_available, display="hires", **cfg_sections) -> Any:
         from c64cast.app.config import Config, SceneCfg
-        from c64cast.app.scene_factory import _display_mode_for_scene
+        from c64cast.app.scene_factory import build_scene
 
         cfg = Config()
         cfg.color.flicker_tolerance = "clean"
-        scene = SceneCfg(type="slideshow", display="hires")
-        mode = _display_mode_for_scene("hires", scene, cfg)
-        assert isinstance(mode, HiresDisplayMode)
-        self.assertIsNotNone(mode._blend_table)
-        self.assertFalse(mode.use_reu_staged)
-        self.assertFalse(mode.double_buffer)
+        for section, values in cfg_sections.items():
+            for name, value in values.items():
+                setattr(getattr(cfg, section), name, value)
+        scene = SceneCfg(type="generative", source="plasma", display=display)
+        return build_scene(
+            scene, cfg, cast(C64Backend, FakeAPI()), None, None, reu_available=reu_available
+        ).display_mode
+
+    def test_a_scene_blends_on_a_machine_that_stages(self):
+        for display in ("hires", "mhires"):
+            for pump in (False, True):
+                with self.subTest(display=display, pump=pump):
+                    with self.assertNoLogs("c64cast.app.scene_factory", "WARNING"):
+                        mode = self._build(
+                            reu_available=True, display=display, audio={"use_reu_pump": pump}
+                        )
+                    self.assertIsNotNone(mode._blend_table)
+                    self.assertTrue(mode.use_reu_staged)
+
+    def test_a_scene_that_cannot_stage_says_so_and_does_not_blend(self):
+        for name, gates in (
+            ("no REU", {"reu_available": False}),
+            ("staging off", {"reu_available": True, "video": {"use_reu_staged": False}}),
+        ):
+            with self.subTest(name):
+                with self.assertLogs("c64cast.app.scene_factory", "WARNING") as logs:
+                    mode = self._build(**gates)
+                self.assertIn("flicker_tolerance = 'clean' is ignored", logs.output[0])
+                self.assertIsNone(mode._blend_table)
+
+    def test_a_display_that_never_blends_is_not_warned_about(self):
+        with self.assertNoLogs("c64cast.app.scene_factory", "WARNING"):
+            self._build(reu_available=False, display="petscii")
+
+    def _warnings(self, **scene) -> list[str]:
+        """What building the scene says of its blend, on a machine with no REU."""
+        from c64cast.app import scene_factory
+        from c64cast.app.config import Config, SceneCfg
+
+        cfg = Config()
+        cfg.color.flicker_tolerance = "clean"
+        ctx = scene_factory._SceneBuildContext(
+            s=SceneCfg(**scene),
+            cfg=cfg,
+            api=cast(C64Backend, FakeAPI()),
+            audio=None,
+            source=None,
+            is_ensemble=False,
+            reu_available=False,
+            sampler_available=False,
+        )
+        with mock.patch.object(scene_factory.log, "warning") as warning:
+            scene_factory._warn_if_flicker_is_dropped(ctx)
+        return [call.args[0] for call in warning.call_args_list]
+
+    def test_a_scene_an_reu_would_not_help_is_not_warned_about(self):
+        plasma = {"type": "generative", "source": "plasma", "display": "hires"}
+        for name, scene in (
+            ("a SID tune owns $0314", {**plasma, "audio_source": "sid"}),
+            ("a text overlay owns the second page", {**plasma, "overlays": [{"type": "clock"}]}),
+            ("the scene draws its own display", {"type": "midi", "display": "hires"}),
+        ):
+            with self.subTest(name):
+                self.assertEqual(self._warnings(**scene), [])
+
+    def test_a_random_slideshow_is_warned_about_once(self):
+        self.assertEqual(len(self._warnings(type="slideshow", display="random")), 1)
 
 
 class MHiresFlickerSlotTest(unittest.TestCase):
@@ -830,17 +979,6 @@ class MHiresFlickerPushTest(unittest.TestCase):
     def setUp(self):
         self.enterContext(quiet_logging())
 
-    def test_push_writes_both_pages_the_bitmap_and_the_shared_color_ram(self):
-        api = FakeAPI()
-        mode = MultiHiresDisplayMode(flicker_tolerance=ALL_TIERS)
-        mode.frame_target_size = (160, 200)
-        mode.setup(api)
-        api.regions.clear()
-        mode.push(api, mode.compose(gradient()))
-        written = set(api.regions)
-        for addr in (VIC_BANK_2.SCREEN, VIC_BANK_2.SCREEN_ALT, VIC_BANK_2.BITMAP, 0xD800):
-            self.assertIn(addr, written)
-
     def test_a_forced_palette_arriving_mid_scene_keeps_composing(self):
         """A live scene's rolling force_palette bakes its first map seconds in,
         which swaps the widened entry space for the 16 colors between frames."""
@@ -853,209 +991,68 @@ class MHiresFlickerPushTest(unittest.TestCase):
         mode.set_color_map(None)
         mode.compose(gradient())
 
-    def test_teardown_restores_d018(self):
-        api = FakeAPI()
-        mode = MultiHiresDisplayMode(flicker_tolerance=ALL_TIERS)
-        mode.setup(api)
-        api.memories.clear()
-        mode.teardown(api)
-        self.assertEqual(api.memories.get("D018"), "14")
-
 
 class FlickerMirrorTest(unittest.TestCase):
     """The mirror shows the fused blend, which no capture of the real display
     can do — see caveats.md."""
 
-    def _base_flicker_fb(self, d016: int):
-        """The handler/tracker/mode-register setup every armed framebuffer in
-        this class needs, shared so hires and mhires don't each hand-roll it."""
-        from c64cast.hw.c64 import VIC
+    def setUp(self):
+        self.enterContext(quiet_logging())
 
-        fb = Framebuffer()
-        fb.on_write(VIC.D011_CONTROL_1, bytes([0x3B]))
-        fb.on_write(VIC.D016_CONTROL_2, bytes([d016]))
-        fb.on_write(BANK_SWAP_IRQ_HANDLER_ADDR, FLICKER_SWAP_IRQ_HANDLER)
-        fb.on_write(FRAME_TRACKER_ADDR + FLICKER_TRACKER_OFF_D018, bytes([0x18, 0x38]))
-        return fb
+    def _pushed(self, mode, page_a: int, page_b: int, *, bitmap: int, color: int = 0):
+        """What the mirror shows of one frame pushed through `mode`, the same
+        byte in every cell."""
+        api = RenderBackend()
+        mirror = Framebuffer()
+        api.add_write_listener(mirror.on_write)
+        api.add_reu_write_listener(mirror.on_reu_write)
+        mode.setup(api)
+        fill = {"bitmap": (8000, bitmap), "screen": (1000, page_a), "screen_b": (1000, page_b)}
+        buffers = {k: np.full(n, v, np.uint8) for k, (n, v) in fill.items()}
+        buffers |= {"color": np.full(1000, color, np.uint8), "bg": 0}
+        mode.push(api, buffers)
+        return mirror, api
 
-    def _armed_framebuffer(self, page_a: int, page_b: int):
-        from c64cast.hw.c64 import SCREEN
-
-        fb = self._base_flicker_fb(0x08)
-        fb.on_write(SCREEN.BITMAP, bytes([0xFF]) * 8000)  # every pixel foreground
-        fb.on_write(VIC_BANK_0.SCREEN, bytes([page_a]) * 1000)
-        fb.on_write(VIC_BANK_0.SCREEN_ALT, bytes([page_b]) * 1000)
-        return fb
-
-    def test_detects_the_second_page_only_when_the_vector_is_hooked(self):
-        fb = self._armed_framebuffer(0x10, 0x01)
-        self.assertIsNone(
-            fb._flicker_page_b(bytes(fb.ram), VIC_BANK_0.BASE), "detected before $0314 was hooked"
-        )
-        fb.on_write(
-            VECTORS.IRQ,
-            bytes([BANK_SWAP_IRQ_HANDLER_ADDR & 0xFF, BANK_SWAP_IRQ_HANDLER_ADDR >> 8]),
-        )
-        self.assertEqual(fb._flicker_page_b(bytes(fb.ram), VIC_BANK_0.BASE), VIC_BANK_0.SCREEN_ALT)
-
-    def test_stops_detecting_after_teardown_unhooks_the_vector(self):
-        """Teardown leaves the handler and tracker in RAM, so the page bytes
-        alone would keep reporting a blend into the next scene."""
-        fb = self._armed_framebuffer(0x10, 0x01)
-        fb.on_write(
-            VECTORS.IRQ,
-            bytes([BANK_SWAP_IRQ_HANDLER_ADDR & 0xFF, BANK_SWAP_IRQ_HANDLER_ADDR >> 8]),
-        )
-        fb.on_write(VECTORS.IRQ, bytes([0x31, 0xEA]))
-        self.assertIsNone(fb._flicker_page_b(bytes(fb.ram), VIC_BANK_0.BASE))
-
-    def test_page_b_is_bank_relative(self):
-        """The tracker's pending-bank byte, not a hardcoded bank 0, decides
-        which bank's page B the mirror reads — see _vic_bank_base."""
-        from c64cast.video.modes_irq import DD00_BANK_2, FLICKER_TRACKER_OFF_BANK
-
-        fb = self._armed_framebuffer(0x10, 0x01)
-        fb.on_write(
-            VECTORS.IRQ,
-            bytes([BANK_SWAP_IRQ_HANDLER_ADDR & 0xFF, BANK_SWAP_IRQ_HANDLER_ADDR >> 8]),
-        )
-        fb.on_write(FRAME_TRACKER_ADDR + FLICKER_TRACKER_OFF_BANK, bytes([DD00_BANK_2]))
-        self.assertEqual(fb._flicker_page_b(bytes(fb.ram), VIC_BANK_2.BASE), VIC_BANK_2.SCREEN_ALT)
-
-    def test_render_follows_the_swap_to_bank_2(self):
-        """The bank swap that makes host-DMA double-buffering tear-free is a
-        C64-side ``STA $DD00`` inside the raster IRQ — the host never issues
-        that write, so a mirror that always read bank 0 would show whatever
-        was last pushed there, stale by one push, on every frame the real
-        swap has moved to bank 2. Rendering has to follow the tracker's own
-        pending-bank byte instead (see _vic_bank_base)."""
-        from c64cast.hw.c64 import SCREEN
-        from c64cast.video.modes_irq import DD00_BANK_2, FLICKER_TRACKER_OFF_BANK
-
-        fb = self._base_flicker_fb(0x08)
-        fb.on_write(
-            VECTORS.IRQ,
-            bytes([BANK_SWAP_IRQ_HANDLER_ADDR & 0xFF, BANK_SWAP_IRQ_HANDLER_ADDR >> 8]),
-        )
-        # Stale bank-0 content from an earlier push — should NOT be shown.
-        fb.on_write(SCREEN.BITMAP, bytes([0x00]) * 8000)
-        fb.on_write(VIC_BANK_0.SCREEN, bytes([0x00]) * 1000)
-        fb.on_write(VIC_BANK_0.SCREEN_ALT, bytes([0x00]) * 1000)
-        # The live frame: bank 2, every pixel foreground, white-on-black.
-        fb.on_write(VIC_BANK_2.BITMAP, bytes([0xFF]) * 8000)
-        fb.on_write(VIC_BANK_2.SCREEN, bytes([0x10]) * 1000)
-        fb.on_write(VIC_BANK_2.SCREEN_ALT, bytes([0x10]) * 1000)
-        fb.on_write(FRAME_TRACKER_ADDR + FLICKER_TRACKER_OFF_BANK, bytes([DD00_BANK_2]))
-        # White fused with itself, off by a rounding count from the sRGB/linear
-        # round trip. The point is that it is white/bank-2 at all, not stale
-        # black/bank-0.
-        pixel = fb.render()[100, 160]
-        self.assertTrue(np.all(pixel >= 254), f"expected near-white (bank 2), got {pixel}")
-
-    def test_renders_the_fused_color_in_linear_light(self):
-        # page A white-on-black, page B black-on-white → fuses to mid grey.
-        fb = self._armed_framebuffer(0x10, 0x01)
-        fb.on_write(
-            VECTORS.IRQ,
-            bytes([BANK_SWAP_IRQ_HANDLER_ADDR & 0xFF, BANK_SWAP_IRQ_HANDLER_ADDR >> 8]),
-        )
-        pixel = fb.render()[100, 160]
+    def _assert_mid_grey(self, pixel):
         self.assertTrue(
             np.all(pixel > 180) and np.all(pixel < 200),
             f"expected the linear-light fusion of black and white, got {pixel}",
         )
 
-    def test_falls_back_to_page_a_with_no_flicker(self):
-        fb = self._armed_framebuffer(0x10, 0x01)
-        np.testing.assert_array_equal(fb.render()[100, 160], [255, 255, 255])
+    def _hires(self, **kwargs):
+        return HiresDisplayMode("normal", use_reu_staged=True, **kwargs)
 
-    def _armed_mhires(self, bitmap_byte: int, page_a: int, page_b: int, color: int):
-        from c64cast.hw.c64 import SCREEN, VIC
+    def _mhires(self):
+        return MultiHiresDisplayMode(use_reu_staged=True, flicker_tolerance=ALL_TIERS)
 
-        fb = self._base_flicker_fb(0x18)  # bitmap + multicolor
-        fb.on_write(VIC.D021_BG0, bytes([0x00]))
-        fb.on_write(SCREEN.BITMAP, bytes([bitmap_byte]) * 8000)
-        fb.on_write(VIC_BANK_0.SCREEN, bytes([page_a]) * 1000)
-        fb.on_write(VIC_BANK_0.SCREEN_ALT, bytes([page_b]) * 1000)
-        fb.on_write(SCREEN.COLOR_RAM, bytes([color]) * 1000)
-        fb.on_write(
-            VECTORS.IRQ,
-            bytes([BANK_SWAP_IRQ_HANDLER_ADDR & 0xFF, BANK_SWAP_IRQ_HANDLER_ADDR >> 8]),
-        )
-        return fb
+    def test_hires_fuses_the_two_pages_in_linear_light(self):
+        # White only on page B, so a page that never arrives leaves black.
+        mirror, _ = self._pushed(self._hires(flicker_tolerance=ALL_TIERS), 0x01, 0x10, bitmap=0xFF)
+        self._assert_mid_grey(mirror.render()[100, 160])
+
+    def test_without_flicker_only_the_first_page_shows(self):
+        mirror, _ = self._pushed(self._hires(), 0x10, 0x01, bitmap=0xFF)
+        np.testing.assert_array_equal(mirror.render()[100, 160], [255, 255, 255])
+
+    def test_the_fusion_ends_with_the_scene(self):
+        """Teardown leaves the handler in RAM, so the handler bytes alone
+        would keep reporting a blend into the next scene."""
+        mode = self._hires(flicker_tolerance=ALL_TIERS)
+        mirror, api = self._pushed(mode, 0x10, 0x01, bitmap=0xFF)
+        self.assertIsNotNone(mirror._flicker_page_b(bytes(mirror.ram)))
+        mode.teardown(api)
+        self.assertIsNone(mirror._flicker_page_b(bytes(mirror.ram)))
 
     def test_mhires_fuses_c1_across_the_two_pages(self):
-        # %01 everywhere; c1 is white on page A and black on page B.
-        fb = self._armed_mhires(0x55, page_a=0x10, page_b=0x00, color=0x02)
-        pixel = fb.render()[100, 160]
-        self.assertTrue(
-            np.all(pixel > 180) and np.all(pixel < 200),
-            f"expected the linear-light fusion of black and white, got {pixel}",
-        )
+        # %01 everywhere; c1 is black on page A and white on page B.
+        mirror, _ = self._pushed(self._mhires(), 0x00, 0x10, bitmap=0x55, color=2)
+        self._assert_mid_grey(mirror.render()[100, 160])
 
     def test_mhires_leaves_color_ram_unfused(self):
         """c3 is the un-banked $D800: both fields read the one value, so the
         mirror must show it as the solid color it is."""
-        fb = self._armed_mhires(0xFF, page_a=0x10, page_b=0x00, color=0x02)
-        np.testing.assert_array_equal(fb.render()[100, 160], palette.C64_PALETTE_BGR[2])
-
-
-class D018HiresPageATest(unittest.TestCase):
-    """`D018_HIRES_PAGE_A` is reached by two paths inside one hires `setup()`:
-    the mode engages it into `$D018`, and the flicker tracker's page-A slot is
-    seeded from it. Every other assertion in this file imports the constant it
-    compares against, so setting `D018_HIRES_PAGE_A = 0x58` left the whole
-    suite green while the swap handler installed a page the engage had never
-    pointed at — a relocated matrix on every other field.
-
-    This is the independent half, in two forms that do not compare the
-    constant to itself: the literal byte a real engage leaves in `$D018`, and
-    the page pair decoded back into the bank offsets `VIC_BANK_0` names.
-    """
-
-    def setUp(self):
-        # setup() with no flicker tolerance emits no warning; the flicker case
-        # below is the one FlickerSetupWarningTest owns the assertion for.
-        self.enterContext(quiet_logging())
-
-    def test_a_hires_engage_leaves_the_vic_on_page_a(self):
-        api = FakeAPI()
-        HiresDisplayMode("normal").setup(api)
-        self.assertEqual(api.memories["D018"], "18")
-
-    def test_an_mhires_engage_leaves_the_vic_on_page_a(self):
-        api = FakeAPI()
-        MultiHiresDisplayMode().setup(api)
-        self.assertEqual(api.memories["D018"], "18")
-
-    def test_the_scope_engages_the_same_page(self):
-        # The scope relocates its bank but not its sub-bank offsets, so the
-        # byte it engages is the display modes' — it used to keep its own copy.
-        from c64cast.sid.midi_scene import MidiScene
-
-        api = FakeAPI()
-        MidiScene(api, None)._apply_vic_hires_bank()
-        self.assertEqual(api.memories["D018"], "18")
-
-    def test_the_flicker_tracker_seeds_the_page_the_engage_installed(self):
-        api = FakeAPI()
-        HiresDisplayMode("normal", flicker_tolerance=ALL_TIERS).setup(api)
-        tracker = api.mem_files[f"{FRAME_TRACKER_ADDR:04X}"]
-        self.assertEqual(tracker[FLICKER_TRACKER_OFF_D018], 0x18)
-        self.assertEqual(tracker[FLICKER_TRACKER_OFF_D018 + 1], 0x38)
-
-    def test_the_page_pair_decodes_to_the_bank_offsets_it_claims(self):
-        # $D018 bits 7-4 are the matrix offset in units of $0400 and bit 3 puts
-        # the bitmap at bank+$2000. Derived from VIC_BANK_0's own addresses, so
-        # this holds a wrong constant to the layout rather than to itself.
-        for value, screen in (
-            (D018_HIRES_PAGE_A, VIC_BANK_0.SCREEN),
-            (D018_HIRES_PAGE_B, VIC_BANK_0.SCREEN_ALT),
-        ):
-            with self.subTest(d018=value):
-                self.assertEqual((value >> 4) * 0x0400, screen - VIC_BANK_0.BASE)
-                self.assertEqual(value & 0x08, 0x08, "bitmap must sit at bank+$2000")
-        self.assertEqual(VIC_BANK_0.BITMAP - VIC_BANK_0.BASE, 0x2000)
+        mirror, _ = self._pushed(self._mhires(), 0x10, 0x00, bitmap=0xFF, color=2)
+        np.testing.assert_array_equal(mirror.render()[100, 160], palette.C64_PALETTE_BGR[2])
 
 
 if __name__ == "__main__":

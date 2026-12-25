@@ -204,6 +204,17 @@ class BitmapEngageFlashTest(unittest.TestCase):
         self.assertLess(idx("D018"), idx("D011"), "$D018 set after the bitmap flip")
         self.assertLess(idx("D016"), idx("D011"), "$D016 set after the bitmap flip")
 
+    def test_a_relocated_bank_is_cleared_before_the_vic_looks_at_it(self):
+        from c64cast.sid.midi_scene import MidiScene
+
+        api = FakeAPI()
+        scene = MidiScene(api, None)
+        scene._screen_base, scene._bitmap_base, scene._dd00 = 0x8400, 0xA000, 0x95
+        scene._apply_vic_hires_bank()
+        bank = api.ops.index(("write_memory", "DD00", "95"))
+        cleared = {op[1] for op in api.ops[:bank] if op[0] == "write_region"}
+        self.assertLessEqual({0x8400, 0xA000}, cleared)
+
 
 class BitmapDeterminismTest(unittest.TestCase):
     """Same frame through two fresh instances → identical bytes (catches state

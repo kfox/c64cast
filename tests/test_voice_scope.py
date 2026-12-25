@@ -20,7 +20,8 @@ from typing import cast
 import numpy as np
 from _fakes import FakeAPI
 
-from c64cast.hw.c64 import D018_HIRES_PAGE_A, VIC, RegionID
+from c64cast.hw.backend import C64Backend
+from c64cast.hw.c64 import RegionID
 from c64cast.scenes.bitmap_text import ascii_to_screen_code
 from c64cast.sid.sidemu import ACCUMULATOR_RANGE, WAVE_TRIANGLE, Voice
 from c64cast.sid.voice_scope import (
@@ -424,34 +425,25 @@ class PaintInfoRowsTest(unittest.TestCase):
             r._build_meta_line()
 
 
-class D018CharDefaultTest(unittest.TestCase):
-    """`VIC.D018_CHAR_DEFAULT` is what all three scope scenes hand the next scene at
-    teardown, and its whole claim is that it equals what a char mode engages.
+class CharModeEngageTest(unittest.TestCase):
+    """A bitmap scene hands $D018 on pointing at its bitmap, so every char mode
+    has to point it at its own matrix and charset."""
 
-    Each scene's teardown test asserts the byte it *wrote*, so on its own it can
-    only ever compare the constant to itself: setting `VIC.D018_CHAR_DEFAULT = 0x18`
-    — the exact regression the CHANGELOG records as fixed — left all three green.
-    This is the independent half: it drives a real char-mode engage from another
-    module and asserts the **literal** byte the VIC is left holding there. That
-    engage now writes `VIC.D018_CHAR_DEFAULT` too, so phrasing the assertion in
-    terms of the constant would make this half circular as well — `0x04`, matrix
-    at bank+$0000, passes such an assertion.
-    """
-
-    def test_matches_what_a_char_mode_engage_writes(self):
-        from c64cast.hw.backend import C64Backend
+    def test_every_char_mode_sets_its_own_pointer(self):
         from c64cast.video.modes.blank import BlankDisplayMode
+        from c64cast.video.modes.mcm import MCMDisplayMode
+        from c64cast.video.modes.petscii import PETSCIIDisplayMode
 
-        api = FakeAPI()
-        BlankDisplayMode().setup(cast(C64Backend, api))
-        self.assertEqual(api.memories["D018"], "14")
-
-    def test_is_not_the_scope_s_own_bitmap_layout(self):
-        # The teardown these constants serve moves the matrix pointer off the
-        # scope's layout, so equal values would make it a no-op.
-        self.assertNotEqual(VIC.D018_CHAR_DEFAULT, D018_HIRES_PAGE_A)
-        # $D018 bit 3 selects the bitmap at bank+$2000; a char mode has it clear.
-        self.assertEqual(VIC.D018_CHAR_DEFAULT & 0x08, 0)
+        for mode, pointer in (
+            (BlankDisplayMode(), "14"),
+            (PETSCIIDisplayMode(), "14"),
+            (MCMDisplayMode(), "1c"),
+        ):
+            with self.subTest(mode=type(mode).__name__):
+                api = FakeAPI()
+                api.memories["D018"] = "18"
+                mode.setup(cast(C64Backend, api))
+                self.assertEqual(api.memories["D018"].lower(), pointer)
 
 
 if __name__ == "__main__":

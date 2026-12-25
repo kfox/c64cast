@@ -31,7 +31,11 @@ def _modes():
         ("mhires reu", lambda: MultiHiresDisplayMode(use_reu_staged=True), False),
         ("hires page flip", lambda: HiresDisplayMode(double_buffer=True), True),
         ("mhires page flip", lambda: MultiHiresDisplayMode(double_buffer=True), True),
-        ("flicker", lambda: HiresDisplayMode("normal", flicker_tolerance="visible"), True),
+        (
+            "flicker",
+            lambda: HiresDisplayMode("normal", flicker_tolerance="visible", use_reu_staged=True),
+            True,
+        ),
     )
 
 

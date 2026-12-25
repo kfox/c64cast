@@ -191,15 +191,14 @@ _REGIONS: tuple[Region, ...] = (
             mi.BANK_SWAP_CHUNKED_PLUS_AUDIO_IRQ_HANDLER,
             mi.MHIRES_BANK_SWAP_CHUNKED_PLUS_AUDIO_IRQ_HANDLER,
             *(
-                mi.bank_swap_irq_handler(profile, mhires=mhires, pump=pump)
+                mi.bank_swap_irq_handler(profile, mhires=mhires, pump=pump, flicker=flicker)
                 for profile in (_SHORT_CHUNKS, TEENSYROM_PROFILE)
                 for mhires in (False, True)
                 for pump in (False, True)
+                for flicker in (False, True)
             ),
             mi.HOSTDMA_SWAP_IRQ_HANDLER,
-            mi.FLICKER_SWAP_IRQ_HANDLER,
             mi.HOSTDMA_SWAP_REPORTING_IRQ_HANDLER,
-            mi.FLICKER_SWAP_REPORTING_IRQ_HANDLER,
             mi.KAWARI_HIRES_FLIP_IRQ_HANDLER,
             *(code.handler for code in _KAWARI_DELTA_CODE),
         ),
@@ -220,7 +219,6 @@ _REGIONS: tuple[Region, ...] = (
             mi.FRAME_TRACKER_LEN,
             mi.MHIRES_FRAME_TRACKER_LEN,
             mi.HOSTDMA_TRACKER_LEN,
-            mi.FLICKER_TRACKER_LEN,
             mi.KAWARI_DELTA_TRACKER_LEN,
         ),
         f"{_MI}:FRAME_TRACKER_ADDR",

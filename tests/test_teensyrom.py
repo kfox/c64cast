@@ -2674,6 +2674,14 @@ class ReuBackendTest(unittest.TestCase):
         b.reu_write(0xE10000, b"\x01" * 16)
         self.assertEqual(self._headers(bytes(t.sent)), [(0x010000, 16)])
 
+    def test_reu_listeners_get_the_offset_before_the_fold(self):
+        b, t = self._backend()
+        seen: list[tuple[int, bytes]] = []
+        b.add_reu_write_listener(lambda a, d: seen.append((a, bytes(d))))
+        _queue_reu_write_acks(t)
+        b.reu_write(0xE10000, b"\x01" * 16)
+        self.assertEqual(seen, [(0xE10000, b"\x01" * 16)])
+
     def test_write_across_the_end_wraps_to_offset_zero(self):
         b, t = self._backend()
         _queue_reu_write_acks(t)
