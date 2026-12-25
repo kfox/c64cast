@@ -787,7 +787,7 @@ Every frame-bearing scene draws it via `Scene._add_text`, which `_render_with_ov
 
 **Text rendering.** Both `_annotate_osd` and `_annotate_frame_number` render through the shared `_blit_c64_text` compositor, which paints from the real C64 character ROM — `bitmap_text.glyphs_to_mask` over `load_glyphs()`, i.e. the uppercase charset [`char_rom.py`](hardware-io.md#char_rompy--reading-the-character-rom-off-the-machine) resolves (with its builtin-charset fallback) — instead of a Hershey vector font.
 
-The 8×8 glyph cells are integer nearest-neighbor upscaled so the block spans a fixed fraction of frame width (0.55 for frame numbers, 0.85 for OSD), which keeps the authentic blocky pixel edges through the downscale to C64 output. White glyphs over a `cv2.dilate` black halo read on any background.
+The 8×8 glyph cells are integer nearest-neighbor upscaled so the block spans about a fixed fraction of frame width (0.55 for frame numbers, 0.85 for OSD), or less for a short text, whose height stops at about `_MAX_TEXT_HEIGHT_FRAC` of the frame's. Whole-number scaling keeps the authentic blocky pixel edges through the downscale to C64 output. White glyphs over a `cv2.dilate` black halo read on any background.
 
 `bitmap_text.ascii_to_screen_code` special-cases `_` to screen code `0x6F`, the low horizontal-line graphics glyph, instead of the raw-mapping `0x1F` (← arrow). The C64 charset has no true ASCII underscore and `0x6F` is the closest visual match, so identifier text like `auto_fit_strength` reads correctly. This benefits every `ascii_to_screen_code` consumer, not just these overlays.
 
