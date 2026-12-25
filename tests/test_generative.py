@@ -2720,8 +2720,8 @@ class ExactSeekTest(unittest.TestCase):
         seen: list[int] = []
         enqueue = AVFileSource._enqueue_frame
 
-        def enqueue_then_look(src: AVFileSource, pts: float, img: np.ndarray) -> bool:
-            queued = enqueue(src, pts, img)
+        def enqueue_then_look(src: AVFileSource, *args: Any, **kwargs: Any) -> bool:
+            queued = enqueue(src, *args, **kwargs)
             shown = src.current_frame(0.0)
             if not seen and shown is not None:
                 seen.append(frame_index(shown))

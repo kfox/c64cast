@@ -403,6 +403,18 @@ The layout fact `paint_text_row` is built on: a hires cell is 8 consecutive bitm
 
 `ascii_to_screen_code` maps into the uppercase set: `A-Z` fold to `$01-$1A`, `@` to `$00`, and `$20-$3F` passes through (space, digits, and most punctuation are identical between ASCII and screen codes). Anything the charset can't represent becomes a blank `$20` rather than passing through as a graphics glyph that would read as noise; `_` is special-cased to `$6F` — [the underscore story](control.md#the-osd), which benefits every consumer, not just the overlays that motivated it.
 
+## `display_move.py` — changing a running scene's display mode
+
+`Scene.move_to_display(mode)` shows the rest of a scene in another mode, called between frames. Nothing in the program calls it yet. `move_display` does the machine's side: tear the old mode down, set the new one up, and carry the sound across. The scene then takes the new mode's DAC pacing and `_display_changed` adjusts whatever the scene type sized or tuned for the old one.
+
+**Only the REU pump stops for it.** The host-fed ring and the sampler share nothing with a display mode, so their sound runs on through the switch. The pump shares `$0314`, its `$C100` entry and its `$C180` body with the merged dispatchers: a staged mode's setup puts stubs over both, and its teardown gives `$0314` back to the kernal. So the pump is [paused in place](audio.md#pause_output--resume_output--stopping-in-place), and `AudioStreamer.rehook_reu_pump` writes it back once the new mode is up, in the order that is safe with CIA #1 ticking: the body with its first byte still an RTS, the entry under a CIA #1 mask, the rate, then `$0314` unless a dispatcher owns it. The resume that turns the RTS back into code comes last. The trackers at `$C200` keep the pump's place and are not written, so the sound carries on from the byte it stopped at.
+
+**The rates that stay.** The DAC keeps the rate it was started at, since its curve, its ring and everything queued were made for it. A streamed soundtrack's chunk only ever goes down (bitmap modes take the short one): its trackers need not be a multiple of a larger one, and the copy that reaches the end of the `$4000` ring would run on past it.
+
+**Failure ends whole.** Every pump write is confirmed. A setup that raises or loses a write is tried `SETUP_TRIES` times, with a teardown between, and then the old mode is set up again and `move_display` returns False. A pump that cannot be parked or put back is taken off the machine (`silence_pump`) and the scene plays on silent in the old mode, a streamed soundtrack's clock on the wall's: half a hook would run whatever `$C100` then holds on every keyboard tick. `LinkError` is raised only when neither mode came up. Teardown asks `hooks_irq` before it chases a leaked raster handler, because in a scene with a SID tune `$0314` belongs to the player.
+
+**What each scene redoes.** A slideshow decodes the slide on screen and the one after it again at the new size, and the slide keeps the time it has left. A source scene tells its audio source, so the microphone's next pump start and a tune's memory check use the mode on screen (`follow_display`). A video has [its decode size](video-color.md#decode-time-downscale) and [its tempo](video-color.md#bitmap--d418-dac-tempo-compensation-tempo_scale) changed under it.
+
 ## `interstitial.py` + `backgrounds.py`
 
 `InterstitialScene` is what plays between scenes ("UP NEXT: …"). It renders two centered text lines (the label `UP NEXT:`, a blank row, then the upcoming scene name) on top of an animated parallax background. Color is configurable (`rainbow` gives each line a different color from the rainbow palette).

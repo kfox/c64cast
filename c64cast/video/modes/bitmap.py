@@ -195,6 +195,10 @@ class BitmapDisplayMode(DisplayMode):
         )
 
     @property
+    def hooks_irq(self) -> bool:
+        return self._bank_swap_hooked
+
+    @property
     def cues_palette_changes(self) -> bool:
         return self._bank_swap_hooked
 

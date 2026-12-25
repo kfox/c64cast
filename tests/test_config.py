@@ -3369,6 +3369,15 @@ class BuildSceneTempoScaleTest(unittest.TestCase):
         scene = self._scene(self._dac_cfg(), display="mcm", audio=self.audio)
         self.assertEqual(scene.tempo_scale, 1.0)
 
+    def test_a_scene_can_look_up_the_factor_of_another_mode(self):
+        from c64cast.video.modes import HiresDisplayMode, PETSCIIDisplayMode
+
+        for audio, hires in ((self.audio, 0.90), (None, 1.0)):
+            scene = self._scene(self._dac_cfg(), display="petscii", audio=audio)
+            assert scene.tempo_for_mode is not None
+            self.assertEqual(scene.tempo_for_mode(HiresDisplayMode()), hires)
+            self.assertEqual(scene.tempo_for_mode(PETSCIIDisplayMode()), 1.0)
+
     def test_muted_bitmap_is_off(self):
         # No audio streamer → nothing to compensate.
         scene = self._scene(self._dac_cfg(), display="mhires", audio=None)

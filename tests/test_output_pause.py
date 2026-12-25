@@ -238,7 +238,7 @@ class WorkerPauseTest(HeardAssertions):
         self._stop()
         worker.join(timeout=2.0)
         self.assertFalse(worker.is_alive())
-        self.assertFalse(self.s._output_paused)
+        self.assertFalse(self.s.output_paused)
 
 
 class HeldStartPauseTest(HeardAssertions):

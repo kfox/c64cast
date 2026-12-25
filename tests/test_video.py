@@ -13,6 +13,7 @@ import threading
 import time
 import traceback
 import unittest
+from collections import deque
 from collections.abc import Callable
 from contextlib import ExitStack, suppress
 from fractions import Fraction
@@ -441,7 +442,7 @@ class ResamplerTailTest(unittest.TestCase):
         src._video_buf = []
         src._pts_offset = None
         src._pts_anchor_target = 0.0
-        src._tempo_scale = 1.0
+        src._tempo_map = (0.0, 1.0)
         src.target_sr = 44000
         src._resampler = av.AudioResampler(format="s16", layout="mono", rate=44000)
         src._atempo_graph = None
@@ -735,6 +736,7 @@ def _make_demux_source_stub(
     src._muted = False
     src.video_time_base = 1.0  # 1 PTS tick == 1 second
     src._video_buf = []
+    src._queued_stamps = deque(maxlen=480)
     _arm_locks(src)
     src._eof = False
     src.max_video_buffer = 240
@@ -752,7 +754,7 @@ def _make_demux_source_stub(
     src._dry_stall_level, src._dry_window = 0, None
     src._frames_taken, src._clock_read = 0, None
     src._decode_plan = video_mod._DecodePlan(decode_target)
-    src._tempo_scale = 1.0
+    src._tempo_map = (0.0, 1.0)
     src._atempo_graph = None
     src.last_frame_pts = 0.0
     src.path = "fake"
@@ -780,7 +782,7 @@ def _make_emit_audio_stub(sink: list[np.ndarray], *, tempo_scale: float = 1.0) -
     src._video_buf = []
     src.audio_noise_gate = 0
     src.audio_gain = 1.0
-    src._tempo_scale = tempo_scale
+    src._tempo_map = (0.0, tempo_scale)
     src._atempo_graph = None
     src._tempo_by_rate = False
     return src
@@ -1957,7 +1959,7 @@ class AlignedAudioBranchesTest(unittest.TestCase):
 
     def _graph_stub(self, sink: list[np.ndarray], tempo_scale: float = 0.5) -> AVFileSource:
         src = _aligned_stub(sink, rate=self.RATE)
-        src._tempo_scale = tempo_scale
+        src._tempo_map = (0.0, tempo_scale)
         src._atempo_graph = _build_atempo(self.RATE, tempo_scale)[0]
         return src
 
@@ -2057,14 +2059,14 @@ class AlignedAudioBranchesTest(unittest.TestCase):
         # 4.0 in it is 8.0 s of the file at 0.5.
         sink: list[np.ndarray] = []
         src = _aligned_stub(sink, rate=self.RATE)
-        src._tempo_scale = 0.5
+        src._tempo_map = (0.0, 0.5)
         src._fill_dry_stretch(0.0, 4.0)
         self.assertAlmostEqual(cast(float, src._audio_fed_s), 7.5)
         self.assertEqual(sum(a.size for a in sink), round(7.5 * self.RATE))
 
     def test_the_picture_read_position_is_kept_in_content_time(self):
         src = _aligned_stub([], rate=self.RATE)
-        src._tempo_scale = 0.5
+        src._tempo_map = (0.0, 0.5)
         src.max_video_buffer = 4
         self.assertTrue(src._enqueue_frame(4.0, np.zeros((2, 2, 3), dtype=np.uint8)))
         self.assertAlmostEqual(cast(float, src._video_read_s), 8.0)
@@ -5234,8 +5236,7 @@ class TempoRetuneMapTest(unittest.TestCase):
         """A source retuned from 0.88 to 0.8 at content 10 s: the map is
         clock = 0.8 + 0.8 × content, which no plain ratio reproduces."""
         src = _aligned_stub(sink, rate=self.SR)
-        src._tempo_scale = 0.8
-        src._tempo_offset = (0.88 - 0.8) * 10.0
+        src._tempo_map = ((0.88 - 0.8) * 10.0, 0.8)
         return src
 
     def test_the_transport_converts_through_the_retuned_map(self):
@@ -5278,7 +5279,7 @@ class TempoRetuneMapTest(unittest.TestCase):
     def test_the_demux_loop_applies_a_pending_retune(self):
         frames = [_FakeFrame(p, width=2, height=2) for p in (0, 1)]
         src = _make_demux_source_stub([_FakePacket(frames)])
-        src._tempo_scale = 0.88
+        src._tempo_map = (0.0, 0.88)
         src._atempo_graph = object()
         src._tempo_by_rate = False
         atempo = mock.MagicMock()

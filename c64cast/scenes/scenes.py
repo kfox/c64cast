@@ -28,10 +28,7 @@ from c64cast._teardown import run_teardown_steps
 from c64cast._transport_log import quiet_transport
 from c64cast.app.profiler import get_profiler
 from c64cast.audio.audio import AudioInputDeviceError, AudioStreamer, PumpInstallError
-from c64cast.audio.audio_handlers import (
-    REU_PUMP_CHUNK_SIZE_HEAVY_BUS,
-    VIDEO_EXTRA_QUEUED_SAMPLES,
-)
+from c64cast.audio.audio_handlers import VIDEO_EXTRA_QUEUED_SAMPLES
 from c64cast.audio.audio_marker import synthesize_marker
 from c64cast.audio.audio_servo import NMI_BITMAP_SEED_MODES
 from c64cast.audio.sampler import UltimateAudioSampler
@@ -74,6 +71,7 @@ from c64cast.video.video import (
 )
 
 from .bitmap_text import glyphs_to_mask, load_glyphs
+from .display_move import move_display, pump_chunk_size
 from .picture_header import is_jpeg, picture_size
 from .setup_progress import SegmentedProgress, make_setup_bar
 from .video_transport import VideoTransportControls
@@ -547,6 +545,26 @@ class Scene:
             "scene %r: mode=%s duration=%s %s [%s]", self.name, mode_name, dur_str, fps_str, ov_str
         )
 
+    def move_to_display(self, mode: DisplayMode) -> bool:
+        """Show the rest of this scene in ``mode``, with its sound playing on
+        and its place kept. Call it between frames. False when ``mode`` could
+        not be shown, with the scene as it was, or silent when the sound could
+        not be brought through. Raises LinkError with no picture up at all."""
+        old = self.display_mode
+        assert old is not None
+        streamer = self.audio if isinstance(self.audio, AudioStreamer) else None
+        mode.nmi_audio = streamer is not None
+        if not move_display(self.api, streamer, old, mode):
+            return False
+        self.display_mode = mode
+        if self.audio is not None:
+            self.dac_pacing = _dac_pacing_for(self.api, mode)
+        self._display_changed()
+        return True
+
+    def _display_changed(self) -> None:
+        """`display_mode` is another one, already on screen."""
+
     def apply_smoothing(self, img: np.ndarray) -> np.ndarray:
         lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
         l, a, b = cv2.split(lab)
@@ -961,6 +979,10 @@ class SourceScene(Scene):
     def unfreeze(self, held_s: float) -> None:
         self.start_time += held_s
         self.audio_source.unfreeze(held_s)
+
+    def _display_changed(self) -> None:
+        assert self.display_mode is not None
+        self.audio_source.follow_display(self.display_mode)
 
     def play_next_file(self) -> bool:
         if not getattr(self.audio_source, "has_other_files", False):
@@ -1410,8 +1432,28 @@ class SlideshowScene(MediaFileMixin, Scene):
         if decoder is not None:
             decoder.shutdown(wait=True, cancel_futures=True)
 
+    def _display_changed(self) -> None:
+        """Take the slide on screen and the one after it at the size the new
+        mode shows. The slide keeps the time it has left."""
+        self._stop_decoder()
+        if self._current_path is not None:
+            img = self._load_slide(self._current_path)
+            if img is not None:
+                self._install_slide(img)
+        self._queue_next_slide()
+
     def _show_slide(self, path: str, img: np.ndarray) -> None:
         self._current_path = path
+        self._install_slide(img)
+        self.name_after_content(self._content_name_for(path))
+        self._image_start = time.time()
+        log.info(
+            "slideshow: showing %s (%d remaining in bag)",
+            os.path.basename(path),
+            len(self._shuffle_bag),
+        )
+
+    def _install_slide(self, img: np.ndarray) -> None:
         self._current_picture = img
         self._current_img = pad_for_mode(img, self.aspect_mode, self.fit_aspect())
         if self.display_mode is not None:
@@ -1429,13 +1471,6 @@ class SlideshowScene(MediaFileMixin, Scene):
                 map_acc = ColorMapAccumulator(n_colors=n_colors, indices=indices)
                 map_acc.add(img)
                 self.display_mode.set_color_map(map_acc.result())
-        self.name_after_content(self._content_name_for(path))
-        self._image_start = time.time()
-        log.info(
-            "slideshow: showing %s (%d remaining in bag)",
-            os.path.basename(path),
-            len(self._shuffle_bag),
-        )
 
     def _shrink_for_display(self, img: np.ndarray, target: DecodeTarget | None) -> np.ndarray:
         """`img` at the size VideoScene decodes to, once per slide: the mode
@@ -1687,6 +1722,9 @@ class VideoScene(MediaFileMixin, Scene):
         self.tempo_from_link = tempo_scale is None
         self._fixed_tempo = 1.0 if tempo_scale is None else tempo_scale
         self.tempo_scale = self._fixed_tempo
+        # `tempo_scale` as another display mode would have it. Set
+        # post-construction by scene_factory._build_video; None keeps this one's.
+        self.tempo_for_mode: Callable[[DisplayMode], float | None] | None = None
         # Retune that compensation to the drain measured while the scene plays
         # (`_follow_drain`), from tempo_scale as the starting point. Off for a
         # configured value, which is what the operator measured.
@@ -1842,11 +1880,7 @@ class VideoScene(MediaFileMixin, Scene):
                     tempo_scale=self._starting_tempo(),
                     tempo_follow=self.tempo_follow,
                     tempo_by_rate=self.lost_ticks_lower_the_pitch,
-                    tempo_pitch=(
-                        REU_STREAM_PITCH
-                        if self.streams_to_reu and not self.lost_ticks_lower_the_pitch
-                        else 1.0
-                    ),
+                    tempo_pitch=self._tempo_pitch,
                     audio_url=self.audio_url,
                     on_scan_progress=on_scan_progress,
                 )
@@ -2050,13 +2084,43 @@ class VideoScene(MediaFileMixin, Scene):
         self._shot_pusher = pusher
         log.info("video: hardware palette follows the shots")
 
-    def _pump_chunk_size(self) -> int | None:
-        """Bitmap modes already halt the bus in long bursts that cost the NMI
-        ticks, so their pump DMAs stay short; char modes keep the default. The
-        CIA #1 latch scales with the chunk, so the byte rate does not change."""
-        if isinstance(self.display_mode, BitmapDisplayMode):
-            return REU_PUMP_CHUNK_SIZE_HEAVY_BUS
-        return None
+    def _display_changed(self) -> None:
+        source = self.source
+        if source is None:
+            return
+        source.retarget(self.decode_target(self._aspect))
+        self._move_tempo(source)
+        self._last_rendered_img = None
+
+    def _move_tempo(self, source: AVFileSource) -> None:
+        """Compensate for the new mode's drain instead of the old one's. Not
+        for a sampler, which drains at real time, nor on the transport's mute
+        path, where the clock is the wall's."""
+        tr = self.transport
+        if not isinstance(self.audio, AudioStreamer) or (tr.touched and not tr.resync):
+            return
+        if self.tempo_for_mode is not None:
+            assert self.display_mode is not None
+            configured = self.tempo_for_mode(self.display_mode)
+            self.tempo_from_link = configured is None
+            self._fixed_tempo = 1.0 if configured is None else configured
+        self._take_tempo()
+        source.move_tempo(
+            self.tempo_scale,
+            by_rate=self.lost_ticks_lower_the_pitch,
+            pitch=self._tempo_pitch,
+            follow=self.tempo_follow,
+            pivot=source.clock_to_content(tr.clock_s()) if tr.paused else None,
+        )
+        self._drain_marks.clear()
+        self._drain_trust = None
+        self._follow_start = time.monotonic()
+        self._last_retune_t = -math.inf
+
+    @property
+    def _tempo_pitch(self) -> float:
+        streams_evenly = self.streams_to_reu and not self.lost_ticks_lower_the_pitch
+        return REU_STREAM_PITCH if streams_evenly else 1.0
 
     def _start_dac_stream(
         self, audio: AudioStreamer, on_held_full: Callable[[], None] | None
@@ -2072,7 +2136,7 @@ class VideoScene(MediaFileMixin, Scene):
             return True
         try:
             audio.start_for_reu_stream(
-                chunk_size=self._pump_chunk_size(),
+                chunk_size=pump_chunk_size(self.display_mode),
                 skip_irq_vector_hook=reu_pump_skips_irq_hook(self.display_mode),
                 on_held_full=on_held_full,
             )

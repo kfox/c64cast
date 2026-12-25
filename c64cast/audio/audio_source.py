@@ -243,6 +243,10 @@ class AudioSource(Protocol):
 
     def unfreeze(self, held_s: float) -> None: ...
 
+    def follow_display(self, display_mode: DisplayMode) -> None:
+        """The scene now shows ``display_mode``, and so do its next setups."""
+        ...
+
 
 class NullAudioSource:
     """Silent. The default for a scene with no audio."""
@@ -261,6 +265,9 @@ class NullAudioSource:
         return True
 
     def unfreeze(self, held_s: float) -> None:
+        pass
+
+    def follow_display(self, display_mode: DisplayMode) -> None:
         pass
 
     def position_seconds(self) -> float | None:
@@ -393,6 +400,9 @@ class MicAudioSource:
 
     def unfreeze(self, held_s: float) -> None:
         self._audio.resume_output()
+
+    def follow_display(self, display_mode: DisplayMode) -> None:
+        self._display_mode = display_mode
 
     def position_seconds(self) -> float | None:
         return None
@@ -1008,6 +1018,9 @@ class AudioFileSource:
         if frozen_at is not None:
             self._pause = (None, held + time.monotonic() - frozen_at)
 
+    def follow_display(self, display_mode: DisplayMode) -> None:
+        pass
+
     def _now(self) -> float:
         """The monotonic clock, less the time spent frozen: what the sink's
         clock is compared with."""
@@ -1115,8 +1128,7 @@ class SidFileAudioSource:
         # [ultimate64].sid_volume — empty/None means "0 dB for a source that
         # would otherwise be inaudible, leave a deliberate level alone".
         self._sid_volume = list(sid_volume or ())
-        self._display_ram = display_mode.bank0_ram
-        self._display_name = display_mode.name
+        self.follow_display(display_mode)
         # What the tune uses besides its payload, and whether the player is
         # clear of every display's RAM. Known once setup() has placed it.
         self._tune_ram: bytearray | None = None
@@ -1392,6 +1404,10 @@ class SidFileAudioSource:
     def unfreeze(self, held_s: float) -> None:
         assert self._features is not None  # freeze() returned True
         self._features.unfreeze(self._hold)
+
+    def follow_display(self, display_mode: DisplayMode) -> None:
+        self._display_ram = display_mode.bank0_ram
+        self._display_name = display_mode.name
 
     def position_seconds(self) -> float | None:
         return None

@@ -3024,6 +3024,7 @@ def _build_video(ctx: _SceneBuildContext) -> Scene:
     )
     if url_title:
         scene.use_url_title(url_title)
+    scene.tempo_for_mode = functools.partial(_video_tempo_scale, cfg, dac_audio=has_dac_audio)
     # Read only by recording_metadata._video_source for the SCENE_CONFIG_JSON snapshot.
     scene.source_info = resolved
     # The sampler plays off the C64 bus, so it imposes neither the 4-bit DAC's bitmap

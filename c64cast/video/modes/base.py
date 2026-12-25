@@ -604,6 +604,12 @@ class DisplayMode:
     nmi_audio: bool = True
 
     @property
+    def hooks_irq(self) -> bool:
+        """Whether a dispatcher this mode's setup installed is on $0314, for
+        `teardown` to take off."""
+        return False
+
+    @property
     def cues_palette_changes(self) -> bool:
         """Whether a palette change can ride a frame: only a flip IRQ commits
         frames, and starts the change as it does."""

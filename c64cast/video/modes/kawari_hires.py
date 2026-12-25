@@ -160,6 +160,10 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
         return width * height // 2
 
     @property
+    def hooks_irq(self) -> bool:
+        return self._hooked
+
+    @property
     def cues_palette_changes(self) -> bool:
         return self._hooked and not self._c64_copies
 
