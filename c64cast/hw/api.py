@@ -175,10 +175,17 @@ SID_PLAYER_MC_ADDR = 0xC300
 #  * COUNTER      — 1-byte live tick counter, decremented in the IRQ
 #  * DIVIDER      — the LDA #N immediate inside the reload sequence;
 #                   _tune_play_divider patches this byte in place
+#  * PLAY_CALL    — opcode of the JSR play; set_sid_play_enabled swaps it
 SID_PLAYER_IRQ_HANDLER_OFFSET = 42
+SID_PLAYER_PLAY_CALL_OFFSET = 46
 SID_PLAYER_SPIN_OFFSET = 39
 SID_PLAYER_COUNTER_OFFSET = 72
 SID_PLAYER_DIVIDER_OFFSET = 59
+
+# Both take a 16-bit operand, so swapping one for the other leaves the bytes
+# after it decoding the same.
+_OP_JSR = 0x20
+_OP_BIT_ABS = 0x2C
 
 # Patch offsets into the player MC template. Three flavors:
 #  * Per-tune operands (song / init / play) — filled from ParsedPsid.
@@ -321,7 +328,7 @@ SID_PLAYER_MC_TEMPLATE = bytes(
 )
 
 # SHIFT-driven subtune cycling. Default base $C400 (clean page boundary
-# past the player MC at $C300-$C33C, with headroom for both regions to
+# past the player MC at $C300-$C348, with headroom for both regions to
 # grow); per-tune relocated alongside the player by [_choose_player_layout].
 # `cue_song_reinit(song)` DMA-patches the song byte at _REINIT_PATCH_SONG,
 # then DMA-swaps $0314/$0315 to point here. The very next kernal IRQ tick
@@ -336,6 +343,10 @@ SID_PLAYER_MC_TEMPLATE = bytes(
 # the resting environment before handing control back to the PLAY handler
 # (which does its own per-call playBank).
 #
+# It gives CIA #1 Timer A back to the kernal's rate first. A host write could
+# not: the outgoing PLAY runs until this stub does, and one that sets the timer
+# itself would set it again.
+#
 # No SEI/CLI: the kernal IRQ entry has already disabled IRQs before
 # vectoring through $0314. INIT runs with IRQs masked, same as it would
 # under the main player MC's initial SEI/CLI bracket.
@@ -344,51 +355,63 @@ REINIT_STUB_ADDR = 0xC400
 # Patch offsets. Per-tune operands filled by [_build_reinit_stub] at
 # upload; the song byte is then re-patched in place by [cue_song_reinit]
 # each SHIFT.
-_REINIT_PATCH_BANK = 1  # LDA #<initBank> $01 value around JSR init
-_REINIT_PATCH_SONG = 5  # LDA #song-1
-_REINIT_PATCH_INIT_LO = 11  # JSR init operand low
-_REINIT_PATCH_INIT_HI = 12  # JSR init operand high
-_REINIT_PATCH_IRQ_LO = 23  # LDA #<play handler (immediate operand)
-_REINIT_PATCH_IRQ_HI = 28  # LDA #>play handler (immediate operand)
+_REINIT_PATCH_LATCH_LO = 1  # LDA #<kernal Timer A latch
+_REINIT_PATCH_LATCH_HI = 6  # LDA #>kernal Timer A latch
+_REINIT_PATCH_BANK = 11  # LDA #<initBank> $01 value around JSR init
+_REINIT_PATCH_SONG = 15  # LDA #song-1
+_REINIT_PATCH_INIT_LO = 21  # JSR init operand low
+_REINIT_PATCH_INIT_HI = 22  # JSR init operand high
+_REINIT_PATCH_IRQ_LO = 33  # LDA #<play handler (immediate operand)
+_REINIT_PATCH_IRQ_HI = 38  # LDA #>play handler (immediate operand)
 
 REINIT_STUB_TEMPLATE = bytes(
     [
         0xA9,
-        0x37,  # 00  LDA #<initBank>  (patched; transient
+        0x00,  # 00  LDA #<kernal latch (patched)
+        0x8D,
+        0x04,
+        0xDC,  # 02  STA $DC04
+        0xA9,
+        0x00,  # 05  LDA #>kernal latch (patched)
+        0x8D,
+        0x05,
+        0xDC,  # 07  STA $DC05
+        0xA9,
+        0x37,  # 10  LDA #<initBank>  (patched; transient
         #               bank around JSR init)
         0x85,
-        0x01,  # 02  STA $01
+        0x01,  # 12  STA $01
         0xA9,
-        0x00,  # 04  LDA #song-1        (patched)
+        0x00,  # 14  LDA #song-1        (patched)
         0xA2,
-        0x00,  # 06  LDX #$00
+        0x00,  # 16  LDX #$00
         0xA0,
-        0x00,  # 08  LDY #$00
+        0x00,  # 18  LDY #$00
         0x20,
         0x00,
-        0x00,  # 10  JSR init_addr      (patched)
+        0x00,  # 20  JSR init_addr      (patched)
         0xA9,
-        0x37,  # 13  LDA #$37   (restore resting bank)
+        0x37,  # 23  LDA #$37   (restore resting bank)
         0x85,
-        0x01,  # 15  STA $01
+        0x01,  # 25  STA $01
         0xA9,
-        0x0F,  # 17  LDA #$0F           (master volume max)
+        0x0F,  # 27  LDA #$0F           (master volume max)
         0x8D,
         0x18,
-        0xD4,  # 19  STA $D418
+        0xD4,  # 29  STA $D418
         0xA9,
-        0x00,  # 22  LDA #<play handler (patched)
+        0x00,  # 32  LDA #<play handler (patched)
         0x8D,
         0x14,
-        0x03,  # 24  STA $0314
+        0x03,  # 34  STA $0314
         0xA9,
-        0x00,  # 27  LDA #>play handler (patched)
+        0x00,  # 37  LDA #>play handler (patched)
         0x8D,
         0x15,
-        0x03,  # 29  STA $0315
+        0x03,  # 39  STA $0315
         0x4C,
         0x31,
-        0xEA,  # 32  JMP $EA31          (chain kernal IRQ)
+        0xEA,  # 42  JMP $EA31          (chain kernal IRQ)
     ]
 )
 
@@ -438,6 +461,10 @@ class _PlayerLayout:
     @property
     def irq_handler_addr(self) -> int:
         return self.player_base + SID_PLAYER_IRQ_HANDLER_OFFSET
+
+    @property
+    def play_call_addr(self) -> int:
+        return self.player_base + SID_PLAYER_PLAY_CALL_OFFSET
 
     @property
     def spin_addr(self) -> int:
@@ -505,7 +532,7 @@ def _find_free_layout(parsed: ParsedPsid, avoid: bytes | bytearray) -> _PlayerLa
     `avoid` is the union of the tune's observed write footprint and the
     scene-reserved regions. We scan $0820-$D000 for runs of bytes that are
     free of `avoid`, the SID payload, and the $C000-$C2FF big_text/audio region,
-    and pick the largest such run that can hold the 115-byte bundle (player
+    and pick the largest such run that can hold the 125-byte bundle (player
     MC 73 + re-INIT stub at player_base+80). Largest-first (tie-break
     lowest address) puts the player deep in genuinely-unused RAM, which
     both fixes scratch-near-payload tunes (e.g. Beat_Dis writes the page
@@ -668,8 +695,9 @@ def _build_player_mc(
     return bytes(mc)
 
 
-def _build_reinit_stub(parsed: ParsedPsid, layout: _PlayerLayout) -> bytes:
+def _build_reinit_stub(parsed: ParsedPsid, layout: _PlayerLayout, kernal_latch: int) -> bytes:
     stub = bytearray(REINIT_STUB_TEMPLATE)
+    _patch_word(stub, _REINIT_PATCH_LATCH_LO, _REINIT_PATCH_LATCH_HI, kernal_latch)
     stub[_REINIT_PATCH_BANK] = _init_bank_for(parsed)
     stub[_REINIT_PATCH_SONG] = (parsed.song_to_play - 1) & 0xFF
     _patch_word(stub, _REINIT_PATCH_INIT_LO, _REINIT_PATCH_INIT_HI, parsed.init_addr)
@@ -896,9 +924,9 @@ class _SidPlayerMixin(BufferedWriteBackend):
         # re-decides whether the new song is vsync-timed.
         self._sid_parsed: ParsedPsid | None = None
         self._sid_play_rate: str | float | None = None
-        # True once _apply_play_rate has written a latch, so teardown restores
-        # the kernal default only over a latch this code put there.
-        self._sid_play_rate_applied = False
+        # True from a player launch until restore_kernal_play_rate: the tune or
+        # _apply_play_rate may have reprogrammed CIA #1 Timer A.
+        self._sid_timer_a_taken = False
         # What a vsync tune's PLAY is being called at: the retuned rate, or the
         # KERNAL's jiffy rate when it was left alone. The scope's host emulator
         # ticks at this to stay locked to the audio.
@@ -1032,6 +1060,7 @@ class _SidPlayerMixin(BufferedWriteBackend):
         v1 limitations: PSID only. See [docs/caveats.md] for the full rationale.
         """
         parsed = parse_psid_for_player(sid_bytes, song=song)
+        self._lend_timer_a_to_tune()
         self._sid_parsed = parsed
         self._sid_play_rate = play_rate
         self._warn_if_payload_snooped(parsed)
@@ -1051,7 +1080,7 @@ class _SidPlayerMixin(BufferedWriteBackend):
             )
 
         mc = _build_player_mc(parsed, layout, play_bank=play_bank)
-        reinit = _build_reinit_stub(parsed, layout)
+        reinit = _build_reinit_stub(parsed, layout, kernal_cia1_latch(self.profile.system))
         launch = _SidLaunch(
             parsed, layout, mc, reinit, timeout=timeout, avoid=avoid, defer_audio=defer_audio
         )
@@ -1061,8 +1090,7 @@ class _SidPlayerMixin(BufferedWriteBackend):
             # The kick started audio synchronously (the Ultimate's run_prg). A
             # backend that self-finalizes or defers (the TeensyROM) returns
             # False and owns this itself, in begin_sid_audio or its own kick.
-            self._sid_audio_start = time.time()
-            self._tune_play_divider()
+            self._start_sid_clock()
 
     def begin_sid_audio(self) -> None:
         """Release a SID start deferred by `run_sid_player(defer_audio=True)`.
@@ -1073,8 +1101,32 @@ class _SidPlayerMixin(BufferedWriteBackend):
         reaches a deferred state."""
         return
 
+    def _lend_timer_a_to_tune(self) -> None:
+        """Forget the last tune's rate. The Ultimate's reset or the re-INIT stub
+        puts the timer itself back to the kernal's, just ahead of INIT."""
+        self._sid_vsync_play_rate_hz = None
+        self._sid_timer_a_taken = True
+
+    def _start_sid_clock(self, settle_s: float = 0.2, song: int | None = None) -> None:
+        """Note when the tune started, and settle the rate its PLAY runs at."""
+        started = time.time()
+        self._tune_play_divider(settle_s=settle_s, song=song)
+        # PLAY ran at the KERNAL's rate until now. Whatever follows the tune
+        # counts at the settled rate from the start, so the start moves instead.
+        system = self.profile.system
+        jiffy_hz = actual_rate_for_latch(kernal_cia1_latch(system), system)
+        gained = jiffy_hz / self.sid_vsync_play_rate_hz() - 1.0
+        self._sid_audio_start = started - (time.time() - started) * gained
+
     def sid_audio_start_time(self) -> float | None:
         return self._sid_audio_start
+
+    def set_sid_play_enabled(self, enabled: bool) -> None:
+        layout = self._sid_player_layout
+        if layout is None:
+            raise RuntimeError("set_sid_play_enabled called before run_sid_player")
+        opcode = _OP_JSR if enabled else _OP_BIT_ABS
+        self.write_memory(f"{layout.play_call_addr:04X}", f"{opcode:02X}")
 
     def cue_song_reinit(self, song: int, *, play_bank: int | None = None) -> None:
         """Cue the next kernal IRQ tick to re-INIT the SID on a new subtune,
@@ -1092,10 +1144,13 @@ class _SidPlayerMixin(BufferedWriteBackend):
              subtune uses the right $01 value. The player MC isn't rebuilt on a
              cue, so a subtune that needs a different bank than the start song
              would otherwise keep the start song's bank and play silent.
-          3. Atomically DMA-swap $0314/$0315 to point at the stub.
-          4. The next kernal IRQ runs the stub: JSR init(new song), restore
-             $D418=$0F, restore $0314/$0315 back to the regular PLAY handler,
-             JMP $EA31. Subsequent IRQs resume PLAY on the new subtune.
+          3. Put the tick divider back to 1, to go with the kernal's rate the
+             stub returns CIA #1 Timer A to.
+          4. Atomically DMA-swap $0314/$0315 to point at the stub.
+          5. The next kernal IRQ runs the stub: Timer A back to the kernal's
+             rate, so the last subtune's is not read as this one's own, JSR
+             init(new song), restore $D418=$0F, restore $0314/$0315 back to the
+             regular PLAY handler, JMP $EA31. Subsequent IRQs resume PLAY on the new subtune.
         `song` is the 1-based subtune number.
         """
         layout = self._sid_player_layout
@@ -1119,6 +1174,8 @@ class _SidPlayerMixin(BufferedWriteBackend):
             self.write_memory(
                 f"{layout.player_base + _SID_PATCH_PLAYBANK:04X}", f"{bank & 0xFF:02X}"
             )
+        self._lend_timer_a_to_tune()
+        self.write_memory(f"{layout.divider_addr:04X}", "01")
         self.write_regs(
             f"{VECTORS.IRQ:04X}", layout.stub_base & 0xFF, (layout.stub_base >> 8) & 0xFF
         )
@@ -1127,18 +1184,24 @@ class _SidPlayerMixin(BufferedWriteBackend):
         # IRQ, then the stub runs INIT, and only then is the post-INIT latch
         # observable. The PSID speed flag is per-subtune, so the play-rate
         # decision is re-made for `song`.
-        self._tune_play_divider(settle_s=0.08, song=song)
+        self._start_sid_clock(settle_s=0.08, song=song)
 
     # CIA #1 Timer A latch sampling for [_tune_play_divider]. $DC04/$DC05 are
     # write-only; a read returns the live down-count, so the latch is estimated
-    # as the max over a burst of reads. That max is biased low: the count is
-    # roughly uniform over [0, latch], so the max of n reads averages n/(n+1)
-    # of the true latch with a fat tail — at n=8, one run in six lands below
-    # 0.8 and one in sixty below 0.6, and on hardware an 8-sample burst against
-    # a kernal 60 Hz jiffy reported 75.6 Hz. 16 keeps that tail off
+    # as the max over a burst of reads. That max is biased low: over REST, where
+    # a read is slow enough to land anywhere in the count, the max of n reads
+    # averages n/(n+1) of the true latch with a fat tail — at n=8, one run in
+    # six lands below 0.8 and one in sixty below 0.6, and on hardware an 8-sample
+    # burst against a kernal 60 Hz jiffy reported 75.6 Hz. 16 keeps that tail off
     # `_apply_play_rate`'s self-timed floor (a false trip there silently skips
     # the tempo correction) at ~110 ms of REST reads once per tune.
     _DIVIDER_LATCH_SAMPLES = 16
+
+    # The least time those reads cover: one turn of the timer at its longest
+    # period, 65536 cycles at PAL's 985 kHz. A TeensyROM+ answers a read in
+    # 0.3 ms, so 16 of them span 4.5 ms, and measured against a 50 Hz latch 29%
+    # of such bursts missed the top of the count and fell below that floor.
+    _DIVIDER_LATCH_WINDOW_S = 0.067
 
     # Target kernal-services rate. SCNKEY at >= 30 Hz keeps $028D updating fast
     # enough for the 10 Hz keyboard poller.
@@ -1192,8 +1255,8 @@ class _SidPlayerMixin(BufferedWriteBackend):
           * the latch sampled after INIT must not already be far below this
             machine's kernal default. A tune running 2x/3x/4x multispeed sits
             at 1/2, 1/3, 1/4 of it — well clear of the noise in a
-            `_DIVIDER_LATCH_SAMPLES`-read max of a free-running down-counter,
-            which is what `sampled_latch` is.
+            max of a free-running down-counter read for at least one of its
+            turns, which is what `sampled_latch` is.
 
         Best-effort: a failed write logs and returns None, leaving the tune at
         the kernal rate exactly as before."""
@@ -1220,7 +1283,6 @@ class _SidPlayerMixin(BufferedWriteBackend):
         except Exception:
             log.warning("SID player: could not set the PLAY rate to %.3f Hz", rate, exc_info=True)
             return None
-        self._sid_play_rate_applied = True
         return actual_rate_for_latch(latch, system)
 
     def sid_vsync_play_rate_hz(self) -> float:
@@ -1239,13 +1301,14 @@ class _SidPlayerMixin(BufferedWriteBackend):
 
     def restore_kernal_play_rate(self) -> None:
         """Put CIA #1 Timer A back to this machine's kernal default, undoing
-        `_apply_play_rate`. Called at SID-scene teardown so the jiffy clock,
-        SCNKEY and the cursor blink resume at ~60 Hz. No-op when the rate was
-        never overridden. Best-effort — teardown must not raise."""
+        `_apply_play_rate` or a multispeed tune's own latch. Called at SID-scene
+        teardown so the jiffy clock, SCNKEY and the cursor blink resume at
+        ~60 Hz. No-op when no player has been launched since the last call.
+        Best-effort — teardown must not raise."""
         self._sid_vsync_play_rate_hz = None
-        if not self._sid_play_rate_applied:
+        if not self._sid_timer_a_taken:
             return
-        self._sid_play_rate_applied = False
+        self._sid_timer_a_taken = False
         latch = kernal_cia1_latch(self.profile.system)
         try:
             self.write_memory(
@@ -1276,9 +1339,12 @@ class _SidPlayerMixin(BufferedWriteBackend):
         # Settle so INIT has had a chance to reprogram CIA #1 Timer A.
         time.sleep(settle_s)
         # The CIA latch is write-only at $DC04/$DC05; reading those returns the
-        # current down-count. Max over a small window catches a fresh reload.
+        # current down-count, so the highest one seen stands in for it.
         max_count = 0
-        for _ in range(self._DIVIDER_LATCH_SAMPLES):
+        samples = 0
+        window_end = time.monotonic() + self._DIVIDER_LATCH_WINDOW_S
+        while samples < self._DIVIDER_LATCH_SAMPLES or time.monotonic() < window_end:
+            samples += 1
             buf = self.read_memory(CIA1.TIMER_A_LO, 2)
             if buf is None or len(buf) < 2:
                 log.debug(
@@ -1304,11 +1370,9 @@ class _SidPlayerMixin(BufferedWriteBackend):
                 cia1_latch_for_rate(retuned, self.profile.system),
             )
             play_rate_hz = retuned
-        # What a vsync tune's PLAY now runs at, for the scope's clock. A
-        # CIA-timed tune's own rate is not this: the host emulator derives that
-        # from the latch its INIT wrote.
-        if self._sid_parsed is not None and self._sid_parsed.song_is_vsync(song):
-            self._sid_vsync_play_rate_hz = play_rate_hz
+        # Never the sampled rate: the sample falls short of the latch, by about
+        # 6% on average, and the scope's clock would run that much fast.
+        self._sid_vsync_play_rate_hz = retuned
         divider = max(1, int(play_rate_hz / self._DIVIDER_TARGET_KERNAL_HZ))
         if divider > self._DIVIDER_MAX:
             divider = self._DIVIDER_MAX

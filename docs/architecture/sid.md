@@ -23,7 +23,7 @@ Part of the [architecture reference](../architecture.md). For end-user configura
 
 ## SID player PRG — 6502 player, relocation, and per-call banking
 
-SID playback uses a hand-encoded 6502 player (73 bytes) plus a SHIFT-driven re-INIT stub (35 bytes), both relocated per tune by `_choose_player_layout` in [api.py](../../c64cast/hw/api.py).
+SID playback uses a hand-encoded 6502 player (73 bytes) plus a SHIFT-driven re-INIT stub (45 bytes), both relocated per tune by `_choose_player_layout` in [api.py](../../c64cast/hw/api.py).
 
 ### Layout and relocation
 
@@ -68,6 +68,22 @@ The TR path is gated on `supports_read`, meaning cycle-clean firmware v0.7.2.5+;
 The TR's REU registers cannot be programmed by the host, and it has an REU at all only while its REU emulation runs, so `session._coerce_reu_for_backend` forces `use_reu_pump` off there, and an explicit `use_reu_staged=true` off without that REU, leaving host-DMA NMI DAC audio and host-DMA video. `--doctor` reports this.
 
 See [caveats.md](../caveats.md) → "SID playback uses a C64-side player PRG", including the TeensyROM vector-swap subsection, for the full rationale.
+
+## `sid_hold.py` — pausing a tune in place
+
+`SidHold` stops a tune between two PLAY calls and lets it go again, for `WaveformScene` and `SidFileAudioSource`. A resume carries on from the same point in the tune.
+
+**The gate is one byte.** `set_sid_play_enabled` swaps the opcode of the player's `JSR play` for `BIT abs`, which takes the same three bytes and only reads. The player does not grow, so its relocation footprint is unchanged, and a single-byte write cannot be caught half done. Everything else in the IRQ runs on: Timer A keeps its latch, so a multispeed tune resumes at its own rate, and the divider still chains to `$EA31`, so `$028D` still updates. Pointing `$0314` past the call would also skip PLAY, but takes two bytes and shares the vector with the re-INIT cue; the opcode survives a cue untouched.
+
+**The mute is the volume nibble alone.** PLAY does not rewrite every register on every call, so what a freeze clears it has to put back, and a gate bit cannot be put back: setting it again restarts the note's attack. With only the low nibble of `$D418` cleared on each chip the tune uses, the oscillators run on, a held note stays at its sustain level, and the filter mode bits stay. The registers are write-only, so the value to restore comes from the host emulator's shadow. That shadow now holds the `$0F` the player writes after INIT; a tune that never sets the volume itself would otherwise resume silent. An envelope cannot be stopped, so notes caught decaying have decayed by the resume, and the host's envelopes are moved on by the same time to match (`advance_envelopes_through_pause`, since a plain `advance_envelopes` makes one state change per call and would leave a note caught in its attack at its peak).
+
+**The mute waits.** A PLAY that was already running when its call was taken out writes registers until it returns, and one that writes the volume would undo the mute for the whole pause. Hence the flush and `PLAY_RETURN_S` between the two writes.
+
+**The host clock moves by what PLAY stood still**, from the moment `SidHold`'s first write landed to the moment its last one did, not by the `held_s` the playlist passes. `held_s` starts before `freeze` is called, so it counts time in which PLAY was still running: the poll thread stopping and the first write reaching the machine. Timing the sends instead of the landings is no better: the freeze queues behind the frame just drawn, and the resume behind nothing, which measured one tick of scope lag per pause on an Ultimate 64.
+
+**What cannot be held**: `SidHostEmu.silent_without_play` is false for a tune that installs an NMI handler (one PSID in HVSC #85 does, Rob Hubbard's Pygmies Revenge, for its digis), and for one whose INIT the host emulator could not follow to its end, which may never return on the machine either and whose shadow is not to be trusted (about 0.5% of a sample of 1,356 tunes). A pause tears those scenes down instead. An RSID, or a PSID with no PLAY address, never gets this far: the player refuses both.
+
+`SidFileAudioSource` runs its `SidFeatureStream` even with `reactive = false`, because the stream holds the register shadow.
 
 ## System timing — PAL/NTSC, PLAY rate, and the Ultimate's System Mode
 
@@ -175,8 +191,12 @@ two gates decide whether to overwrite it:
    song's answer.
 2. **The sampled post-INIT latch must not already be far below the kernal
    default.** A 2×/3×/4× multispeed sits at 1/2, 1/3, 1/4 of it — well clear of
-   the noise in a `_DIVIDER_LATCH_SAMPLES`-read (16) max of a free-running
-   down-counter. This catches tunes whose speed bit lies.
+   the noise in the max of a free-running down-counter, read at least
+   `_DIVIDER_LATCH_SAMPLES` (16) times and for at least
+   `_DIVIDER_LATCH_WINDOW_S`, one turn of the timer at its longest period. The
+   window is for the TeensyROM+: 16 of its reads take 4.5 ms of a 17 ms count,
+   and 29% of such bursts read even a 50 Hz latch as a multispeed one. A PAL
+   tune misread that way keeps the kernal's 60 Hz. This gate catches tunes whose speed bit lies.
 
 The latch is computed from the **machine's** clock for the **tune's** rate
 (`cia1_latch_for_rate(frame_rate(tune_clock), machine_system)`), so tempo comes
@@ -186,6 +206,24 @@ out right on either machine; only pitch stays standard-dependent.
 assuming 50/60 from the configured system — the scope's host emulator has to
 advance the song at whatever PLAY is really being called at. It is re-read after
 `run_sid_player` and after each subtune cue.
+
+PLAY runs at the kernal's rate until the retune lands, about 0.3 s after the
+kick. `_start_sid_clock` moves `sid_audio_start_time()` back by the extra calls
+that makes, so a scope counting at the settled rate from that start is not left
+three calls behind the sound for the whole of a PAL tune.
+
+That sum needs the launch to start at the kernal's rate, and the TeensyROM's
+resets nothing. A multispeed tune's own latch would also be read as the next
+tune's or subtune's, whose tempo correction then stands down. So the re-INIT
+stub, which starts every cue and every TeensyROM launch, writes the kernal's
+latch just ahead of INIT. A host write ahead of the stub does not hold: the
+outgoing PLAY runs until the stub does, and one that sets the timer itself sets
+it again. Both SID scenes' teardowns call `restore_kernal_play_rate()`, after
+any tune and not just a retuned one, once the vector restore has stopped PLAY.
+No backend resets the machine on a cue, so the cue also puts the player's tick
+divider back to 1:
+a fast subtune's divider over the kernal's rate leaves SHIFT scanned as rarely as
+8 times a second if the rate then cannot be read.
 
 The REU audio pump reprograms the same timer, so `scene_factory` drops the
 tempo correction (with a log) when `[audio].use_reu_pump` is on rather than
@@ -229,7 +267,7 @@ c64cast makes here is live + volatile, so a power-cycle clears it regardless.
 
 The bottom two text rows carry the tune metadata: the **title row** (`_build_title_line`) is the song title left-justified + composer right-justified, fixed across subtunes; the **metadata row** (`_build_metadata_line`) is `SONG xx/yy` (zero-padded to `num_songs`' width) + copyright left-justified, and the SID's composed-for clock + chip right-justified (e.g. `PAL 8580`). When the SID targets one definite standard that differs from the current playback system (`[ultimate64].system`), the clock reads `native→system` (e.g. `PAL→NTSC 8580`) so the mismatch is visible; the `→` is a right-arrow synthesized by horizontally mirroring the ROM left-arrow glyph (`voice_scope._mirror_glyph_h`, blitted via `_paint_text_row`'s `glyph_overrides` — the C64 charset has no native `→` cell). Ambiguous (`PAL+NTSC`), unknown, or matching standards show the native value alone. Only the metadata row's song number changes on a SHIFT subtune switch, so `cycle_style` repaints just that row (the title row is untouched).
 
-The firmware's `runners:sidplay` endpoint is deliberately avoided: on firmware 3.14d it draws its own "ULTIMATE C-64 SID PLAYER" UI on the HDMI scaler that covers everything we paint into VIC RAM. PSID-only — RSIDs (which install their own raster IRQ in INIT), tunes whose `load_addr` is below `$0820` (would collide with the BASIC SYS stub), tunes whose `play_addr` is zero (INIT installs own IRQ), and tunes with code/data under KERNAL ROM (`$E000-$FFFF`, where the player can't bank KERNAL out without losing its `$EA31` IRQ chain) are refused at scene setup with a clear error. Tunes under **BASIC** ROM (`$A000-$BFFF`) are supported — the player banks BASIC out per-call around the affected `JSR init`/`JSR play` (`$01 = $36`; see below). The PAL/NTSC speed flag is read per subtune and retunes CIA #1 Timer A when it says vsync (`[ultimate64].sid_play_rate`, default `auto`; `teardown` calls `api.restore_kernal_play_rate()` to undo it) — see [System timing — PAL/NTSC, PLAY rate, and the Ultimate's System Mode](#system-timing--palntsc-play-rate-and-the-ultimates-system-mode). See [docs/caveats.md](../caveats.md) for the full design discussion.
+The firmware's `runners:sidplay` endpoint is deliberately avoided: on firmware 3.14d it draws its own "ULTIMATE C-64 SID PLAYER" UI on the HDMI scaler that covers everything we paint into VIC RAM. PSID-only — RSIDs (which install their own raster IRQ in INIT), tunes whose `load_addr` is below `$0820` (would collide with the BASIC SYS stub), tunes whose `play_addr` is zero (INIT installs own IRQ), and tunes with code/data under KERNAL ROM (`$E000-$FFFF`, where the player can't bank KERNAL out without losing its `$EA31` IRQ chain) are refused at scene setup with a clear error. Tunes under **BASIC** ROM (`$A000-$BFFF`) are supported — the player banks BASIC out per-call around the affected `JSR init`/`JSR play` (`$01 = $36`; see below). The PAL/NTSC speed flag is read per subtune and retunes CIA #1 Timer A when it says vsync (`[ultimate64].sid_play_rate`, default `auto`; `teardown` calls `api.restore_kernal_play_rate()` to give the timer back) — see [System timing — PAL/NTSC, PLAY rate, and the Ultimate's System Mode](#system-timing--palntsc-play-rate-and-the-ultimates-system-mode). See [docs/caveats.md](../caveats.md) for the full design discussion.
 
 The visualization is driven by a hybrid setup:
 
@@ -294,7 +332,7 @@ The per-subtune scans keep their own answer, because theirs is cheaper than wide
 
 **The skip is conditional on a bank actually being chosen from the sample, which it is not when the pin exists.** Both branches were run unconditionally: the walk skipped a prefix-sampled candidate and *then* took `_unified_layout` for the one it kept, so a prefix disqualified a subtune whose bank had been decided at `setup` over the union and was never going to come from that sample. The sample's only other consumer is `cycle_style`'s PLAY `$01` bank intersection, and that already refuses a prefix — the fallback a prefix *write* footprint has always taken, `None` and the address heuristic. So with a pin in force the candidate is kept and the bank decision refuses the prefix; without one the skip stands, because that is where the bitmap really is placed from. The `$01` step now checks both footprints rather than the write side alone (the access side could not reach it before) and names which one was a prefix, because the two say different things about the tune. Keeping the candidate is a *preference*, not an unconditional take — the first version of this was the latter, and it cued a prefix-sampled subtune with the guessed `$01` bank, possibly silent, while a later candidate's whole sample would have given a measured one. The walk holds the first prefix candidate back and uses it only when no later candidate offers a whole sample. That ordering is the noisy-over-silent choice twice over: a measured bank beats a guessed one, and the held-back candidate still beats the all-rejected fallback below it, which takes the first candidate with no layout at all and keeps whatever bank is already on screen. The hold-back is deliberately **not** a `for ... else`, because the budget-expired path leaves the loop with `break` and that is the pass most likely to be holding a candidate: a spent budget is itself what truncates a sample into the prefix that got the candidate held, so the one arrangement that reads naturally is the one that discards the candidate exactly when it matters most. The reason it gives has to separate three loop endings and not two: a spent budget, `_MAX_CYCLE_CANDIDATES` (16) running out with subtunes never sampled, and every candidate actually examined. Only the third licenses "no later candidate offered a whole one" — the same shape of claim-about-what-was-never-measured these paragraphs keep removing. Each passed-over candidate is named in the log too, with the pinned case's own reason rather than the skip's — a bank chosen from a prefix being unsafe is what does not apply here — since every other rejection in this walk logs why, and footprint time spent on a candidate the log never mentions is time an operator cannot account for.
 
-**The poll thread's catch-up is bounded by time, not only by tick count.** `_MAX_CATCHUP_TICKS` (120) assumed ~0.2 ms a tick; a PLAY that stays legally inside `_PLAY_CYCLE_CAP` measured 15.8 ms, making the batch 1.9 s on a thread whose period is 1/60 s. The tune also sets the rate the batch is sized against — `play_rate_hz` honors a CIA #1 Timer A latch up to 8× the video rate and PLAY writes that latch itself — so the target could advance faster than the thread could ever tick, for the scene's whole duration. Both catch-up threads — `_poll_regs` and `music_features.SidFeatureStream._poll_loop`, which was a verbatim copy of the same bound — therefore go through one `sid_host_emu.run_catchup_passes`, which stops after `_MAX_CATCHUP_PERIOD_FRACTION` of one poll period. The `_reg_lock` is still taken per tick rather than once around the batch: the render thread wants the same lock, and holding it across a burst would starve exactly the thread the bound protects.
+**The poll thread's catch-up is bounded by time, not only by tick count.** `_MAX_CATCHUP_TICKS` (120) assumed ~0.2 ms a tick; a PLAY that stays legally inside `_PLAY_CYCLE_CAP` measured 15.8 ms, making the batch 1.9 s on a thread whose period is 1/60 s. The tune also sets the rate the batch is sized against — `play_rate_hz` honors a CIA #1 Timer A latch up to 8× the video rate and PLAY writes that latch itself — so the target could advance faster than the thread could ever tick, for the scene's whole duration. Both catch-up threads — `_poll_regs` and `music_features.SidFeatureStream._poll_loop`, which was a verbatim copy of the same bound — therefore go through one `sid_host_emu.run_catchup_passes`, which stops after `_MAX_CATCHUP_PERIOD_FRACTION` of one poll period. Every tune starts with a backlog, because the chip plays before the thread is up, so a short batch is logged as lag only when what is left would take more than `CATCHUP_GRACE_S` to clear. The `_reg_lock` is still taken per tick rather than once around the batch: the render thread wants the same lock, and holding it across a burst would starve exactly the thread the bound protects.
 
 **A time bound smaller than one indivisible pass is not a bound.** `run_catchup_passes` runs a PLAY pass before it consults the clock, and it has to: a PLAY given a deadline of its own stops mid-frame, leaving the `$D4xx` shadow holding half the writes and the scope showing that — which is why `_PLAY_DEADLINE_S` applies on the analysis paths (footprint runs and the pre-flight, where a truncated pass is a sample already distrusted) and not on the render path. So the tune could set both sides of the comparison: a CIA #1 Timer A latch for 400 Hz gives a 2.5 ms poll period and a 1.25 ms catch-up allowance, against a legal PLAY measured at 10 ms — a 401% duty cycle, back-to-back for the scene's whole duration, taking the render thread's time with it under the GIL.
 

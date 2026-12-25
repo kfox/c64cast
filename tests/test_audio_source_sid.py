@@ -8,12 +8,14 @@ import os
 import tempfile
 import unittest
 from typing import cast
+from unittest.mock import patch
 
 from _child_process import run_bounded
 from _fakes import FakeAPI, make_psid, quiet_logging
 
 from c64cast.audio.audio_source import SidFileAudioSource
 from c64cast.hw.backend import C64Backend
+from c64cast.scenes import music_features
 from c64cast.sid.sid_host_emu import (
     _play_bank_for_footprints,
     _sid_payload_extent,
@@ -103,9 +105,9 @@ class SidFileAudioSourceTest(unittest.TestCase):
         self.addCleanup(os.remove, path)
         return path
 
-    def _src(self, path, *, is_bitmapped=False, song=0, reactive=True):
+    def _src(self, path, *, is_bitmapped=False, song=0, reactive=True, api=None):
         return SidFileAudioSource(
-            cast(C64Backend, FakeAPI()),
+            cast(C64Backend, api or FakeAPI()),
             path,
             song=song,
             display_mode=cast("object", _FakeMode(is_bitmapped)),  # type: ignore[arg-type]
@@ -199,6 +201,16 @@ class SidFileAudioSourceTest(unittest.TestCase):
         )
         src.teardown()
         self.assertEqual(order, ["restore_kernal_irq_vector", "silence_sid"])
+
+    def test_teardown_gives_the_kernal_its_timer_back(self):
+        api = FakeAPI()
+        src = SidFileAudioSource(
+            cast(C64Backend, api),
+            self._write(make_psid()),
+            display_mode=cast("object", _FakeMode(False)),  # type: ignore[arg-type]
+        )
+        src.teardown()
+        self.assertIn("RESTORE_PLAY_RATE", api.regs)
 
     def test_teardown_zero_fills_extra_chips_before_config_restore(self):
         # A 2SID tune on the U2+ emulated-stereo-SID surface: $D420 must be zeroed
@@ -305,8 +317,6 @@ class SidFileAudioSourceTest(unittest.TestCase):
     def test_pool_retry_skips_bad_candidate(self):
         # One spinning SID + one healthy SID. Shuffle is stubbed to an in-place sort
         # so "bad.sid" (sorts first) is tried first deterministically.
-        from unittest.mock import patch
-
         d = tempfile.mkdtemp()
         self.addCleanup(__import__("shutil").rmtree, d)
         with open(os.path.join(d, "bad.sid"), "wb") as f:
@@ -332,8 +342,6 @@ class SidFileAudioSourceTest(unittest.TestCase):
         # Each candidate costs an INIT plus a 50-pass PLAY pre-flight, both priced by
         # the tune, so a per-candidate bound is no bound on the walk. One budget object
         # shared by every candidate — that identity IS the bound.
-        from unittest.mock import patch
-
         from c64cast.sid import sid_host_emu
 
         d = tempfile.mkdtemp()
@@ -375,6 +383,21 @@ class SidFileAudioSourceTest(unittest.TestCase):
         src.teardown()
         self.assertIsNone(src.features())  # stream stopped + cleared
 
+    def test_the_feature_stream_keeps_the_chips_clock(self):
+        # A PAL tune on an NTSC machine: the player calls PLAY at 50.12 Hz, not
+        # at the machine's 60, and the first note sounded before setup() was done.
+        api = FakeAPI()
+        api.sid_vsync_play_rate_hz = lambda: 50.12  # type: ignore[method-assign]
+        api.sid_audio_start_time = lambda: 1234.5  # type: ignore[method-assign]
+        src = self._src(self._write(make_psid(clock="PAL")), api=api)
+        with patch.object(music_features.PollThread, "start"):
+            src.setup()
+        self.addCleanup(src.teardown)
+        stream = src._features
+        assert stream is not None
+        self.assertAlmostEqual(stream._reg_poll_hz, 50.12)
+        self.assertEqual(stream._sid_start_time, 1234.5)
+
     def test_reactive_false_skips_feature_stream(self):
         path = self._write(make_psid())
         src = self._src(path, reactive=False)
@@ -384,8 +407,6 @@ class SidFileAudioSourceTest(unittest.TestCase):
 
     def test_feature_stream_failure_degrades_to_non_reactive(self):
         # A feature-stream startup failure must not crash setup; features() returns None.
-        from unittest.mock import patch
-
         path = self._write(make_psid())
         src = self._src(path, reactive=True)
         self.addCleanup(src.teardown)

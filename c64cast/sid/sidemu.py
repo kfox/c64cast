@@ -205,6 +205,16 @@ class SIDEmulator:
         for v in self.voices:
             self._advance_envelope(v, dt_s)
 
+    def advance_envelopes_through_pause(self, dt_s: float) -> None:
+        """`advance_envelopes` for a stretch far longer than a PLAY tick, where
+        an attack peaks and decays within the one step."""
+        for v in self.voices:
+            attacking = v.envelope_state == "attack"
+            to_peak_s = (1.0 - v.envelope_level) * ATTACK_TIMES_S[(v.ad >> 4) & NIBBLE_MASK]
+            self._advance_envelope(v, dt_s)
+            if attacking and v.envelope_state == "decay":
+                self._advance_envelope(v, dt_s - to_peak_s)
+
     @staticmethod
     def _advance_envelope(v: Voice, dt: float):
         if v.envelope_state == "attack":

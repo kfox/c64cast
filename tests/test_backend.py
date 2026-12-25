@@ -230,6 +230,7 @@ class AbstractContractTest(unittest.TestCase):
             lambda: b.launch_program("x.prg"),
             lambda: b.run_sid_player(b"PSID"),
             lambda: b.cue_song_reinit(1),
+            lambda: b.set_sid_play_enabled(False),
             lambda: b.reu_write(0, b"\x00"),
             lambda: b.silence_sid(),
             lambda: b.restore_kernal_irq_vector(),

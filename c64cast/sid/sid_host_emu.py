@@ -29,7 +29,7 @@ from typing import NamedTuple
 from py65.devices.mpu6502 import MPU
 
 from c64cast.hw.api import parse_psid_for_player
-from c64cast.hw.c64 import CIA1, CPU, RESERVED_IO_WINDOWS, ROM, SCREEN, SID, VIC_BANK_0
+from c64cast.hw.c64 import CIA1, CPU, RESERVED_IO_WINDOWS, ROM, SCREEN, SID, VECTORS, VIC_BANK_0
 
 from .sidemu import SID_REG_COUNT
 
@@ -94,6 +94,10 @@ _INIT_DEADLINE_S = 1.0
 # 50 ms is ~3x the most expensive *legal* PLAY measured (a pass that stays just
 # inside _PLAY_CYCLE_CAP costs ~16 ms), so it binds on degenerate passes only.
 _PLAY_DEADLINE_S = 0.05
+
+# What the C64-side player writes to $D418 once INIT returns; must match
+# SID_PLAYER_MC_TEMPLATE and REINIT_STUB_TEMPLATE in hw/api.py.
+_PLAYER_VOLUME = 0x0F
 
 # ~2000 ticks is ~33 s of tune time at 60 Hz; footprints were observed to
 # stabilize well before 1000.
@@ -691,6 +695,7 @@ class SidHostEmu:
         # moment the caller ticks — and which the undocumented-opcode ending,
         # the commonest way an INIT stops short, does not set at all.
         self.init_truncation: str | None = self._routine_end_cause
+        self._memory.sid_shadows[0][SID.MODE_VOL - SID.BASE] = _PLAYER_VOLUME
 
     @property
     def n_sids(self) -> int:
@@ -699,11 +704,19 @@ class SidHostEmu:
 
     def regs(self, bank: int = 0) -> bytes:
         """Return a 25-byte snapshot of chip `bank`'s $D4xx registers. Always
-        exactly SID_REG_COUNT bytes; pre-INIT this is all zeros, post-INIT it
-        reflects whatever the tune set during init, post-`tick_play` the last
-        frame's writes. `bank` 0 is the primary $D400 chip (the only chip on a
+        exactly SID_REG_COUNT bytes: what INIT set, under the volume the
+        C64-side player writes over it, and after `tick_play` the last frame's
+        writes. `bank` 0 is the primary $D400 chip (the only chip on a
         single-SID tune)."""
         return bytes(self._memory.sid_shadows[bank])
+
+    @property
+    def silent_without_play(self) -> bool:
+        """Whether skipping the PLAY call stops the tune. Not one that sounds
+        from an NMI of its own, and not known of one whose INIT this emulator
+        could not follow to its end."""
+        nmi_vector = self._memory.ram[VECTORS.NMI : VECTORS.NMI + 2]
+        return self.init_truncation is None and not any(nmi_vector)
 
     def tick_play(self, deadline: RunDeadline | None = None) -> None:
         """Run one PLAY pass. Re-entrant call into `play_addr`, same
@@ -1084,6 +1097,23 @@ class CatchupResult(NamedTuple):
     overran: bool
 
 
+# How long a poll thread may take to work off a backlog before it is lag worth
+# reporting. Every tune starts one: the chip plays before the thread is up.
+CATCHUP_GRACE_S = 1.0
+
+
+def backlog_outlasts_grace(
+    batch: CatchupResult, backlog: int, *, tick_dt_s: float, wakeup_s: float
+) -> bool:
+    """Whether `backlog` ticks still owed after `batch` would take more than
+    CATCHUP_GRACE_S to clear, at one such batch every `wakeup_s`: the batch's
+    own run time plus the period the thread sleeps after it."""
+    gained_s = batch.passes * tick_dt_s - wakeup_s
+    if gained_s <= 0:
+        return True
+    return backlog * tick_dt_s / gained_s * wakeup_s > CATCHUP_GRACE_S
+
+
 def run_catchup_passes(
     emu: SidHostEmu, on_tick: Callable[[], None], *, ticks: int, seconds: float
 ) -> CatchupResult:
@@ -1099,7 +1129,8 @@ def run_catchup_passes(
     honors a CIA #1 Timer A latch up to 8x the video rate, written from PLAY),
     so without a time bound the thread could never catch up and simply pegged a
     core for the scene's whole duration. A caller that gets back fewer passes
-    than it asked for is running behind the audio and should say so once.
+    than it asked for is running behind the audio, and should say so once if
+    [backlog_outlasts_grace].
 
     One PLAY pass is indivisible here — the pass is not given a deadline of its
     own, because truncating it would leave the $D4xx shadow holding half a

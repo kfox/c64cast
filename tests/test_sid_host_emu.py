@@ -130,6 +130,9 @@ _INIT_INFINITE_LOOP = bytes([0x4C, 0x20, 0x08])
 _PLAY_ILLEGAL_OPCODE_LOOP = bytes([0x02] * 64) + bytes([0x4C, 0x21, 0x08])
 
 
+ONLY_THE_PLAYERS_VOLUME = bytes(24) + b"\x0f"
+
+
 class SidHostEmuValidationTest(unittest.TestCase):
     """Validation is shared with run_sid_player via parse_psid_for_player;
     spot-check that it surfaces through SidHostEmu's __init__."""
@@ -160,7 +163,7 @@ class SidHostEmuRegsTest(unittest.TestCase):
         sid = _make_synthetic_sid(init_code=_INIT_RTS, play_code=_PLAY_WRITES)
         emu = SidHostEmu(sid)
         # INIT was a bare RTS: a non-zero shadow would mean a pre-populated baseline.
-        self.assertEqual(emu.regs(), bytes(25))
+        self.assertEqual(emu.regs(), ONLY_THE_PLAYERS_VOLUME)
 
         emu.tick_play()
         shadow = emu.regs()
@@ -187,7 +190,7 @@ class SidHostEmuRegsTest(unittest.TestCase):
         emu = SidHostEmu(sid)
         emu.tick_play()
         # The shadow stays zeros — $D419 is outside the SID register file.
-        self.assertEqual(emu.regs(), bytes(25))
+        self.assertEqual(emu.regs(), ONLY_THE_PLAYERS_VOLUME)
 
 
 class SidHostEmuCycleCapTest(unittest.TestCase):
@@ -1131,6 +1134,22 @@ class CatchupBoundTest(unittest.TestCase):
         result = run_catchup_passes(self._emu(), lambda: None, ticks=9, seconds=0.0)
         self.assertEqual(result.passes, 1)
         self.assertTrue(result.overran)
+
+
+class BacklogTest(unittest.TestCase):
+    def _outlasts(self, passes: int, backlog: int) -> bool:
+        from c64cast.sid.sid_host_emu import CatchupResult, backlog_outlasts_grace
+
+        return backlog_outlasts_grace(
+            CatchupResult(passes, overran=False), backlog, tick_dt_s=0.02, wakeup_s=0.03
+        )
+
+    def test_a_batch_that_gains_nothing_never_clears_its_backlog(self):
+        self.assertTrue(self._outlasts(passes=1, backlog=1))
+
+    def test_a_backlog_is_lag_once_it_takes_a_second_to_clear(self):
+        self.assertFalse(self._outlasts(passes=2, backlog=16))
+        self.assertTrue(self._outlasts(passes=2, backlog=17))
 
 
 class SustainablePollPeriodTest(unittest.TestCase):

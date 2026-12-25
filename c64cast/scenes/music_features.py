@@ -24,9 +24,11 @@ import time
 
 from c64cast._pollthread import PollThread
 from c64cast.hw.c64 import SID, cpu_clock
+from c64cast.sid.sid_hold import SidHold
 from c64cast.sid.sid_host_emu import (
     HostEmuBudget,
     SidHostEmu,
+    backlog_outlasts_grace,
     describe_pass_cost,
     detect_play_rate_hz,
     init_truncation_notice,
@@ -69,12 +71,19 @@ class SidFeatureStream:
         *,
         system: str = "NTSC",
         reg_poll_hz: float | None = None,
+        vsync_play_hz: float | None = None,
+        started_at: float | None = None,
     ) -> None:
+        """`vsync_play_hz` is the rate the machine calls a vsync-timed PLAY at,
+        and `started_at` the `time.time()` its first note sounded: what the chip
+        does, where the caller knows it. Without them the stream assumes the
+        nominal frame rate of `system` and a start at `start()`."""
         self._sid_bytes = sid_bytes
         self._song = song
         self._system = system
         self._clock = cpu_clock(system)
-        self._video_hz = 50.0 if system.upper() == "PAL" else 60.0
+        self._video_hz = vsync_play_hz or (50.0 if system.upper() == "PAL" else 60.0)
+        self._started_at = started_at
         self._user_reg_poll_hz = reg_poll_hz
 
         self._lock = threading.Lock()
@@ -167,7 +176,7 @@ class SidFeatureStream:
         self._onset = 0.0
         self._tempo.reset()
         self._prev_gate = [False] * SID.N_VOICES
-        self._sid_start_time = time.time()
+        self._sid_start_time = time.time() if self._started_at is None else self._started_at
         self._ticks_done = 0
         self._catchup_warned = False
 
@@ -175,6 +184,20 @@ class SidFeatureStream:
         """Stop the poll thread (pure host-side cleanup; no U64 I/O)."""
         if self._poll is not None:
             self._poll.stop()
+
+    def freeze(self, hold: SidHold) -> bool:
+        if self._host_emu is None or self._poll is None:
+            return False
+        return hold.freeze(self._host_emu, self._poll)
+
+    def unfreeze(self, hold: SidHold) -> None:
+        assert self._emulator is not None and self._poll is not None
+        stood_still = hold.unfreeze()
+        self._sid_start_time += stood_still
+        # The chip's envelopes ran on, muted, through the pause.
+        with self._lock:
+            self._emulator.advance_envelopes_through_pause(stood_still)
+        self._poll.start()
 
     def _detect_play_rate_hz(self, budget: HostEmuBudget) -> tuple[float, float | None]:
         """Return ``(rate_hz, pass_cost_s)`` for this tune, probed on a
@@ -214,22 +237,29 @@ class SidFeatureStream:
             return  # ahead of / on schedule — let wall-clock catch up
         n = min(n, self._MAX_CATCHUP_TICKS)
         emu = self._host_emu
+        batch_s = self._poll_period * self._MAX_CATCHUP_PERIOD_FRACTION
         batch = run_catchup_passes(
             emu,
             lambda: self._process_tick(emu.regs(), emu.retriggers()),
             ticks=n,
-            seconds=self._poll_period * self._MAX_CATCHUP_PERIOD_FRACTION,
+            seconds=batch_s,
         )
         self._ticks_done += batch.passes
-        if batch.passes < n or batch.overran:
-            self._warn_catchup_behind(target - self._ticks_done)
+        backlog = target - self._ticks_done
+        if batch.overran or (
+            batch.passes < n
+            and backlog_outlasts_grace(
+                batch, backlog, tick_dt_s=self._poll_dt, wakeup_s=self._poll_period + batch_s
+            )
+        ):
+            self._warn_catchup_behind(backlog)
 
     def _warn_catchup_behind(self, shortfall: int) -> None:
         """Say once that this tune's PLAY is too expensive to emulate in real
         time. The features then track the audio loosely rather than exactly;
         the condition lasts the whole stream, so the log must not.
 
-        Fires on a short batch AND on a batch that ran every pass it was asked
+        Fires on a backlog too long to clear AND on a batch that ran every pass it was asked
         for but used its whole time bound doing it — with one pass requested,
         the pass count cannot tell those apart."""
         if self._catchup_warned:

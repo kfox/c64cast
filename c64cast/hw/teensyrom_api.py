@@ -1034,9 +1034,8 @@ class TeensyROMBackend(_SidPlayerMixin, _StubRunnerBackend):
             f"{VECTORS.IRQ:04X}", layout.stub_base & 0xFF, (layout.stub_base >> 8) & 0xFF
         )
         self.flush()
-        self._sid_audio_start = time.time()
         # Let the stub run + INIT reprogram CIA #1, then auto-tune the divider.
-        self._tune_play_divider(settle_s=_SID_REINIT_SETTLE_S)
+        self._start_sid_clock(settle_s=_SID_REINIT_SETTLE_S)
         self._verify_player_irq(layout)
 
     def _verify_player_irq(self, layout: _PlayerLayout) -> None:

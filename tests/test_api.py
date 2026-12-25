@@ -20,6 +20,7 @@ from unittest.mock import MagicMock, patch
 
 import requests
 from _fakes import TOO_DEEP_JSON, FakeTime, SleepDrivenClock, make_psid, quiet_logging
+from py65.devices.mpu6502 import MPU
 from test_socket_dma import (
     _IDENT_REPLY,
     FakeSocket,
@@ -30,6 +31,7 @@ from test_socket_dma import (
 
 from c64cast.hw import api
 from c64cast.hw.api import (
+    _DEFAULT_PLAYER_LAYOUT,
     _REINIT_PATCH_BANK,
     _REINIT_PATCH_INIT_HI,
     _REINIT_PATCH_INIT_LO,
@@ -523,10 +525,21 @@ class RunSidPlayerTest(unittest.TestCase):
         self.assertEqual(addr, REINIT_STUB_ADDR)
         self.assertEqual(len(stub), len(REINIT_STUB_TEMPLATE))
 
+    def test_reinit_stub_gives_the_timer_back_before_init(self):
+        for system in ("NTSC", "PAL"):
+            with self.subTest(system=system):
+                self.api.profile = replace(self.api.profile, system=system)
+                self.api.run_sid_player(self._make_sid())
+                _, stub = self.dma_writes[-1]
+                lo, hi = kernal_cia1_latch(system).to_bytes(2, "little")
+                self.assertEqual(
+                    stub[:10], bytes([0xA9, lo, 0x8D, 0x04, 0xDC, 0xA9, hi, 0x8D, 0x05, 0xDC])
+                )
+                self.assertEqual(stub[10:14], b"\xa9\x37\x85\x01")
+
     def test_reinit_stub_template_offsets(self):
         # The address-bearing bytes are 0x00 placeholders in the template.
         t = REINIT_STUB_TEMPLATE
-        # Leads with LDA #<bank> / STA $01 (no SEI — already in IRQ ctx).
         self.assertEqual(t[_REINIT_PATCH_BANK - 1], 0xA9)  # LDA #<bank>
         self.assertEqual(t[_REINIT_PATCH_BANK], 0x37)  # default seed
         self.assertEqual(
@@ -560,10 +573,10 @@ class RunSidPlayerTest(unittest.TestCase):
         # $D418=$0F after JSR init: some PSID INITs zero the master volume, which
         # would otherwise leave the SID silent until the user cycles.
         t = REINIT_STUB_TEMPLATE
-        # After JSR init the stub restores the resting bank ($37) at 13-16,
-        # then the master volume. Bytes 17-21: LDA #$0F ; STA $D418.
+        # After JSR init the stub restores the resting bank ($37) at 23-26,
+        # then the master volume. Bytes 27-31: LDA #$0F ; STA $D418.
         self.assertEqual(
-            t[17:22], b"\xa9\x0f\x8d\x18\xd4", "stub must restore $D418=$0F after JSR init"
+            t[27:32], b"\xa9\x0f\x8d\x18\xd4", "stub must restore $D418=$0F after JSR init"
         )
 
     def test_reinit_stub_carries_song_and_init_at_upload(self):
@@ -589,8 +602,8 @@ class RunSidPlayerTest(unittest.TestCase):
         cue_writes = self.dma_writes[n_setup_writes:]
         self.assertEqual(
             len(cue_writes),
-            3,
-            "cue must do 3 DMA writes: song patch + playBank restore + vector swap",
+            4,
+            "cue must do 4 DMA writes: song patch + playBank restore + divider reset + vector swap",
         )
         addr1, payload1 = cue_writes[0]
         self.assertEqual(addr1, REINIT_STUB_ADDR + _REINIT_PATCH_SONG)
@@ -599,10 +612,28 @@ class RunSidPlayerTest(unittest.TestCase):
         addr2, payload2 = cue_writes[1]
         self.assertEqual(addr2, SID_PLAYER_MC_ADDR + _SID_PATCH_PLAYBANK)
         self.assertEqual(payload2, bytes([CPU.PORT_DEFAULT]))
-        # Third: 2-byte atomic vector swap to point at the stub.
-        addr3, payload3 = cue_writes[2]
-        self.assertEqual(addr3, VECTORS.IRQ)
-        self.assertEqual(payload3, bytes([REINIT_STUB_ADDR & 0xFF, (REINIT_STUB_ADDR >> 8) & 0xFF]))
+        divider_write = (SID_PLAYER_MC_ADDR + SID_PLAYER_DIVIDER_OFFSET, b"\x01")
+        self.assertEqual(cue_writes[2], divider_write)
+        # Last: 2-byte atomic vector swap to point at the stub.
+        addr4, payload4 = cue_writes[3]
+        self.assertEqual(addr4, VECTORS.IRQ)
+        self.assertEqual(payload4, bytes([REINIT_STUB_ADDR & 0xFF, (REINIT_STUB_ADDR >> 8) & 0xFF]))
+
+    def test_a_cued_subtune_starts_at_its_cue_not_after_the_rate_is_settled(self):
+        self.api.run_sid_player(
+            self._make_sid(load=0x2000, init=0x2003, play=0x2006, num_songs=8, start_song=1)
+        )
+        clock = [200.0]
+
+        def settle(**_kwargs):
+            clock[0] += 0.3
+
+        with (
+            patch.object(self.api, "_tune_play_divider", side_effect=settle),
+            patch.object(api, "time", FakeTime(time=lambda: clock[0])),
+        ):
+            self.api.cue_song_reinit(7)
+        self.assertEqual(self.api.sid_audio_start_time(), 200.0)
 
     def test_cue_song_reinit_play_bank_override_patches_player_mc(self):
         # A subtune reading RAM under BASIC ROM needs $36 on the player MC's playBank
@@ -616,6 +647,45 @@ class RunSidPlayerTest(unittest.TestCase):
         bank_addr, bank_payload = cue_writes[1]
         self.assertEqual(bank_addr, SID_PLAYER_MC_ADDR + _SID_PATCH_PLAYBANK)
         self.assertEqual(bank_payload, bytes([CPU.PORT_BASIC_OUT]))
+
+    def _kernal_exit_of_one_irq(self, ram: bytearray) -> int:
+        """Run the uploaded player's $0314 handler on a 6502 and return the
+        KERNAL address it leaves through."""
+        mpu = MPU(memory=ram)
+        mpu.pc = SID_PLAYER_MC_ADDR + SID_PLAYER_IRQ_HANDLER_OFFSET
+        for _ in range(100):
+            if mpu.pc >= 0xE000:
+                return mpu.pc
+            mpu.step()
+        self.fail("the IRQ handler never reached the KERNAL")
+
+    def test_play_can_be_skipped_and_let_run_on(self):
+        calls = 0x2100
+        play = (0xEE, calls & 0xFF, calls >> 8, 0x60)  # INC calls / RTS
+        self.api.run_sid_player(
+            make_psid(load=0x2000, init=0x2004, play=0x2000, payload=(*play, 0x60))
+        )
+        ram = bytearray(0x10000)
+        done = 0
+
+        def land_new_writes():
+            nonlocal done
+            for addr, data in self.dma_writes[done:]:
+                ram[addr : addr + len(data)] = data
+            done = len(self.dma_writes)
+
+        land_new_writes()
+        for enabled, expected_calls in ((None, 1), (False, 1), (False, 1), (True, 2)):
+            if enabled is not None:
+                self.api.set_sid_play_enabled(enabled)
+                self.assertEqual([len(d) for _, d in self.dma_writes[done:]], [1])
+                land_new_writes()
+            self.assertEqual(self._kernal_exit_of_one_irq(ram), 0xEA31)
+            self.assertEqual(ram[calls], expected_calls)
+
+    def test_skipping_play_before_run_sid_player_raises(self):
+        with self.assertRaisesRegex(RuntimeError, "before run_sid_player"):
+            self.api.set_sid_play_enabled(False)
 
     def test_cue_song_reinit_before_run_sid_player_raises(self):
         # With no uploaded stub, a cue would DMA into wherever a stale default was
@@ -680,10 +750,10 @@ class RunSidPlayerTest(unittest.TestCase):
 
         self.api.cue_song_reinit(3)
         cue_writes = self.dma_writes[n_setup:]
-        self.assertEqual(len(cue_writes), 3)
+        self.assertEqual(len(cue_writes), 4)
         addr1, _ = cue_writes[0]
         addr2, _ = cue_writes[1]
-        addr3, payload3 = cue_writes[2]
+        addr3, payload3 = cue_writes[3]
         self.assertEqual(addr1, relocated_stub + _REINIT_PATCH_SONG)
         self.assertEqual(addr2, relocated_player + _SID_PATCH_PLAYBANK)
         self.assertEqual(addr3, VECTORS.IRQ)
@@ -707,7 +777,7 @@ class FootprintLayoutTest(unittest.TestCase):
     not crammed adjacent to the payload (where scratch-RAM tunes stomp it).
     """
 
-    BUNDLE = _RELOCATED_STUB_OFFSET + len(REINIT_STUB_TEMPLATE)  # 95
+    BUNDLE = _RELOCATED_STUB_OFFSET + len(REINIT_STUB_TEMPLATE)
 
     @staticmethod
     def _parsed(load=0x1000, size=0x100) -> ParsedPsid:
@@ -2450,12 +2520,12 @@ class SidPlayRateTest(unittest.TestCase):
             self.assertIsNone(self.api._apply_play_rate(self._kernal_sample()))
         self.assertIn("could not set the PLAY rate", cm.records[0].getMessage())
 
-    def test_teardown_only_writes_back_over_a_latch_we_set(self):
-        self._load(clock="PAL")
+    def test_teardown_writes_the_latch_back_once_per_launch(self):
         self.api.restore_kernal_play_rate()
         self.assertEqual(self.writes, [])
-        self.api._apply_play_rate(self._kernal_sample())
-        self.writes.clear()
+        with patch.object(self.api, "_launch_sid_player", return_value=False):
+            self.api.run_sid_player(make_psid())
+        self.assertEqual(self.writes, [])
         self.api.restore_kernal_play_rate()
         self.assertEqual(self.writes, [("DC04", _latch_hex(kernal_cia1_latch("NTSC")))])
         # Idempotent: a second teardown writes nothing more.
@@ -2468,6 +2538,49 @@ class SidPlayRateTest(unittest.TestCase):
         self.api.profile = replace(self.api.profile, system="PAL")
         self.assertAlmostEqual(self.api.sid_vsync_play_rate_hz(), 60.0, places=1)
         self.assertNotAlmostEqual(self.api.sid_vsync_play_rate_hz(), frame_rate("PAL"), places=1)
+
+    def test_a_tune_left_on_the_jiffy_reports_the_jiffy_rate_not_the_sample(self):
+        # The sample is the most of 16 reads of a down-counter: about 6% short
+        # of the latch on average, so a rate read off it runs the scope fast.
+        self._load(clock=None)
+        self.api._sid_player_layout = _DEFAULT_PLAYER_LAYOUT
+        sample = int(kernal_cia1_latch("NTSC") * 0.94)
+        with (
+            patch.object(self.api, "read_memory", return_value=sample.to_bytes(2, "little")),
+            patch.object(api, "time", FakeTime(sleep=None)),
+        ):
+            self.api._tune_play_divider()
+        self.assertAlmostEqual(self.api.sid_vsync_play_rate_hz(), 60.0, places=1)
+
+    def _started_after_a_half_second_retune(self) -> float | None:
+        clock = [100.0]
+        self.api._sid_player_layout = _DEFAULT_PLAYER_LAYOUT
+
+        def half_a_second(_s):
+            clock[0] += 0.5
+
+        with (
+            patch.object(
+                self.api,
+                "read_memory",
+                return_value=self._kernal_sample().to_bytes(2, "little"),
+            ),
+            patch.object(api, "time", FakeTime(time=lambda: clock[0], sleep=half_a_second)),
+        ):
+            self.api._start_sid_clock()
+        return self.api.sid_audio_start_time()
+
+    def test_the_calls_made_before_the_retune_count_in_the_tunes_clock(self):
+        self._load(clock="PAL")
+        started = self._started_after_a_half_second_retune()
+        assert started is not None
+        calls_made = 0.5 * 60.0
+        calls_counted = (100.5 - started) * self.api.sid_vsync_play_rate_hz()
+        self.assertAlmostEqual(calls_counted, calls_made, places=1)
+
+    def test_a_tune_left_on_the_jiffy_starts_when_it_was_kicked(self):
+        self._load(clock=None)
+        self.assertEqual(self._started_after_a_half_second_retune(), 100.0)
 
 
 def _latch_hex(latch: int) -> str:

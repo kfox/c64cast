@@ -9,6 +9,8 @@ against the firmware protocol.
 
 from __future__ import annotations
 
+import contextlib
+import itertools
 import os
 import struct
 import tempfile
@@ -17,9 +19,11 @@ import time
 import unittest
 from collections.abc import Callable
 from dataclasses import replace
+from types import SimpleNamespace
 from unittest import mock
 
 from _fakes import FakeTime, SleepDrivenClock, make_psid
+from py65.devices.mpu6502 import MPU
 
 from c64cast.app import config as cfgmod
 from c64cast.app import scene_factory
@@ -28,7 +32,7 @@ from c64cast.audio.audio_rate import nmi_sample_store
 from c64cast.hw import api
 from c64cast.hw import teensyrom_api as tr_api
 from c64cast.hw import teensyrom_dma as tr_dma
-from c64cast.hw.api import _DEFAULT_PLAYER_LAYOUT
+from c64cast.hw.api import _DEFAULT_PLAYER_LAYOUT, parse_psid_for_player
 from c64cast.hw.backend import (
     TEENSYROM_PROFILE,
     ULTIMATE_PROFILE,
@@ -38,8 +42,14 @@ from c64cast.hw.backend import (
     make_backend,
 )
 from c64cast.hw.c64 import (
+    CIA1,
     DEFAULT_DAC_SAMPLE_RATE,
     LOCKED_BITMAP_DAC_SAMPLE_RATE,
+    VECTORS,
+    actual_rate_for_latch,
+    cia1_latch_for_rate,
+    frame_rate,
+    kernal_cia1_latch,
     nmi_latch_for_rate,
 )
 from c64cast.hw.teensyrom_api import TeensyROMBackend
@@ -1718,6 +1728,135 @@ class BackendTest(unittest.TestCase):
         with self.assertRaises(BackendCapabilityError):
             b.run_sid_player(self._make_sid())
 
+    @contextlib.contextmanager
+    def _machine_that_never_resets(self, init_latch: int | None = None):
+        """A backend over C64 memory, with a `calls` count of the PLAYs that
+        CIA #1 Timer A has clocked. INIT leaves `init_latch` in the timer, and
+        every PLAY leaves `play_latch`."""
+        b, _ = self._backend(read=True)
+        ram = bytearray(0x10000)
+        timer = slice(CIA1.TIMER_A_LO, CIA1.TIMER_A_LO + 2)
+        ram[timer] = kernal_cia1_latch("NTSC").to_bytes(2, "little")
+        machine = SimpleNamespace(
+            backend=b, now=100.0, calls=0.0, init_latch=init_latch, play_latch=None
+        )
+        machine.latch = lambda: int.from_bytes(ram[timer], "little")
+        machine.ram = ram
+
+        def emit(addr, payload):
+            ram[addr : addr + len(payload)] = payload
+            if addr == VECTORS.IRQ:
+                cpu = MPU(memory=ram, pc=int.from_bytes(payload, "little"))
+                while cpu.pc != 0xEA31:
+                    cpu.step()
+                if machine.init_latch is not None:
+                    ram[timer] = machine.init_latch.to_bytes(2, "little")
+            elif machine.play_latch is not None:
+                ram[timer] = machine.play_latch.to_bytes(2, "little")
+
+        def sleep(seconds):
+            machine.now += seconds
+            machine.calls += seconds * actual_rate_for_latch(machine.latch(), "NTSC")
+
+        with (
+            mock.patch.object(b, "_emit", side_effect=emit),
+            mock.patch.object(b, "read_memory", side_effect=lambda a, n: bytes(ram[a : a + n])),
+            mock.patch("c64cast.hw.api.time", FakeTime(time=lambda: machine.now, sleep=sleep)),
+        ):
+            yield machine
+
+    def test_a_second_launch_counts_the_calls_its_own_tune_made(self):
+        # WaveformScene's hard relaunch runs the player again with no teardown,
+        # and no reset here puts the timer back.
+        with self._machine_that_never_resets() as machine:
+            for launch in ("first", "second"):
+                with self.subTest(launch=launch):
+                    machine.calls = 0.0
+                    machine.backend.run_sid_player(make_psid(clock="PAL"), play_rate="auto")
+                    machine.now += 1.0
+                    rate = machine.backend.sid_vsync_play_rate_hz()
+                    counted = (machine.now - machine.backend.sid_audio_start_time()) * rate
+                    self.assertAlmostEqual(counted, machine.calls + rate, places=1)
+
+    def test_a_multispeed_tune_does_not_hand_its_timer_to_the_next_tune(self):
+        with self._machine_that_never_resets(kernal_cia1_latch("NTSC") // 3) as machine:
+            b = machine.backend
+            b.run_sid_player(make_psid(speed=1), play_rate="auto")
+            b.restore_kernal_play_rate()
+            self.assertEqual(machine.latch(), kernal_cia1_latch("NTSC"))
+            machine.init_latch = None
+            b.run_sid_player(make_psid(clock="PAL"), play_rate="auto")
+            self.assertEqual(machine.latch(), cia1_latch_for_rate(frame_rate("PAL"), "NTSC"))
+
+    def test_a_cued_subtune_does_not_inherit_the_timer_of_the_one_before(self):
+        sid = make_psid(clock="PAL", num_songs=2, speed=0b01)
+        with self._machine_that_never_resets(kernal_cia1_latch("NTSC") // 3) as machine:
+            b = machine.backend
+            b.run_sid_player(sid, song=1, play_rate="auto")
+            machine.init_latch = None
+            b.cue_song_reinit(2)
+            self.assertEqual(machine.latch(), cia1_latch_for_rate(frame_rate("PAL"), "NTSC"))
+            self.assertAlmostEqual(b.sid_vsync_play_rate_hz(), frame_rate("PAL"), places=1)
+
+    def test_a_subtune_whose_play_sets_the_timer_does_not_hand_it_on(self):
+        # The outgoing PLAY runs on between the cue's writes, and through a
+        # whole relaunch, up to the interrupt that starts the new subtune.
+        fast = kernal_cia1_latch("NTSC") // 3
+        sid = make_psid(clock="PAL", num_songs=2, speed=0b01)
+        for start in ("cue", "relaunch"):
+            with self.subTest(start=start), self._machine_that_never_resets(fast) as machine:
+                b = machine.backend
+                b.run_sid_player(sid, song=1, play_rate="auto")
+                machine.init_latch, machine.play_latch = None, fast
+
+                def settle(seconds, machine=machine):
+                    machine.play_latch = None
+
+                with mock.patch.object(api, "time", FakeTime(sleep=settle)):
+                    if start == "cue":
+                        b.cue_song_reinit(2)
+                    else:
+                        b.run_sid_player(sid, song=2, play_rate="auto")
+                self.assertEqual(machine.latch(), cia1_latch_for_rate(frame_rate("PAL"), "NTSC"))
+
+    def test_a_cued_subtune_keeps_a_pinned_fast_rate(self):
+        # 150 Hz sits under the self-timed floor, so the latch left by the first
+        # subtune would read as the second one's own.
+        with self._machine_that_never_resets() as machine:
+            b = machine.backend
+            b.run_sid_player(make_psid(num_songs=2), song=1, play_rate=150.0)
+            machine.calls = 0.0
+            b.cue_song_reinit(2)
+            machine.now += 1.0
+            rate = b.sid_vsync_play_rate_hz()
+            self.assertAlmostEqual(rate, 150.0, delta=0.1)
+            counted = (machine.now - b.sid_audio_start_time()) * rate
+            self.assertAlmostEqual(counted, machine.calls + rate, places=1)
+
+    def test_a_cue_whose_rate_cannot_be_read_scans_the_keyboard_every_tick(self):
+        # The fast subtune's divider over the kernal's own rate would leave
+        # SHIFT scanned about 12 times a second.
+        with self._machine_that_never_resets(kernal_cia1_latch("NTSC") // 3) as machine:
+            b = machine.backend
+            b.run_sid_player(make_psid(num_songs=2, speed=0b01), song=1, play_rate="auto")
+            divider = _DEFAULT_PLAYER_LAYOUT.divider_addr
+            self.assertGreater(machine.ram[divider], 1)
+            machine.init_latch = None
+            with mock.patch.object(b, "read_memory", return_value=None):
+                b.cue_song_reinit(2)
+            self.assertEqual(machine.ram[divider], 1)
+
+    def test_a_cue_whose_rate_cannot_be_read_reports_the_kernals(self):
+        with self._machine_that_never_resets() as machine:
+            b = machine.backend
+            b.run_sid_player(make_psid(clock="PAL", num_songs=2), song=1, play_rate="auto")
+            with mock.patch.object(b, "read_memory", return_value=None):
+                b.cue_song_reinit(2)
+            self.assertEqual(machine.latch(), kernal_cia1_latch("NTSC"))
+            self.assertEqual(
+                b.sid_vsync_play_rate_hz(), actual_rate_for_latch(machine.latch(), "NTSC")
+            )
+
     def test_tune_play_divider_reads_cia1_on_tr(self):
         # A CIA #1 Timer A latch of $4000 (~61 Hz PLAY) → divider 2, patched at the
         # player MC. On read-free firmware the auto-tune degrades to N=1.
@@ -1728,11 +1867,41 @@ class BackendTest(unittest.TestCase):
             t.queue_token(TOK_ACK)
             t.queue_raw(b"\x00\x40")  # $4000 little-endian on the wire
         t.queue_token(TOK_ACK)  # divider write
-        with mock.patch.object(api, "time", FakeTime(sleep=None)):
+        slow_reads = itertools.count(step=b._DIVIDER_LATCH_WINDOW_S)
+        with mock.patch.object(
+            api, "time", FakeTime(sleep=None, monotonic=lambda: next(slow_reads))
+        ):
             n = b._tune_play_divider()
         self.assertEqual(n, 2)
         # Divider byte patched at player_base + DIVIDER_OFFSET ($C300+59=$C33B).
         self.assertIn(b"\x64\xfb\xc3\x3b\x00\x01\x02", bytes(t.sent))
+
+    def test_fast_reads_still_see_the_top_of_the_timers_count(self):
+        # A TeensyROM+ answers a read in 0.3 ms, so a burst can start and end
+        # low in one count of the timer.
+        latch = kernal_cia1_latch("NTSC")
+        phi2 = actual_rate_for_latch(latch, "NTSC") * (latch + 1)
+        for start in range(0, latch, latch // 12):
+            with self.subTest(count_at_first_read=start):
+                b, _ = self._backend(read=True)
+                b._sid_player_layout = _DEFAULT_PLAYER_LAYOUT
+                b._sid_parsed = parse_psid_for_player(make_psid(clock="PAL"))
+                b._sid_play_rate = "auto"
+                clock = [0.0]
+
+                def count_down(_addr, _length, clock=clock, start=start):
+                    clock[0] += 0.0003
+                    return ((start - int(clock[0] * phi2)) % (latch + 1)).to_bytes(2, "little")
+
+                now = FakeTime(sleep=None, monotonic=lambda clock=clock: clock[0])
+                with (
+                    mock.patch.object(b, "read_memory", side_effect=count_down),
+                    mock.patch.object(b, "_emit"),
+                    mock.patch.object(b, "flush"),
+                    mock.patch.object(api, "time", now),
+                ):
+                    b._tune_play_divider()
+                self.assertAlmostEqual(b.sid_vsync_play_rate_hz(), frame_rate("PAL"), places=1)
 
     def test_cue_song_reinit_on_tr_is_pure_dma(self):
         # SHIFT-driven subtune re-INIT is a pure-DMA vector swap (no reset / no
