@@ -1721,9 +1721,7 @@ class AVFileSource:
         audio_epoch: Callable[[], int] | None = None,
     ):
         """Start the demuxer thread. ``audio_push=None`` skips audio decode
-        entirely — used by the REU-staged audio path where the soundtrack
-        has already been pre-decoded into REU and the demuxer shouldn't
-        waste CPU decoding + resampling audio just to discard it.
+        entirely, for a scene that plays silent.
 
         ``audio_end`` is the sink's ``end_input``, called after the last push
         of every pass that reaches EOF with no seek pending, and when the
@@ -2131,17 +2129,12 @@ class AVFileSource:
         """Append (pts, img) to the video buffer, blocking while it is full.
         Returns False only when the source closed mid-wait (stop demuxing).
 
-        Backpressure rationale: the old behavior (silent-drop oldest frames)
-        was a safety net under host-DMA mode, where AudioStreamer's
-        push_samples blocking throttle keeps the demuxer at real-time and the
-        buffer never filled in practice. In REU mode there's no audio
-        backpressure (audio is pre-decoded and lives in REU), so the demuxer
+        Dropping the oldest frames instead was rejected: with no audio push to
+        throttle it (a scene that plays silent), the demuxer
         would race ahead, fill the buffer, and start dropping the EARLIEST
         frames — leaving current_frame() with no frames at PTS ≤ the audio
         clock for several seconds. User-visible symptom: video freezes early
-        in playback for a long time, then "catches up" near the end. Blocking
-        the demuxer until the consumer drains is correct in both modes;
-        host-DMA just doesn't hit the wait."""
+        in playback for a long time, then "catches up" near the end."""
         self._video_read_s = self._clock_to_content(pts)
         cut = self._observe_shot(pts, img)
         while True:

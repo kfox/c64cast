@@ -22,8 +22,10 @@ from c64cast.app import config_serialize as ser
 from c64cast.app import doctor, paths, scene_factory
 from c64cast.app.upgrade import Release
 from c64cast.audio import dac_calibration_store
+from c64cast.audio.audio_handlers import REU_MIC_END
 from c64cast.hw.backend import HardwareProfile
 from c64cast.hw.c64 import DEFAULT_DAC_SAMPLE_RATE, max_safe_sample_rate
+from c64cast.hw.hw_provision import REU_SIZE_BYTES
 
 # The doctor loads configs, and loading reads the machine-settings file, so point
 # $C64CAST_SETTINGS at a missing path for the module. Tests that want a machine
@@ -811,6 +813,19 @@ class ReuStatusProbeTest(unittest.TestCase):
                 (reu,) = [d for d in diags if d.subject.endswith("(REU)")]
                 self.assertEqual(reu.level, level)
                 self.assertIn(says, reu.message)
+
+    def test_the_size_the_audio_pump_needs_is_the_one_the_run_checks(self):
+        loaded = _load("""
+            [ultimate64]
+            url = "http://fake"
+            auto_reu = false
+            [audio]
+            use_reu_pump = true
+        """)
+        diags = self._patch_connectivity_to_reu_status(loaded, "Enabled", "2 MB")
+        (reu,) = [d for d in diags if d.subject.endswith("(REU)")]
+        needed = min(s for s in REU_SIZE_BYTES.values() if s >= REU_MIC_END) >> 20
+        self.assertIn(f"use_reu_pump needs {needed} MB", reu.message)
 
     def test_no_reu_request_skips_reu_probe(self):
         """Default config (no REU opt-in) must not run the REU REST query.

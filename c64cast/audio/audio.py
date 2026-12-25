@@ -1684,7 +1684,7 @@ class AudioStreamer:
         The AudioStreamer is shared across scenes, so a scene applies its
         per-scene value (or None = source-aware/global default) at setup(). We
         update _dsp_params and rebuild the line chain now; mic scenes rebuild
-        with is_mic=True in start_mic() from the updated params,."""
+        with is_mic=True in start_mic() from the updated params."""
         self._dsp_params = dataclasses.replace(self._dsp_params, pre_emphasis=amount)
         self._dsp = AudioDSP(self._dsp_params, sample_rate=self.sample_rate, is_mic=False)
 
@@ -3131,8 +3131,8 @@ class AudioStreamer:
     def splice_position_seconds(self) -> float:
         """Where a sample fed now is heard: `position_seconds()` plus
         `ring_lead_seconds()`, from one read of the clock. Two reads put the
-        sum off by however far the clock moved between them. In the REU pump
-        mode there is no ring lead, and it is the position."""
+        sum off by however far the clock moved between them. On the REU mic
+        pump there is no ring lead, and it is the position."""
         rate = self.effective_rate
         if not rate:
             return 0.0
@@ -3411,7 +3411,7 @@ class AudioStreamer:
 
         The anchor is the ``position_seconds()`` at which the first sample
         pushed after the cut is heard: the landed count plus the chunk the
-        worker is writing, from one read of both. No-op in REU-pump mode."""
+        worker is writing, from one read of both. No-op on the REU mic pump."""
         if self._wall_clocked:
             return FlushCut(None, self.position_seconds())
         rate = self.effective_rate
@@ -3449,18 +3449,18 @@ class AudioStreamer:
         re-seeks. Returns the splice anchor (see :meth:`cut`); ``cut`` is one
         already taken, else this takes it. ``silence_output`` additionally
         asks the worker to NEUTRAL-fill the unplayed ring region (pause fast
-        mute) — the worker owns write_addr, so it executes the ring stomp, not
-        this thread.
+        mute) — the worker owns the write head, so it executes the ring stomp,
+        not this thread.
 
         Nothing is drained here: each blob carries the epoch it was pushed
         in, and the worker discards a retired one when it takes it, through
         :meth:`_discard_unpushed`, whose paired subtract leaves
         ``position = pushed - queued`` unchanged. A drain could not tell the
         retired blobs from post-splice ones a demuxer pushed between the cut
-        and this call. No-op in REU-pump mode (no host queue to flush)."""
+        and this call. No-op on the REU mic pump (no host queue to flush)."""
         if cut is None:
             cut = self.cut()
-        if self._reu_pump_armed:
+        if self._wall_clocked:
             return cut.anchor_s
         if silence_output:
             self._stomp_requested = True

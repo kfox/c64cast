@@ -76,7 +76,7 @@ The NMI is driven by CIA #2 Timer A, which counts an **integer** number of PHI2 
 
 The offset itself is inaudible and does not distort: the servo adjusts the producer's *pace*, not the sample content, so nothing is duplicated or dropped — +0.267 % is a 4.6-cent pitch shift, against a 50-cent quarter tone. It is also common-mode, since video is slaved to `position_seconds()`, so A/V sync doesn't see it. Left uncorrected it would still put a standing bias in every samples→real-time conversion, and hand the host-DMA servo a fixed error to absorb before it could start correcting for anything real.
 
-`AudioStreamer.effective_rate` exposes the achieved value, and it — not `sample_rate` — is the timebase: producer pacing, the adaptive loop's target, `position_seconds()`, and the rate file paths resample/pre-encode content to. A decoded track therefore plays at exactly real time and pitch, and the `clock/wall` gauge that calibrates `[audio].dac_bitmap_tempo_*` reads true.
+`AudioStreamer.effective_rate` exposes the achieved value, and it — not `sample_rate` — is the timebase: producer pacing, the adaptive loop's target, `position_seconds()`, and the rate file paths resample content to. A decoded track therefore plays at exactly real time and pitch, and the `clock/wall` gauge that calibrates `[audio].dac_bitmap_tempo_*` reads true.
 
 Every latch the timer arms is held to `[ceiling_latch, 0xFFFF]` — the handler budget and the 16-bit Timer A — and `nominal_latch` is held there too, so `effective_rate` reports what is armed rather than what was asked. Load refuses rates outside that range, so the clamp engages only where load could not see the machine: an unresolved `auto` is validated as NTSC, and a PAL machine's ceiling sits lower. `NmiTimer.start` logs a WARNING naming the requested latch when it does, and `set_nmi_latch_for_mode` logs one when a `pitch_mult_*` is what the clamp caught (load only checks that a multiplier is positive). Before the clamp, a warn-band rate with `nmi_rate_adaptive` armed at the ceiling while `effective_rate` still reported nominal (14 kHz NTSC: 13636 Hz played, 14010 Hz assumed, 2.7 % flat); a `pitch_mult_*` above about 1.13 at 12 kHz armed a period under the budget; and a rate below ≈15.6 Hz had its latch truncated modulo 65536. That clamp is `c64.nmi_latch_for_rate`, and the NMI diag probes arm and pace through it too, so a probe measures the rate the streamer would arm; `tr_nmi_rate_ceiling.py` and `halt_shape_probe.py --store-timing` alone pass `ceiling=1`, since finding the budget means arming past it.
 
@@ -265,7 +265,7 @@ When the config opts into a REU-staged path as a **hard** requirement (`[audio].
 If it is disabled or below 16 MB the severity depends on `auto_reu`:
 
 * `auto_reu` on → **ok**, because the run will provision it live.
-* `auto_reu = false` → **error** for a disabled REU, since the sampler would play silence, and **warn** for a small one. Staged video and the pump fall back to host DMA in both cases.
+* `auto_reu = false` → **error** for a disabled REU, since the sampler would play silence, and **warn** for a small one. Staged video falls back to host DMA in both cases, the pump only on a disabled REU or one under 2 MB.
 
 The hint points at both `auto_reu` and the F2 menu path. `read_reu_config(api)` is the one REST query (`fetch_config_section`) behind the provisioner and `settle_reu`.
 
@@ -682,7 +682,7 @@ The 64 KB ring was never the margin. The 1600-byte lead was. A C64-side governor
 
 **The fence.** A trim that landed after `stop()` restored the kernal CIA #1 latch would leave the jiffy IRQ, `SCNKEY` and the cursor blink at the pump's rate for every later scene. Each governor carries a token from the pump arm that created it, and `_write_mic_pump_latch` writes only while that token is current, under `_pump_trim_lock`. `_disarm_reu_pump` bumps the token under the same lock before its restore, so a write in flight finishes first and none starts after. A governor whose write is refused retires. A later arm takes a new token, so a governor left over from an earlier scene cannot trim the next pump either.
 
-`[audio].reu_pump_governor` (on by default) gates it, as it gates the video pumps' C64-side governor. `stop()` logs the run's ring-lead range, the trim range, the last latch and how many trims went unconfirmed.
+`[audio].reu_pump_governor` (on by default) gates it. `stop()` logs the run's ring-lead range, the trim range, the last latch and how many trims went unconfirmed.
 
 **`MicLeadShaper`** runs on the callback, after the DSP and before the encoder. It applies the drop fraction in one of two modes:
 - **Resample mode.** Within ±3 % (`MIC_LEAD_RESAMPLE_MAX`) it resamples by linear interpolation. Single samples are effectively dropped or repeated, and the read phase carries across blocks, so a block edge is an ordinary sample.
@@ -723,6 +723,8 @@ With `[audio].use_reu_pump` on, a video's sound goes through a 64 KB ring at `RE
 **Running dry.** The ring ahead of the head always holds silence, so a stalled source is heard as silence rather than as the ring's previous lap. Once the head is too near the NMI for a write to be fetched in time, `_keep_ahead` steps it forward over that silence and records the step as padding, which the clock leaves out: the picture waits with the sound. After the producer's end it is counted as sound instead, so the clock runs on past the track and the scene can end.
 
 **A seek** calls `cut()`, which rewinds the head to the nearest position a write still reaches (`MIN_LEAD_BYTES`, about half a second) and silences what was queued past it. Running dry until the lead is back is the seek's doing and is not counted as an underrun.
+
+**A transport pause** (`flush(silence_output=True)`) also silences the half second a cut leaves. `_mute_unplayed` writes silence over it in the REU ring first, then reads the pointers and stomps the `$4000` ring from the NMI's to the pump's. The other order would let the pump fetch sound after the stomp. Without it the sound ran on for half a second over the held picture and was played again at the resume.
 
 **A link that goes down** holds the producer at the write that failed (`_write_through_outage`) until it lands or the scene stops, and a blocked `push_samples` waits with it. Skipping the write would leave the ring's previous lap where silence was meant to be.
 

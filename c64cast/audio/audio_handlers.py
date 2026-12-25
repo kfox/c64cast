@@ -323,9 +323,8 @@ REU_UPLOAD_SLICE = 32 * 1024  # bytes per socket REUWRITE (one per slice)
 #
 # Seeding W exactly half a ring behind R (dst = src = RING_BUFFER_SIZE/2) is
 # the symmetric optimum: half a ring of jitter headroom in both directions.
-# Continuity is unaffected because src offset ≡ dst position (mod ring) — the
-# pump re-writes the upper half of the prefill with identical bytes once at
-# startup.
+# Continuity is unaffected because src offset ≡ dst position (mod ring): the
+# host writes the first half ring itself and the pump carries on from there.
 REU_PUMP_INITIAL_MARGIN = RING_BUFFER_SIZE // 2  # 4096 B = half the ring
 
 # Pump chunk for bitmap (heavy-bus) scenes; char/blank scenes keep 128. The
@@ -391,8 +390,7 @@ REU_PUMP_SETTLE_S = 0.05
 REU_GOVERNOR_PUMP_OVERDRIVE = 1.5
 #
 # Gap is in 256-byte (HI-byte) units. The ring spans 32 HI values ($40-$5F), so
-# gap_hi = (dst_hi - R_hi) & $1F. Masking to 5 bits also discards the garbage
-# the U64 REU returns in the upper bits of the dst HI read-back. The threshold
+# gap_hi = (dst_hi - R_hi) & $1F. The threshold
 # is half a ring, matching the bring-up seed, so bang-bang control parks the gap
 # symmetrically with ~4 KB before either a lap or an underrun.
 REU_GOVERNOR_GAP_THRESHOLD_HI = REU_PUMP_INITIAL_MARGIN >> 8  # 16 (= half ring)
@@ -481,7 +479,7 @@ def _governor_test(w_hi_addr: int, skip: bytes) -> bytes:
         LDA w_hi_addr   ; 4 cyc
         SEC             ; 2
         SBC $C026       ; 4  (R_hi)
-        AND #$1F        ; 2  (gap_hi mod 32; masks REU read-back garbage too)
+        AND #$1F        ; 2  (gap_hi mod 32)
         CMP #threshold  ; 2
         BCC pump        ; 2/3  W less than half a ring ahead
         CMP #overtake   ; 2
@@ -811,9 +809,7 @@ assert len(REU_IRQ_HANDLER_TRACKED) == 24, (
 assert REU_PUMP_HANDLER_ADDR + len(REU_IRQ_HANDLER_TRACKED) <= REU_PUMP_BODY_SUBROUTINE_ADDR
 
 
-# Same architecture as the video REU pump above, but the REU source
-# side is also a ring (the mic produces samples in real time, so we can't
-# preload). Host's sounddevice callback REUWRITEs each encoded chunk into
+# The mic's pump. Host's sounddevice callback REUWRITEs each encoded chunk into
 # the REU mic ring at `AudioStreamer._mic_reu_write_pos`, wrapping at REU_MIC_SIZE. The
 # C64-side IRQ handler reads from the same ring at the matched pump rate
 # (CIA #1 latch derived from the live NMI latch by

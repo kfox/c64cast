@@ -258,6 +258,8 @@ class ReuStream:
         if self.paused:
             time.sleep(IDLE_WAIT_S)
             return
+        if self._st._stomp_requested:
+            self._mute_unplayed()
         self._silence_stale()
         if self._armed:
             self._read_pump()
@@ -331,6 +333,20 @@ class ReuStream:
         if end - self._silent_to >= WRITE_BYTES:
             self._silence(max(self._silent_to, end - RING_BYTES), end)
             self._silent_to = end
+
+    def _mute_unplayed(self) -> None:
+        """Silence what a transport pause left ahead of the NMI: the REU first,
+        so that nothing the pump fetches after the pointers are read is sound."""
+        self._st._stomp_requested = False
+        with self._lock:
+            played, head = int(self._played.at(time.monotonic())), self._head
+        self._silence(played, head)
+        if not self._armed:
+            return
+        self._st.api.flush()
+        reading = read_mic_pump(self._st.api.read_memory, READ_TIMEOUT_S)
+        if reading is not None:
+            self._st._stomp_from(reading.r, reading.w, self._current)
 
     def _keep_ahead(self) -> None:
         """Step the head over silence once the NMI is too close behind it for

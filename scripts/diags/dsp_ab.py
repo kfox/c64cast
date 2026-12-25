@@ -243,8 +243,8 @@ def main() -> int:
         f"agc={params.agc and args.mic}"
     )
 
-    # Both paths share the same peak-normalize front-end (what AVFileSource and
-    # the REU pre-encode do). The mic path normally wouldn't peak-normalize, but
+    # Both paths share the same peak-normalize front-end (what AVFileSource
+    # does). The mic path normally wouldn't peak-normalize, but
     # for an apples-to-apples A/B we feed both variants the same input.
     norm = _peak_normalize(floats)
 

@@ -313,6 +313,36 @@ class ReuStreamTest(unittest.TestCase):
         self._run(6.0)
         self.assertEqual(set(self.heard[-24000:]), {self.neutral})
 
+    def _write_ring(self, address: str, data: bytes) -> None:
+        for at, value in enumerate(data, int(address, 16) - RING_BUFFER_ADDR):
+            ahead = (at - int(self.position)) % RING_BUFFER_SIZE
+            if ahead < self.fetched - int(self.position):
+                self.ring[int(self.position) + ahead] = value
+
+    def test_a_transport_pause_falls_silent_at_once(self):
+        self._start(30)
+        self._run(5.0)
+        self.api.write_memory_file = self._write_ring
+        at = len(self.heard)
+        self.st.flush(silence_output=True)
+        self._run(2.0)
+        self.assertLess(self.heard[at:].count(SOUND), 1500)
+        self.st.flush()
+        self._push(4, value=0x22)
+        self._run(3.0)
+        self.assertIn(0x22, self.heard[at:])
+
+    def test_encoded_bytes_are_heard_and_counted_ahead_of_what_follows(self):
+        self.st.push_encoded(bytes([0x22]) * 1200)
+        self.assertEqual(self.st._queued_samples, 1200)
+        self._start(30)
+        self._run(12.0)
+        self.assertEqual(set(self.heard[:1200]), {0x22})
+        self.assertEqual(set(self.heard[1200:]), {SOUND})
+        self.assertAlmostEqual(
+            self.st.position_seconds(), self.position / self.st.effective_rate, delta=0.01
+        )
+
     def test_a_pause_holds_the_clock_and_loses_nothing(self):
         self._start(30)
         self._run(5.0)

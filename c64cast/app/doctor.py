@@ -2409,8 +2409,9 @@ def _probe_reu_status(name: str, cfg: Config, api: object) -> list[Diagnostic]:
                 subject=subject,
                 message=(
                     f"REU enabled, size {size}, with [ultimate64].auto_reu off "
-                    f"({reason_str}). REU-staged video and [audio].use_reu_pump need "
-                    f"{hw_provision.REU_PROVISION_SIZE} and fall back to host DMA."
+                    f"({reason_str}). REU-staged video needs "
+                    f"{hw_provision.REU_PROVISION_SIZE} and [audio].use_reu_pump needs "
+                    "2 MB; with less they fall back to host DMA."
                 ),
                 hint=(
                     "Set [ultimate64].auto_reu = true to grow it for the run, or on the "
