@@ -217,63 +217,14 @@ class RingPositionTest(HeardAssertions):
         self.assert_code(self.s.get_recent_samples(WINDOW), HIGH)
 
 
-class ReuPumpTest(HeardAssertions):
+class ReuMicPumpTest(HeardAssertions):
     def setUp(self):
-        self.clock = FrozenClock(100.0, "monotonic", sleep=lambda _s: None)
-        patcher = mock.patch.object(audio_mod, "time", self.clock)
-        patcher.start()
-        self.addCleanup(patcher.stop)
         self.s = _streamer(use_reu_pump=True)
         self.addCleanup(self._stop)
 
     def _stop(self) -> None:
         with quiet_logging():
             self.s.stop()
-
-    def _stage(self, track: bytes, **kw: Any) -> None:
-        with quiet_logging():
-            self.s.start_for_reu_staged(track, **kw)
-
-    def _play(self, samples: int) -> None:
-        self.clock.advance((samples + 0.5) / self.s.effective_rate)
-
-    def test_a_staged_track_is_read_where_the_pump_plays_it(self):
-        self._stage(bytes([HIGH]) * CHUNK + bytes([LOW]) * CHUNK)
-        self.assert_silent(self.s.get_recent_samples(WINDOW))
-        self._play(WINDOW)
-        self.assert_code(self.s.get_recent_samples(WINDOW), HIGH)
-        self._play(CHUNK)
-        self.assert_code(self.s.get_recent_samples(WINDOW), LOW)
-
-    def test_a_track_shorter_than_the_window_reads_silence_before_its_start(self):
-        self._stage(bytes([HIGH]) * (WINDOW // 2))
-        self._play(WINDOW // 4)
-        recent = self.s.get_recent_samples(WINDOW)
-        self.assert_silent(recent[: -WINDOW // 4])
-        self.assert_code(recent[-WINDOW // 4 :], HIGH)
-
-    def test_a_staged_track_falls_silent_at_its_end(self):
-        self._stage(bytes([HIGH]) * CHUNK)
-        self._play(CHUNK + WINDOW // 2)
-        recent = self.s.get_recent_samples(WINDOW)
-        self.assert_code(recent[: WINDOW // 2], HIGH)
-        self.assert_silent(recent[WINDOW // 2 :])
-        self._play(WINDOW)
-        self.assert_silent(self.s.get_recent_samples(WINDOW))
-
-    def test_a_held_staged_track_reads_silence(self):
-        track = bytes([HIGH]) * 2 * CHUNK
-        self._stage(track)
-        self._stop()
-        self._stage(track, hold=True)
-        self._play(CHUNK)
-        self.assert_silent(self.s.get_recent_samples(WINDOW))
-
-    def test_a_stopped_staged_track_reads_silence(self):
-        self._stage(bytes([HIGH]) * CHUNK)
-        self._play(CHUNK)
-        self._stop()
-        self.assert_silent(self.s.get_recent_samples(WINDOW))
 
     def _speak(self, code: int, n: int) -> None:
         block = (_pcm(code, n) / 32767).astype(np.float32).reshape(-1, 1)
@@ -298,13 +249,6 @@ class ReuPumpTest(HeardAssertions):
             mock.patch.object(self.s.api, "reu_write", side_effect=OSError("link")),
         ):
             self._speak(LOW, REU_MIC_BOOTSTRAP_BYTES + REU_MIC_RING_LEAD)
-        self.assert_silent(self.s.get_recent_samples(WINDOW))
-
-    def test_a_staged_track_does_not_outlive_its_scene(self):
-        self._stage(bytes([HIGH]) * 2 * CHUNK)
-        self._stop()
-        self._start_mic()
-        self._play(CHUNK)
         self.assert_silent(self.s.get_recent_samples(WINDOW))
 
 

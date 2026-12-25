@@ -196,8 +196,7 @@ Commodore's bus at all, and one transfer moves the bytes into main memory.
 
 | Offset | Contents |
 |---|---|
-| `$000000` | A video scene's pre-encoded soundtrack |
-| `$100000` | The 64 KB microphone ring |
+| `$100000` | The 64 KB ring for a video's sound or the microphone |
 | `$200000` | The 1 MiB sampler ring |
 | `$300000` | The ASID ring player's frame slots |
 | `$E00000` | Character-mode screen staging |

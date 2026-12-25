@@ -53,9 +53,10 @@ KEEP_BEHIND_BYTES = 2 * SAMPLE_TAP_SIZE
 READ_INTERVAL_S = 1.0
 READ_TIMEOUT_S = 0.5
 RATE_WINDOW_S = 8.0
-# A reading this far off the estimate is a jump, not drift: at the 2.7 % the
-# NMI loses under mhires, a second's drift is about 330 bytes.
-SNAP_BYTES = 1024
+# A reading this far off the estimate is a jump, not drift: the unplayed part
+# of the $4000 ring is known only modulo the ring. A tenth of the NMI's ticks
+# lost, as host-DMA screens cost it, drifts 1200 bytes a second.
+SNAP_BYTES = RING_BUFFER_SIZE // 2
 CORRECTION_GAIN = 0.5
 IDLE_WAIT_S = 0.05
 LINK_RETRY_S = 0.5
@@ -110,7 +111,7 @@ class PlayedEstimate:
             self._position = measured
             self._marks.clear()
         else:
-            self._position = expected + CORRECTION_GAIN * error
+            self._position = expected + (CORRECTION_GAIN if self.measured else 1.0) * error
         self._marks.append((now, measured))
         while len(self._marks) > 2 and self._marks[1][0] <= now - RATE_WINDOW_S:
             self._marks.popleft()
@@ -258,6 +259,8 @@ class ReuStream:
         if self.paused:
             time.sleep(IDLE_WAIT_S)
             return
+        if self._st._stomp_requested:
+            self._mute_unplayed()
         self._silence_stale()
         if self._armed:
             self._read_pump()
@@ -331,6 +334,22 @@ class ReuStream:
         if end - self._silent_to >= WRITE_BYTES:
             self._silence(max(self._silent_to, end - RING_BYTES), end)
             self._silent_to = end
+
+    def _mute_unplayed(self) -> None:
+        """Silence what a transport pause left ahead of the NMI: the REU first,
+        so that nothing the pump fetches after the pointers are read is sound."""
+        self._st._stomp_requested = False
+        with self._lock:
+            played = int(self._played.at(time.monotonic()))
+            end = max(self._head, self._stale_to)
+            self._stale_to = 0
+        self._silence(played, end)
+        if not self._armed:
+            return
+        self._st.api.flush()
+        reading = read_mic_pump(self._st.api.read_memory, READ_TIMEOUT_S)
+        if reading is not None:
+            self._st._stomp_from(reading.r, reading.w, self._current)
 
     def _keep_ahead(self) -> None:
         """Step the head over silence once the NMI is too close behind it for

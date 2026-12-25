@@ -28,6 +28,7 @@ from c64cast.app.config import ColorCfg
 from c64cast.audio import sampler as sampler_mod
 from c64cast.audio.audio import AudioStreamer, PumpInstallError
 from c64cast.audio.audio_handlers import CHUNK_SIZE, PREBUFFER_CHUNKS, VIDEO_EXTRA_QUEUED_SAMPLES
+from c64cast.audio.audio_marker import synthesize_marker
 from c64cast.audio.audio_servo import HOST_DMA_SERVO_TARGET_GAP
 from c64cast.audio.sampler import DEFAULT_LEAD_SECONDS, UltimateAudioSampler
 from c64cast.audio.splice import FlushCut
@@ -2115,9 +2116,7 @@ class VideoSceneSpliceTest(unittest.TestCase):
         self.assertFalse(scene.transport.resync)
         self.assertEqual(source.muted_calls, [True])
 
-    def test_a_network_input_resyncs_its_streamed_sound_under_the_reu_pump_setting(self):
-        # Its sound streams rather than going to the pump, so the transport
-        # follows it as it would with the pump off.
+    def test_sound_streamed_through_the_reu_pump_resyncs(self):
         scene, _, audio = self._resync_scene(position=7.0)
         audio.use_reu_pump = True
         scene.transport.touch()
@@ -4514,13 +4513,6 @@ class SoundtrackShorterThanPictureTest(unittest.TestCase):
         # The last picture is shown for its whole interval, not cut at its stamp.
         self.assertAlmostEqual(pushed[0] / self.RATE, self.SECONDS, delta=0.005)
 
-    def test_the_preload_runs_to_the_end_of_the_last_picture(self):
-        from c64cast.video.video import decode_audio_full
-
-        # Matroska stamps in milliseconds, so the last picture ends a hair off.
-        played = decode_audio_full(self.path, self.RATE).size / self.RATE
-        self.assertAlmostEqual(played, self.SECONDS, delta=0.001)
-
 
 @unittest.skipUnless(ensure_pyav(), "PyAV not installed")
 class CloseDuringAStalledReadTest(unittest.TestCase):
@@ -5087,13 +5079,14 @@ class TempoRetuneTest(unittest.TestCase):
         self.assertAlmostEqual(sum(a.size for a in sink) / 400_000, 0.6, delta=0.01)
 
     def _tone_through_the_rate_scaler(
-        self, scales: list[float], *, by_rate: bool | None = None
+        self, scales: list[float], *, by_rate: bool | None = None, pitch: float | None = None
     ) -> np.ndarray:
         import av
 
         sink: list[np.ndarray] = []
         src = _make_emit_audio_stub(sink, tempo_scale=scales[0])
-        src._tempo_by_rate = True
+        src._tempo_by_rate = pitch is None
+        src._tempo_pitch = pitch or 1.0
         src.target_sr = self.SR
         src._atempo_graph, src._atempo_filter = src._new_tempo_stage(scales[0])
         src._audio_fed_s = src._video_read_s = None
@@ -5131,10 +5124,21 @@ class TempoRetuneTest(unittest.TestCase):
         src.request_tempo_scale(0.93217)
         self.assertEqual(src._pending_tempo, round(self.SR * 0.93217) / self.SR)
 
+    def test_atempo_makes_up_the_length_the_resampler_got(self):
+        with self.assertLogs("c64cast.video.video", level="INFO"):
+            src = self._open(0.97, tempo_follow=True, tempo_pitch=0.98503)
+        self.assertEqual(src._tempo_pitch, round(self.SR * 0.98503) / self.SR)
+
     def test_a_retune_by_rate_loses_no_sound(self):
         out = self._tone_through_the_rate_scaler([0.97, 0.9])
         self.assertAlmostEqual(out.size / (self.SR * 4), 0.97 + 0.9, delta=0.002)
         self.assertAlmostEqual(self._tone_hz(out[-self.SR :]) * 0.9, 400.0, delta=1.0)
+
+    def test_a_sink_flat_by_a_fixed_amount_gets_its_pitch_back_at_any_speed(self):
+        out = self._tone_through_the_rate_scaler([0.98, 0.9], pitch=0.95)
+        self.assertAlmostEqual(out.size / (self.SR * 4), 0.98 + 0.9, delta=0.02)
+        for part in (out[: self.SR], out[-self.SR :]):
+            self.assertAlmostEqual(self._tone_hz(part) * 0.95, 400.0, delta=1.0)
 
     def test_a_retune_can_change_between_resampling_and_atempo(self):
         for by_rate, hz in ((False, 400.0), (True, 400.0 / 0.88)):
@@ -5148,7 +5152,12 @@ class TempoRetuneTest(unittest.TestCase):
             src.request_tempo_scale(0.4)
 
     def _open(
-        self, tempo_scale: float, *, tempo_follow: bool, tempo_by_rate: bool = False
+        self,
+        tempo_scale: float,
+        *,
+        tempo_follow: bool,
+        tempo_by_rate: bool = False,
+        tempo_pitch: float = 1.0,
     ) -> AVFileSource:
         """A real `AVFileSource.__init__` over a fake container with one
         video and one audio stream."""
@@ -5169,6 +5178,7 @@ class TempoRetuneTest(unittest.TestCase):
                 tempo_scale=tempo_scale,
                 tempo_follow=tempo_follow,
                 tempo_by_rate=tempo_by_rate,
+                tempo_pitch=tempo_pitch,
             )
 
     def test_a_following_source_opened_at_one_can_still_be_retuned(self):
@@ -5601,21 +5611,23 @@ class VideoSceneAudioHoldTest(unittest.TestCase):
     """The sound at clip time 0 starts with its picture: setup() brings the
     sink up with its clock held, and the first shown frame releases it."""
 
+    def setUp(self):
+        self.started: list[str] = []
+
     def _local_clip(self) -> str:
-        """An existing local path: a network input never takes the REU preload."""
         fd, path = tempfile.mkstemp(suffix=".mp4")
         os.close(fd)
         self.addCleanup(os.remove, path)
         return path
 
-    def _setup(self, audio: Any, *, start_s: float = 0.0) -> VideoScene:
+    def _setup(self, audio: Any, *, start_s: float = 0.0, marker: bool = False) -> VideoScene:
         clip = self._local_clip()
         with (
             mock.patch("c64cast.scenes.scenes.ensure_pyav", return_value=True),
-            mock.patch("c64cast.scenes.scenes.AVFileSource"),
-            mock.patch.object(VideoScene, "_preencode_audio_for_reu", return_value=b"\x07"),
+            mock.patch("c64cast.scenes.scenes.AVFileSource") as source_cls,
             mock.patch.object(scenes, "reu_pump_skips_irq_hook", return_value=False),
         ):
+            source_cls.return_value.start.side_effect = lambda **_: self.started.append("demuxer")
             scene = VideoScene(
                 api=mock_backend(),
                 audio=audio,
@@ -5623,6 +5635,7 @@ class VideoSceneAudioHoldTest(unittest.TestCase):
                 file=clip,
                 setup_progress=False,
                 start_s=start_s,
+                prepend_alignment_marker=marker,
             )
             scene.setup()
         self.addCleanup(scene.teardown)
@@ -5646,84 +5659,38 @@ class VideoSceneAudioHoldTest(unittest.TestCase):
         audio.release_hold.assert_not_called()
         self.assertTrue(scene._audio_held)
 
-    def test_the_reu_pump_is_staged_held(self):
+    def test_the_reu_pump_is_started_held(self):
         audio = mock.create_autospec(AudioStreamer, instance=True)
-        audio.use_reu_pump = True
+        audio.can_stream_to_reu = True
         scene = self._setup(audio)
-        self.assertIs(audio.start_for_reu_staged.call_args.kwargs["hold"], True)
+        audio.start_for_reu_stream.assert_called_once()
         audio.release_hold.assert_not_called()
         self.assertTrue(scene._audio_held)
 
-    def test_a_network_input_streams_its_sound_instead_of_preloading_it(self):
-        # A stream has no end for the preload to reach: a live one held setup
-        # for as long as the REU's worth of sound took to arrive, and one whose
-        # sound track sends nothing held it for good.
+    def test_a_local_files_sound_is_pushed_to_the_reu_pump_by_the_demuxer(self):
         audio = mock.create_autospec(AudioStreamer, instance=True)
-        audio.use_reu_pump = True
-        audio.can_stream_to_reu = False
-        audio.effective_rate = 8000.0
-        with (
-            mock.patch("c64cast.scenes.scenes.ensure_pyav", return_value=True),
-            mock.patch("c64cast.scenes.scenes.AVFileSource") as source_cls,
-            mock.patch("c64cast.scenes.scenes.decode_audio_full") as preload,
-        ):
-            scene = VideoScene(
-                api=mock_backend(),
-                audio=audio,
-                display_mode=mock.MagicMock(),
-                file=STUB_VIDEO_URL,
-                setup_progress=False,
-            )
-            self.addCleanup(scene.teardown)
-            scene.setup()
-        preload.assert_not_called()
-        audio.start_for_reu_staged.assert_not_called()
-        audio.start_for_external_source.assert_called_once_with(
-            hold=True, on_held_full=None, extra_queued_samples=VIDEO_EXTRA_QUEUED_SAMPLES
-        )
-        # Streamed sound is normalized by the source's own peak scan.
-        self.assertIs(source_cls.call_args.kwargs["scan_audio_peak"], True)
-        self.assertEqual(
-            source_cls.return_value.start.call_args.kwargs["audio_push"], audio.push_samples
-        )
+        audio.can_stream_to_reu = True
+        scene = self._setup(audio)
+        source = cast(mock.MagicMock, scene.source)
+        self.assertIs(source.start.call_args.kwargs["audio_push"], audio.push_samples)
+        audio.push_encoded.assert_not_called()
+
+    def test_the_alignment_marker_is_queued_on_the_reu_pump_ahead_of_the_soundtrack(self):
+        audio = mock.create_autospec(AudioStreamer, instance=True)
+        audio.can_stream_to_reu = True
+        audio.effective_rate = 12032.0
+        audio.dac_curve = None
+        audio.push_encoded.side_effect = lambda _: self.started.append("marker")
+        self._setup(audio, marker=True)
+        self.assertEqual(self.started, ["marker", "demuxer"])
+        self.assertEqual(audio.push_encoded.call_args.args[0], synthesize_marker(12032))
 
     def test_a_failed_reu_install_holds_nothing(self):
         audio = mock.create_autospec(AudioStreamer, instance=True)
-        audio.use_reu_pump = True
-        audio.start_for_reu_staged.side_effect = PumpInstallError("no")
+        audio.can_stream_to_reu = True
+        audio.start_for_reu_stream.side_effect = PumpInstallError("no")
         scene = self._setup(audio)
         self.assertFalse(scene._audio_held)
-
-    def test_a_soundtrack_the_reu_decode_rejects_plays_the_clip_silent(self):
-        audio = mock.create_autospec(AudioStreamer, instance=True)
-        audio.use_reu_pump = True
-        audio.effective_rate = 8000.0
-        # PyAV's InvalidDataError is a ValueError; the plain base keeps the
-        # test runnable without the optional `video` extra.
-        bad = ValueError("Invalid data found when processing input")
-        clip = self._local_clip()
-        with (
-            mock.patch("c64cast.scenes.scenes.ensure_pyav", return_value=True),
-            mock.patch("c64cast.scenes.scenes.AVFileSource"),
-            mock.patch("c64cast.scenes.scenes.decode_audio_full", side_effect=bad),
-            mock.patch.object(scenes, "reu_pump_skips_irq_hook", return_value=False),
-        ):
-            scene = VideoScene(
-                api=mock_backend(),
-                audio=audio,
-                display_mode=mock.MagicMock(),
-                file=clip,
-                setup_progress=False,
-            )
-            self.addCleanup(scene.teardown)
-            with self.assertLogs("c64cast.scenes.scenes", "ERROR"):
-                scene.setup()
-        audio.start_for_reu_staged.assert_not_called()
-        self.assertIsNone(scene.audio)
-        self.assertFalse(scene._audio_held)
-        self.assertFalse(scene.is_done)
-        assert scene.source is not None
-        cast(Any, scene.source).start.assert_called_once_with(audio_push=None)
 
     def _held_scene(self) -> tuple[VideoScene, _FakeSceneAudio, list[str]]:
         events: list[str] = []
@@ -5809,15 +5776,6 @@ class VideoSceneAudioHoldTest(unittest.TestCase):
         self.assertEqual(source.seeks, [40.0, 40.5])
         self.assertEqual(source.exacts, [False, True])
 
-    def test_a_touch_while_held_whose_pump_cannot_arm_anchors_at_the_restarted_wall_clock(self):
-        scene, audio, _ = self._held_scene()
-        audio.release_hold = mock.Mock(side_effect=PumpInstallError("no"))  # type: ignore[attr-defined]
-        scene.wall_start_time = 100.0
-        with _freeze_time(105.0):
-            scene.transport.touch()
-        self.assertIsNone(scene.audio)
-        self.assertEqual(scene.transport.anchor.clock, 0.0)
-
     def test_start_s_with_a_held_reu_pump_arms_at_the_release_and_keeps_its_offset(self):
         audio = mock.create_autospec(AudioStreamer, instance=True)
         audio.use_reu_pump = True
@@ -5902,17 +5860,6 @@ class VideoSceneAudioHoldTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             scene.release_audio_hold()
         self.assertFalse(scene._audio_held)
-
-    def test_a_pump_that_cannot_arm_leaves_the_scene_on_the_wall_clock(self):
-        scene, audio, events = self._held_scene()
-
-        def fail() -> None:
-            raise PumpInstallError("no")
-
-        audio.release_hold = fail  # type: ignore[attr-defined]
-        self._process(scene, events)
-        self.assertIsNone(scene.audio)
-        self.assertIs(scene._audio_set_aside, audio)
 
 
 def _ramp(lo: int, hi: int) -> np.ndarray:

@@ -62,27 +62,16 @@ from .audio_handlers import (
     PREBUFFER_CHUNKS,
     QUEUE_PUT_TIMEOUT_S,
     READ_PTR_LO_ADDR,
-    REU_AUDIO_BASE,
     REU_AUDIO_DST_TRACKER_ADDR,
-    REU_AUDIO_MAX_BYTES,
     REU_AUDIO_SRC_TRACKER_ADDR,
-    REU_GOVERNOR_MAX_CHUNK,
     REU_GOVERNOR_PUMP_OVERDRIVE,
-    REU_IRQ_HANDLER,
-    REU_IRQ_HANDLER_CHUNK_OFFSETS,
-    REU_IRQ_HANDLER_GOVERNOR,
-    REU_IRQ_HANDLER_GOVERNOR_CHUNK_OFFSETS,
     REU_IRQ_HANDLER_TRACKED,
     REU_MIC_BASE,
     REU_MIC_BOOTSTRAP_BYTES,
     REU_MIC_PUMP_BODY_SUBROUTINE,
     REU_MIC_RING_LEAD,
     REU_MIC_SIZE,
-    REU_PUMP_BODY_SUBROUTINE,
     REU_PUMP_BODY_SUBROUTINE_ADDR,
-    REU_PUMP_BODY_SUBROUTINE_CHUNK_OFFSETS,
-    REU_PUMP_BODY_SUBROUTINE_GOVERNOR,
-    REU_PUMP_BODY_SUBROUTINE_GOVERNOR_CHUNK_OFFSETS,
     REU_PUMP_CHUNK_SIZE,
     REU_PUMP_HANDLER_ADDR,
     REU_PUMP_HANDLER_STUB,
@@ -110,7 +99,6 @@ from .audio_handlers import (
     mic_ring_lead_ok,
     mic_ring_seed,
     patch_chunk_size,
-    reu_pump_chunk_fits_ring,
     stomp_spans,
 )
 from .audio_rate import NmiTimer, RateServo
@@ -364,16 +352,11 @@ class AudioStreamer:
         # params give an identity chain that the encode paths short-circuit.
         self._dsp_params = dsp_params if dsp_params is not None else DSPParams()
         self._dsp = AudioDSP(self._dsp_params, sample_rate=self.sample_rate, is_mic=False)
-        # REU-staged mode: a scene that knows the whole track upfront preloads
-        # it into REU and lets a C64-side IRQ pump refill the ring, replacing
-        # the host-DMA worker. False = start_for_external_source / start_mic.
+        # A C64-side IRQ pump refills the ring from the REU, which the host
+        # keeps filled, in place of the host-DMA worker.
         self.use_reu_pump = use_reu_pump
-        # Uploads the skip-when-ahead governor pump so it self-throttles with
-        # zero host bus writes; False uploads the open-loop one, which drifts
-        # into an echo. Applies to both the plain handler and the tracked
-        # $C180 body the bank-swap video path runs. The REU mic pump's $C180
-        # body has no governed variant, so on that path the flag gates the
-        # host-side MicRingGovernor instead.
+        # Gates the mic pump's host-side MicRingGovernor: its $C180 body has
+        # no room for the governor the soundtrack pump always carries.
         self.reu_pump_governor = reu_pump_governor
         # Closed-loop pacing for the host-DMA worker: read R once per chunk and
         # run servo_period's PI controller on the sleep so the ring gap locks
@@ -398,25 +381,21 @@ class AudioStreamer:
         # _reu_pump_start_time is what position_seconds() uses in REU mode: the
         # host never sees the samples, so the queue counter does not apply.
         self._reu_pump_armed = False
-        # Set while a start(hold=True) waits for release_hold(): the worker
-        # parks before it starts the NMI, and the REU pump's arm waits in
-        # _pending_arm. Set by stop() too, so a parked worker never outlives it.
+        # Clear while a held start waits for release_hold(): the worker parks
+        # before it starts the NMI. Set by stop() too, so a parked worker never outlives it.
         self._start_hold = threading.Event()
         self._start_hold.set()
         self._worker_parked = False
         self._on_held_full: Callable[[], None] | None = None
-        self._pending_arm: Callable[[], None] | None = None
         # Cleared by pause_output(); _output_stopped answers it once the
         # worker has the consumer stopped.
         self._output_running = threading.Event()
         self._output_running.set()
         self._output_stopped = threading.Event()
         self._clock_paused_at: float | None = None
-        # The byte the pause's RTS replaces at $C180, None for a pump whose
-        # entry is $0314 itself.
-        self._pump_body_opcode: int | None = None
+        # The byte the pause's RTS replaces at $C180.
+        self._pump_body_opcode = 0
         self._pump_paused_at: float | None = None
-        self._release_lock = threading.Lock()
         # A failed install's $0314 restore that never confirmed: stop() owes
         # it even though no pump armed (_unwind_pump_install).
         self._irq_vector_restore_owed = False
@@ -425,13 +404,10 @@ class AudioStreamer:
         # (_cia1_unmask_step).
         self._cia1_unmask_owed = False
         self._reu_pump_start_time = 0.0
-        self._reu_pump_total_samples = 0
         # The producer of a streamed soundtrack, whose clock and lead are its
         # own; None on every other path.
         self._reu_stream: ReuStream | None = None
         self._arm_reu_stream: Callable[[bytes], bool] = lambda opening: False
-        # The whole REU-staged track: its bytes never pass through _heard.
-        self._reu_staged_audio = b""
         # The matched CIA #1 pump latch this run derived; 0 before any pump
         # arms. Leave it 0 rather than seeding a nominal latch, so a path that
         # forgets to derive one reads as unset instead of plausibly wrong.
@@ -1663,8 +1639,6 @@ class AudioStreamer:
             heard: np.ndarray = self._dac_levels[self._reu_stream.window(n)]
             return heard
         if self._reu_pump_armed:
-            if self._reu_staged_audio:
-                return self._staged_window(n)
             with self._ring_pad_lock:
                 return self._heard.window(REU_MIC_BOOTSTRAP_BYTES + REU_MIC_RING_LEAD, n)
         with self._ring_pad_lock:
@@ -1672,15 +1646,6 @@ class AudioStreamer:
             if lead < 0:
                 return np.zeros(n, dtype=np.float32)
             return self._heard.window(int(lead) - self._bytes_since_landing(lead), n)
-
-    def _staged_window(self, n: int) -> np.ndarray:
-        end = int(self._reu_pump_elapsed() * self.effective_rate)
-        start = end - n
-        out = np.zeros(n, dtype=np.float32)
-        first = max(start, 0)
-        played = np.frombuffer(self._reu_staged_audio[first:end], dtype=np.uint8)
-        out[first - start : first - start + played.size] = self._dac_levels[played]
-        return out
 
     def _dsp_active(self) -> bool:
         """True when the host DSP chain has at least one enabled stage. Used to
@@ -1719,8 +1684,7 @@ class AudioStreamer:
         The AudioStreamer is shared across scenes, so a scene applies its
         per-scene value (or None = source-aware/global default) at setup(). We
         update _dsp_params and rebuild the line chain now; mic scenes rebuild
-        with is_mic=True in start_mic() from the updated params, and the REU
-        video path reads _dsp_params via process_offline_dsp()."""
+        with is_mic=True in start_mic() from the updated params."""
         self._dsp_params = dataclasses.replace(self._dsp_params, pre_emphasis=amount)
         self._dsp = AudioDSP(self._dsp_params, sample_rate=self.sample_rate, is_mic=False)
 
@@ -1728,15 +1692,6 @@ class AudioStreamer:
         """Run the host DSP chain over float samples in [-1, 1] before the DAC
         encode. No-op (returns the input) when DSP is inactive."""
         return self._dsp.process(floats) if self._dsp.active else floats
-
-    def process_offline_dsp(self, floats: np.ndarray) -> np.ndarray:
-        """Run the configured DSP over a COMPLETE offline buffer using a fresh
-        line chain (is_mic=False), leaving the realtime streamer's own chain
-        state untouched. Used by the REU video pre-encode so REU-staged
-        and host-DMA video audio get identical DSP treatment. No-op when
-        DSP is disabled."""
-        dsp = AudioDSP(self._dsp_params, sample_rate=self.sample_rate, is_mic=False)
-        return dsp.process(floats) if dsp.active else floats
 
     def _encode_dac(self, floats: np.ndarray) -> np.ndarray:
         """Quantize `floats` to DAC bytes through this streamer's dither
@@ -1865,6 +1820,13 @@ class AudioStreamer:
             self._pushed_count = max(0, self._pushed_count - n)
         return 0
 
+    def push_encoded(self, payload: bytes) -> None:
+        """Queue DAC bytes as they are, ahead of anything pushed later."""
+        with self._count_lock:
+            self._queued_samples += len(payload)
+            self._pushed_count += len(payload)
+            self.q.put_nowait((self._flush_epoch, payload))
+
     def _mic_callback(self, indata: np.ndarray, frames: int, time_info: Any, status: Any) -> None:
         # Ahead of the running check, which stop()'s bump precedes.
         epoch = self._flush_epoch
@@ -1967,7 +1929,7 @@ class AudioStreamer:
     ) -> None:
         """Start mic capture. When ``use_reu_pump`` is set on the streamer,
         delegates to the REU-staged mic pump (which respects
-        ``skip_irq_vector_hook`` the same way start_for_reu_staged does).
+        ``skip_irq_vector_hook`` the same way start_for_reu_stream does).
         For the host-DMA mic path the flag has no effect (no $0314 hook
         to skip)."""
         if not AUDIO_AVAILABLE:
@@ -2195,9 +2157,9 @@ class AudioStreamer:
 
     def _reu_write_confirmed(self, what: str, reu_offset: int, data: bytes) -> None:
         """One REUWRITE slice, confirmed like a pump install stage. Every
-        staged track lands at the same REU offset, so a slice lost to a lossy
-        redial would play the previous track's audio (or stale SRAM noise)
-        rather than fail. Raises PumpInstallError when it never confirms."""
+        session's ring lands at the same REU offset, so a slice lost to a
+        lossy redial would play the previous session's audio (or stale SRAM
+        noise) rather than fail. Raises PumpInstallError when it never confirms."""
         self._require_confirmed(what, lambda: self.api.reu_write(reu_offset, data))
 
     def _write_irq_vector(self, handler: int) -> None:
@@ -2209,7 +2171,6 @@ class AudioStreamer:
         self,
         program_rec_and_rate: Callable[[], None],
         *,
-        tracked: bool,
         dispatcher_owns_irq: bool,
     ) -> None:
         """The tail both pump bring-ups share once their code is up: confirm
@@ -2241,15 +2202,12 @@ class AudioStreamer:
         except PumpInstallError as e:
             self._unwind_pump_install(
                 restore_irq_vector=patched,
-                tracked=tracked,
                 dispatcher_owns_irq=dispatcher_owns_irq,
             )
             self._abandon_pump_bring_up(e)
             raise
 
-    def _unwind_pump_install(
-        self, *, restore_irq_vector: bool, tracked: bool, dispatcher_owns_irq: bool
-    ) -> None:
+    def _unwind_pump_install(self, *, restore_irq_vector: bool, dispatcher_owns_irq: bool) -> None:
         """Best-effort undo of a pump install that failed after its code went
         up: $0314 back to the kernal when this install may have patched it,
         the tracked body parked on an RTS for anything still reaching $C180,
@@ -2267,8 +2225,7 @@ class AudioStreamer:
                 type(self).__name__,
                 [("IRQ vector restore", self._restore_irq_vector_confirmed)],
             )
-        if tracked:
-            self._park_tracked_pump(dispatcher_owns_irq, entry_may_be_up=True)
+        self._park_tracked_pump(dispatcher_owns_irq, entry_may_be_up=True)
         run_teardown_steps(
             log,
             type(self).__name__,
@@ -2392,19 +2349,18 @@ class AudioStreamer:
     ) -> None:
         """Bring up live mic capture using the REU-staged pump.
 
-        Same C64-side architecture as start_for_reu_staged() but with a
-        ring on BOTH sides: the host fills the REU mic ring from the
-        sounddevice callback (REUWRITE — bus-clean) and the C64-side IRQ
+        Same C64-side architecture as start_for_reu_stream(): the host fills
+        the REU ring from the sounddevice callback (REUWRITE — bus-clean) and the C64-side IRQ
         pump drains it into the audio ring at the matched CIA-driven
         rate. No host-DMA writes to the audio ring per chunk = no SID
         perturbation from audio refills.
 
         ``skip_irq_vector_hook``: skip the $0314 → $C100 patch in step 6
         when the display mode's bank-swap dispatcher already owns $0314
-        and JMPs to $C100 itself. See start_for_reu_staged for the
+        and JMPs to $C100 itself. See start_for_reu_stream for the
         symmetric rationale.
 
-        Order matches start_for_reu_staged: REU prefill → NMI bring-up →
+        Order matches start_for_reu_stream: REU prefill → NMI bring-up →
         REU pump install → CIA #1 reprogram → NMI arm → IRQ vector patch.
         The two sequences are still written out separately, which is how the
         CIA #1 latch came to be derived on one and hardcoded on the other;
@@ -2464,9 +2420,7 @@ class AudioStreamer:
             self._program_reu_pump_rate(REU_PUMP_CHUNK_SIZE)
 
         try:
-            self._arm_installed_pump(
-                program_rec_and_rate, tracked=True, dispatcher_owns_irq=skip_irq_vector_hook
-            )
+            self._arm_installed_pump(program_rec_and_rate, dispatcher_owns_irq=skip_irq_vector_hook)
         except PumpInstallError:
             return
         log.info(
@@ -2844,10 +2798,18 @@ class AudioStreamer:
         on_held_full: Callable[[], None] | None = None,
     ) -> None:
         """Bring up the REU pump on a ring that push_samples() keeps filled,
-        for a soundtrack that cannot be staged whole. Held until
-        :meth:`release_hold`. ``chunk_size`` and ``skip_irq_vector_hook`` are
-        as for :meth:`start_for_reu_staged`, ``on_held_full`` as for
-        :meth:`start_for_external_source`.
+        for a video's soundtrack. Held until :meth:`release_hold`.
+        ``on_held_full`` is as for :meth:`start_for_external_source`.
+
+        ``chunk_size`` overrides REU_PUMP_CHUNK_SIZE for scenes where the C64
+        bus is heavily halted (bitmap modes pass REU_PUMP_CHUNK_SIZE_HEAVY_BUS).
+        The CIA #1 latch is derived from it, so it sets each pump DMA's bus
+        halt rather than the byte rate.
+
+        ``skip_irq_vector_hook`` skips the $0314 → $C100 patch, for a display
+        mode whose bank-swap dispatcher at $C500 owns $0314 and JMPs to $C100
+        on non-raster IRQs. The dispatcher's installer leaves a JMP $EA31 stub
+        at $C100, covering the gap until the pump's entry goes up.
 
         Raises PumpInstallError, with nothing left running, when the ring or
         the pump never confirms. An arm that fails after the release plays the
@@ -2886,7 +2848,7 @@ class AudioStreamer:
             self.api.write_memory_file(f"{RING_BUFFER_ADDR:04X}", opening)
             try:
                 self._arm_installed_pump(
-                    program_rec_and_rate, tracked=True, dispatcher_owns_irq=skip_irq_vector_hook
+                    program_rec_and_rate, dispatcher_owns_irq=skip_irq_vector_hook
                 )
             except PumpInstallError:
                 return False
@@ -2913,310 +2875,10 @@ class AudioStreamer:
         )
         self._worker_thread.start()
 
-    def _fit_reu_audio_region(self, audio_4bit: bytes, eof_pad_bytes: int) -> bytes:
-        """Truncate ``audio_4bit`` so the payload plus its EOF pad stays inside
-        the REU audio region, warning when it has to.
-
-        One byte is one sample, so the region a track occupies grows with its
-        duration and nothing about the upload bounds itself: at the 12032 Hz
-        NTSC default the payload reaches ``REU_AUDIO_MAX_BYTES`` after ~20
-        minutes of source, and what lies past it is the video staging region
-        the REU bank-swap bitmap path rewrites every frame. Overrunning it
-        makes the audio pump DMA bitmap bytes into the ring as full-scale
-        garbage while the per-frame video writes shred the audio — with no
-        host-side error, on nothing more exotic than a long clip.
-
-        Truncating is the graceful end of that trade: the caller has already
-        encoded the whole track for this path, so refusing outright would just
-        be silence. Bounding the payload here also bounds the EOF pad loop,
-        which starts where the payload ends.
-        """
-        ceiling = REU_AUDIO_MAX_BYTES - eof_pad_bytes
-        if len(audio_4bit) <= ceiling:
-            return audio_4bit
-        log.warning(
-            "audio: REU-staged track is %d bytes (%.1f min of source), past the "
-            "%d-byte REU audio region less its %d-byte EOF pad — truncating to "
-            "%.1f min so the upload cannot reach the video staging region",
-            len(audio_4bit),
-            len(audio_4bit) / self.effective_rate / 60.0,
-            REU_AUDIO_MAX_BYTES,
-            eof_pad_bytes,
-            ceiling / self.effective_rate / 60.0,
-        )
-        return audio_4bit[:ceiling]
-
-    def start_for_reu_staged(
-        self,
-        audio_4bit: bytes,
-        chunk_size: int | None = None,
-        *,
-        skip_irq_vector_hook: bool = False,
-        on_progress: Callable[[float], None] | None = None,
-        hold: bool = False,
-    ) -> None:
-        """Bring up audio with the entire track preloaded into REU.
-
-        With ``hold`` everything but step 5 and 6 below runs now, and
-        :meth:`release_hold` runs them: the NMI starts and the playback clock
-        begins there, and ``position_seconds`` reads 0 until then. A video
-        scene holds the sound until its first frame is on screen. A
-        PumpInstallError from those steps then comes out of release_hold().
-
-        ``audio_4bit`` is a bytes blob of pre-encoded 4-bit DAC volume codes
-        (1 byte = 1 sample). Caller is responsible for the encoding (use the
-        same float→4-bit pipeline as ``_encode_and_enqueue`` to stay
-        consistent with the host-DMA path).
-
-        ``chunk_size`` overrides the default REU_PUMP_CHUNK_SIZE for scenes
-        where the C64 bus is heavily halted (bitmap modes pass
-        REU_PUMP_CHUNK_SIZE_HEAVY_BUS). The CIA #1 latch is derived from it, so
-        it sets each pump DMA's bus halt rather than the byte rate. Raises
-        ValueError unless it divides both RING_BUFFER_SIZE and
-        REU_PUMP_INITIAL_MARGIN (reu_pump_chunk_fits_ring): any other chunk
-        DMAs past the ring end once per lap. With reu_pump_governor on it must
-        also be at most REU_GOVERNOR_MAX_CHUNK, or ValueError. Raises
-        PumpInstallError when a write of the pump install never confirms (each
-        REUWRITE slice of the track and its EOF pad; the tracked pump's stages in ``_install_tracked_pump``; the plain handler;
-        the REC registers and CIA #1 latch; the $0314 patch), with the NMI
-        bring-up already undone and nothing armed: the caller plays on without
-        audio.
-
-        ``on_progress`` (fraction 0..1 of payload + EOF-pad bytes uploaded) is
-        called once per upload slice — the seconds-long upload is the bulk of
-        a REU video scene's setup time, and this is what the setup progress
-        bar tracks.
-
-        ``skip_irq_vector_hook``: when True, skip the $0314 → $C100 patch. Used
-        when the display mode owns $0314 — its bank-swap dispatcher at $C500
-        JMPs to $C100 on non-raster IRQs, so $C100 is still reached. The
-        dispatcher installer pre-uploads a 3-byte JMP $EA31 stub at $C100 before
-        hooking $0314, covering the gap until this method writes real bytes.
-
-        Bring-up order, which matters:
-          1. Upload audio_4bit to REU offset 0 via REUWRITE slices.
-          2. Standard NMI bring-up (NMI routine at $C020, ring at $4000
-             with first 8 KB of audio pre-filled so NMI starts on real data).
-          3. Install REU pump IRQ handler at $C100, initialize REU registers
-             ($DF02-$DF0A) for streaming source.
-          4. Reprogram CIA #1 Timer A latch ($DC04/$DC05) for matched pump
-             rate so write_pos doesn't lap read_pos (eliminates the stale-
-             overlap artifact that produces audible "static").
-          5. Arm NMI (CIA #2 Timer A enable). NMI starts consuming pre-fill.
-          6. Patch IRQ vector $0314 → $C100 (skipped if
-             skip_irq_vector_hook). REU pump starts refilling ring
-             ~16 ms later when the next kernal IRQ fires.
-
-        No Python worker thread is started — the C64-side IRQ handler is
-        the pump. self.running stays True so stop() does proper teardown.
-        """
-        chunk = REU_PUMP_CHUNK_SIZE if chunk_size is None else chunk_size
-        if not reu_pump_chunk_fits_ring(chunk):
-            raise ValueError(
-                f"REU pump chunk_size={chunk} must be a positive divisor of the "
-                f"{RING_BUFFER_SIZE}-byte ring and of its {REU_PUMP_INITIAL_MARGIN}-byte "
-                "initial margin"
-            )
-        if self.reu_pump_governor and chunk > REU_GOVERNOR_MAX_CHUNK:
-            raise ValueError(
-                f"REU pump chunk_size={chunk} is past the governor's "
-                f"{REU_GOVERNOR_MAX_CHUNK}-byte maximum: one pump would carry the "
-                "write head out of the skip window, which reads as an overtake"
-            )
-        if not audio_4bit:
-            log.warning("audio: start_for_reu_staged called with empty data")
-            return
-        self._listen_mode = False
-        # Seed the write pointer REU_PUMP_INITIAL_MARGIN behind the reader for
-        # symmetric jitter headroom, keeping src offset ≡ dst position (mod
-        # ring) so the sample→position mapping stays constant. Both the plain
-        # and the tracked handler start from these values.
-        initial_src_off = REU_AUDIO_BASE + REU_PUMP_INITIAL_MARGIN
-        initial_dst = RING_BUFFER_ADDR + REU_PUMP_INITIAL_MARGIN
-        # Preload the audio into REU with a NEUTRAL_SAMPLE tail: past the end of
-        # the source the pump would otherwise read uninitialized FPGA SRAM,
-        # audible as loud hiss at the end of the video. Both durations are
-        # real time for the pump, so they scale by effective_rate, which the
-        # payload was encoded at too.
-        eof_pad_bytes = round(self.effective_rate * 5)
-        audio_4bit = self._fit_reu_audio_region(audio_4bit, eof_pad_bytes)
-        log.info(
-            "audio: REU upload %d bytes (%.1fs of source) + %d bytes EOF pad",
-            len(audio_4bit),
-            len(audio_4bit) / self.effective_rate,
-            eof_pad_bytes,
-        )
-        upload_total = len(audio_4bit) + eof_pad_bytes
-        t0 = time.perf_counter()
-        try:
-            for off in range(0, len(audio_4bit), REU_UPLOAD_SLICE):
-                self._reu_write_confirmed(
-                    "audio upload",
-                    REU_AUDIO_BASE + off,
-                    audio_4bit[off : off + REU_UPLOAD_SLICE],
-                )
-                if on_progress is not None:
-                    on_progress(min(off + REU_UPLOAD_SLICE, len(audio_4bit)) / upload_total)
-            # EOF pad: write NEUTRAL_SAMPLE for the tail so the pump's read-past-
-            # end-of-source plays silence instead of garbage.
-            pad_payload = bytes([self._neutral_byte] * REU_UPLOAD_SLICE)
-            pad_off = len(audio_4bit)
-            pad_end = pad_off + eof_pad_bytes
-            while pad_off < pad_end:
-                chunk_len = min(REU_UPLOAD_SLICE, pad_end - pad_off)
-                self._reu_write_confirmed(
-                    "EOF pad", REU_AUDIO_BASE + pad_off, pad_payload[:chunk_len]
-                )
-                pad_off += chunk_len
-                if on_progress is not None:
-                    on_progress(pad_off / upload_total)
-        except PumpInstallError as e:
-            log.error("audio: %s — this scene plays without audio", e)
-            raise
-        log.info("audio: REU upload took %.2fs", time.perf_counter() - t0)
-
-        self._upload_nmi_and_buffers()
-
-        # Pre-fill the ring with the first 8 KB so the NMI starts on real audio;
-        # otherwise there is ~1 s of silence before the pump catches up.
-        prefill = audio_4bit[:RING_BUFFER_SIZE]
-        if len(prefill) < RING_BUFFER_SIZE:
-            prefill = prefill + bytes([self._neutral_byte] * (RING_BUFFER_SIZE - len(prefill)))
-        self.api.write_memory_file(f"{RING_BUFFER_ADDR:04X}", prefill)
-
-        # Install the pump IRQ handler at $C100 and init the REU regs: src = REU
-        # offset REU_PUMP_INITIAL_MARGIN, dst = ring start + the same, so the
-        # write pointer trails the reader by that margin. The first pump DMAs
-        # re-write the upper half of the pre-fill with identical bytes, then run
-        # steadily ~0.5 s behind the NMI. Length = chunk_size, address control =
-        # 0 (both auto-increment, no autoload).
-        #
-        # When the display mode owns $0314 (REU bank-swap video on
-        # hires/mhires), its raster IRQ drives the REC controller too and its
-        # DMAs overwrite both src ($DF04-$DF06) and dst ($DF02-$DF03) between
-        # audio IRQs — the plain handler, which relies on those registers
-        # auto-incrementing, would then read video staging and write into color
-        # RAM. The TRACKED variant reloads all five from the main-RAM tracker at
-        # $C200-$C204 (src LO/MI/HI, dst LO/HI) every IRQ. Its pump code is the
-        # $C180 subroutine, which the $C100 entry and the chunked bank-swap
-        # dispatchers both call, so the chunk size and the governor choice land
-        # there, once, for both callers.
-        #
-        # Chunk-operand offsets come from audio_handlers' *_CHUNK_OFFSETS,
-        # stated beside the assembly that defines them: a wrong offset writes a
-        # length into another instruction's operand and DMAs to a garbage
-        # address.
-        if skip_irq_vector_hook:
-            if self.reu_pump_governor:
-                body = patch_chunk_size(
-                    REU_PUMP_BODY_SUBROUTINE_GOVERNOR,
-                    REU_PUMP_BODY_SUBROUTINE_GOVERNOR_CHUNK_OFFSETS,
-                    chunk,
-                )
-            else:
-                body = patch_chunk_size(
-                    REU_PUMP_BODY_SUBROUTINE, REU_PUMP_BODY_SUBROUTINE_CHUNK_OFFSETS, chunk
-                )
-            try:
-                self._install_tracked_pump(
-                    body, src=initial_src_off, dst=initial_dst, dispatcher_owns_irq=True
-                )
-            except PumpInstallError as e:
-                self._abandon_pump_bring_up(e)
-                raise
-        else:
-            self._pump_body_opcode = None
-            # The governor handler is the skip-when-ahead prefix + the pump body.
-            if self.reu_pump_governor:
-                handler = patch_chunk_size(
-                    REU_IRQ_HANDLER_GOVERNOR, REU_IRQ_HANDLER_GOVERNOR_CHUNK_OFFSETS, chunk
-                )
-            else:
-                handler = patch_chunk_size(REU_IRQ_HANDLER, REU_IRQ_HANDLER_CHUNK_OFFSETS, chunk)
-            try:
-                self._require_confirmed(
-                    "handler",
-                    lambda: self.api.write_memory_file(f"{REU_PUMP_HANDLER_ADDR:04X}", handler),
-                )
-            except PumpInstallError as e:
-                self._abandon_pump_bring_up(e)
-                raise
-
-        def program_rec_and_rate() -> None:
-            self.api.write_memory(
-                f"{REU.C64_ADDR_LO:04X}",
-                f"{initial_dst & 0xFF:02X}{(initial_dst >> 8) & 0xFF:02X}",
-            )
-            self.api.write_memory(
-                f"{REU.REU_ADDR_LO:04X}",
-                f"{initial_src_off & 0xFF:02X}{(initial_src_off >> 8) & 0xFF:02X}"
-                f"{(initial_src_off >> 16) & 0xFF:02X}",
-            )
-            self.api.write_memory(
-                f"{REU.LENGTH_LO:04X}", f"{chunk & 0xFF:02X}{(chunk >> 8) & 0xFF:02X}"
-            )
-            self.api.write_memory(f"{REU.ADDR_CONTROL:04X}", "00")
-            # Reprogram CIA #1 Timer A latch for the matched pump rate (see
-            # _program_reu_pump_rate, which the mic bring-up shares).
-            self._program_reu_pump_rate(
-                chunk,
-                overdrive=REU_GOVERNOR_PUMP_OVERDRIVE if self.reu_pump_governor else 1.0,
-            )
-
-        # Arm the NMI on the pre-filled ring and patch $0314 at the pump entry,
-        # skipped when the display mode's bank-swap dispatcher owns $0314 and
-        # JMPs to $C100 itself.
-        def arm() -> None:
-            self._arm_installed_pump(
-                program_rec_and_rate,
-                tracked=skip_irq_vector_hook,
-                dispatcher_owns_irq=skip_irq_vector_hook,
-            )
-            log.info(
-                "audio: REU pump installed at $%04X, chunk=%d, CIA #1 latch=$%04X",
-                REU_PUMP_HANDLER_ADDR,
-                chunk,
-                self._reu_cia1_latch_nominal,
-            )
-            log.info(
-                "audio: REU pump armed; NMI consuming @ %d Hz (vector_hook=%s, governor=%s)",
-                self.sample_rate,
-                "skipped" if skip_irq_vector_hook else "set",
-                "on" if self.reu_pump_governor else "off",
-            )
-
-        if hold:
-            # Armed already, so cut/flush and stop() treat this as the pump
-            # path they are; position_seconds() stands at 0 until the arm.
-            self._pending_arm = arm
-        else:
-            arm()
-        self.running = True
-        self._reu_pump_armed = True
-        self._reu_pump_total_samples = len(audio_4bit)
-        self._reu_staged_audio = audio_4bit
-        self._pushed_count = 0
-
     def release_hold(self) -> None:
         """Start what a ``start_for_external_source(hold=True)`` or
-        ``start_for_reu_staged(hold=True)`` held back; a no-op when nothing is
-        held. Raises PumpInstallError when the REU pump's arm never confirms,
-        with the NMI bring-up undone and this streamer no longer running: the
-        caller plays on without audio. A second call waits for the first and
-        arms nothing; ``position_seconds`` reads 0 until the arm has returned."""
+        :meth:`start_for_reu_stream` held back; a no-op when nothing is held."""
         self._start_hold.set()
-        with self._release_lock:
-            arm = self._pending_arm
-            if arm is None:
-                return
-            try:
-                arm()
-            except PumpInstallError:
-                self.running = False
-                self._reu_pump_armed = False
-                raise
-            finally:
-                self._pending_arm = None
 
     @property
     def _output_paused(self) -> bool:
@@ -3256,33 +2918,21 @@ class AudioStreamer:
         self._output_running.set()
 
     def _pause_pump(self) -> None:
-        """Stop the consumer and then its pump, whose trackers (or REC
-        registers) keep their place. The kernal's IRQ stays up throughout:
+        """Stop the consumer and then its pump, whose trackers keep their
+        place. The kernal's IRQ stays up throughout:
         the keyboard scan is what sees the key that resumes."""
         if self._mic_lead is not None:
             self._mic_lead.paused = True
         self.nmi.pause()
         self._pump_paused_at = time.monotonic()
-        if self._pump_body_opcode is not None:
-            self._write_pump_body_opcode(RTS_OPCODE)
-            return
-        self._require_confirmed("pump pause", lambda: self._write_irq_vector(KERNAL.IRQ_HANDLER))
-        self._restore_cia1_latch()
+        self._write_pump_body_opcode(RTS_OPCODE)
 
     def _resume_pump(self) -> None:
         assert self._pump_paused_at is not None
-        opcode = self._pump_body_opcode
-        if opcode is None:
-            self._write_cia1_timer_a_latch(self._reu_cia1_latch_nominal)
         # Back to back: an ungoverned pump keeps whatever head start either
         # one gets, and it adds up over the pauses of a scene.
         self.nmi.arm_once(self.nmi.latch)
-        if opcode is None:
-            self._require_confirmed(
-                "pump resume", lambda: self._write_irq_vector(REU_PUMP_HANDLER_ADDR)
-            )
-        else:
-            self._write_pump_body_opcode(opcode)
+        self._write_pump_body_opcode(self._pump_body_opcode)
         self._reu_pump_start_time += time.monotonic() - self._pump_paused_at
         self._pump_paused_at = None
         self.nmi.resume()
@@ -3418,12 +3068,7 @@ class AudioStreamer:
         Host-DMA mode: (samples pushed - samples still queued - the ring's
         unplayed content lead + the content played since the last landing) /
         effective_rate.
-        REU pump mode: wall-clock seconds since the IRQ pump armed, clamped to
-        the total source length so over-runs don't desync video — but only when
-        there IS a total. A live REU-mic session has no finite length and never
-        sets one, and clamping a wall clock to a zero total pinned it at 0.0 for
-        the whole session (or, on a streamer reused after a staged video scene,
-        to the previous track's length).
+        The REU mic pump: wall-clock seconds since it armed.
 
         Host-DMA mode counts a sample once it lands in the C64 ring, which the
         NMI plays a ring gap later: about a third of a second at the servo's
@@ -3442,23 +3087,17 @@ class AudioStreamer:
         if not rate:
             return 0.0
         if self._wall_clocked:
-            elapsed = self._reu_pump_elapsed()
-            if not self._reu_pump_total_samples:
-                return elapsed
-            return min(elapsed, self._reu_pump_total_samples / rate)
+            return self._reu_pump_elapsed()
         _, heard = self._host_clock_bytes()
         return heard / rate
 
     @property
     def _wall_clocked(self) -> bool:
-        """A pump whose place the host never hears of: the staged track's and
-        the mic's."""
+        """The mic's pump, whose place the host never hears of."""
         return self._reu_pump_armed and self._reu_stream is None
 
     def _reu_pump_elapsed(self) -> float:
-        """Seconds since the REU pump armed; 0 while its start is held."""
-        if self._pending_arm is not None:
-            return 0.0
+        """Seconds since the mic's REU pump armed."""
         now = time.monotonic() if self._pump_paused_at is None else self._pump_paused_at
         return max(0.0, now - self._reu_pump_start_time)
 
@@ -3492,8 +3131,8 @@ class AudioStreamer:
     def splice_position_seconds(self) -> float:
         """Where a sample fed now is heard: `position_seconds()` plus
         `ring_lead_seconds()`, from one read of the clock. Two reads put the
-        sum off by however far the clock moved between them. In the REU pump
-        mode there is no ring lead, and it is the position."""
+        sum off by however far the clock moved between them. On the REU mic
+        pump there is no ring lead, and it is the position."""
         rate = self.effective_rate
         if not rate:
             return 0.0
@@ -3772,7 +3411,7 @@ class AudioStreamer:
 
         The anchor is the ``position_seconds()`` at which the first sample
         pushed after the cut is heard: the landed count plus the chunk the
-        worker is writing, from one read of both. No-op in REU-pump mode."""
+        worker is writing, from one read of both. No-op on the REU mic pump."""
         if self._wall_clocked:
             return FlushCut(None, self.position_seconds())
         rate = self.effective_rate
@@ -3810,18 +3449,18 @@ class AudioStreamer:
         re-seeks. Returns the splice anchor (see :meth:`cut`); ``cut`` is one
         already taken, else this takes it. ``silence_output`` additionally
         asks the worker to NEUTRAL-fill the unplayed ring region (pause fast
-        mute) — the worker owns write_addr, so it executes the ring stomp, not
-        this thread.
+        mute) — the worker owns the write head, so it executes the ring stomp,
+        not this thread.
 
         Nothing is drained here: each blob carries the epoch it was pushed
         in, and the worker discards a retired one when it takes it, through
         :meth:`_discard_unpushed`, whose paired subtract leaves
         ``position = pushed - queued`` unchanged. A drain could not tell the
         retired blobs from post-splice ones a demuxer pushed between the cut
-        and this call. No-op in REU-pump mode (no host queue to flush)."""
+        and this call. No-op on the REU mic pump (no host queue to flush)."""
         if cut is None:
             cut = self.cut()
-        if self._reu_pump_armed:
+        if self._wall_clocked:
             return cut.anchor_s
         if silence_output:
             self._stomp_requested = True
@@ -3907,7 +3546,6 @@ class AudioStreamer:
         self._start_hold.set()
         self._output_running.set()
         self._pump_paused_at = None
-        self._pending_arm = None
         # A listen-only session never touched the NMI/DAC/SID, so writing $D418
         # or the NMI vectors here would be spurious U64 traffic.
         if self._listen_mode:
@@ -3983,10 +3621,6 @@ class AudioStreamer:
             self._in_flight_samples = 0
         self._reset_ring_clock()
         self._stomp_requested = False
-        # The streamer is reused across scenes: a total outliving its own scene
-        # would clamp the next scene's position_seconds clock.
-        self._reu_pump_total_samples = 0
-        self._reu_staged_audio = b""
         if self._reu_stream is not None:
             log.log(
                 logging.WARNING if self._full_underruns else logging.INFO,

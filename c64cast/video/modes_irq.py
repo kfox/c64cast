@@ -90,10 +90,8 @@ log = logging.getLogger(__name__)
 #
 # This path drives the REU controller's REC registers from the host in four
 # separate DMA writes, while the REU audio pump drives them from a CIA #1 IRQ
-# on the C64, and that IRQ can run between any two of the writes. Neither pump
-# variant survives it: the plain one DMAs audio into screen RAM and onward
-# from wherever the push left $DF02, and the tracked one reloads every register
-# mid-sequence, so the push's trigger fires on a mix of its values and the
+# on the C64, and that IRQ can run between any two of the writes. The pump
+# reloads every register mid-sequence, so the push's trigger fires on a mix of its values and the
 # pump's — a dropped frame, or the screen DMAd into the audio ring. So the two
 # never run together — see reu_pump_skips_irq_hook.
 REU_VIDEO_SCREEN_BASE = 0xE00000  # 14 MB in — way past any REU audio region
@@ -1835,14 +1833,14 @@ def push_screen_via_reu(api: C64Backend, screen_bytes: bytes, dest_addr: int) ->
 
 def reu_pump_skips_irq_hook(display_mode: object) -> bool:
     """Whether the REU audio pump starting under `display_mode` must leave
-    $0314 alone and run tracked: True when the mode installs a merged
+    $0314 alone: True when the mode installs a merged
     bank-swap dispatcher that calls the $C100 pump itself.
 
-    Every pump start asks it: VideoScene.setup (start_for_reu_staged), and
+    Every pump start asks it: VideoScene.setup (start_for_reu_stream), and
     WebcamScene.setup, BlankScene.setup and MicAudioSource.setup (start_mic).
 
     Raises ValueError for a mode that drives the REC from the host
-    (`drives_rec_from_host`), which no pump variant can share it with (see
+    (`drives_rec_from_host`), which the pump cannot share it with (see
     REU_VIDEO_SCREEN_BASE). scene_factory.resolve_use_reu_staged keeps such a
     mode from being built while [audio].use_reu_pump is on, so this is only
     reached by a mode built some other way."""

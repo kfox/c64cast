@@ -389,12 +389,12 @@
         },
         "use_reu_pump": {
           "type": "boolean",
-          "description": "EXPERIMENTAL: play video/mic audio from the REU (bus-clean) instead of per-write host DMA. A local video's sound is loaded whole before it starts; a network video's is streamed. Requires REU enabled.",
+          "description": "EXPERIMENTAL: play video/mic audio from the REU (bus-clean) instead of per-write host DMA. Requires REU enabled.",
           "default": false
         },
         "reu_pump_governor": {
           "type": "boolean",
-          "description": "C64-side rate governor for the REU audio pump: the pump runs faster than the reader and its IRQ skips a chunk when its write head is half a ring ahead, stopping drift/echo with no host writes. On the REU mic pump the host trims the pump's rate instead, from the measured lead about once a second. Only matters with use_reu_pump.",
+          "description": "Rate governor for the REU mic pump: the host trims the pump's rate from the measured lead about once a second, stopping drift/echo. A video's sound is always governed, on the C64. Only matters with use_reu_pump.",
           "default": true
         },
         "host_dma_servo": {

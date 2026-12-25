@@ -134,9 +134,8 @@ tone reads ≈993 Hz → pitch correct), so it's a **pitch-preserving time stret
 the ring under-fills and the NMI re-reads/duplicates samples at the right
 per-sample rate. No host-side servo tuning fixes both speed *and* smoothness
 (servo on = smooth but slow; open-loop = correct tempo but skips — both
-confirmed by ear). With `[audio].use_reu_pump` on, a network video's sound goes
-through the REU pump instead, which c64cast keeps at the right speed and pitch;
-a local file's plays about 2–3% slow and flat there.
+confirmed by ear). With `[audio].use_reu_pump` on, a video's sound goes
+through the REU pump instead, which c64cast keeps at the right speed and pitch.
 
 With REU-staged frames the copies instead cost the NMI player single ticks, so
 the sound slows and drops in pitch together (a 1000 Hz tone plays at about
@@ -1247,7 +1246,7 @@ design, not bugs:
   constant output latency, so the not-yet-heard approach to the splice point
   finishes playing while fresh audio lands behind it. The video holds for that
   latency and cuts over with the audio, so a seek takes effect ≈0.34 s after
-  the key press, every time.
+  the key press, every time. With `[audio].use_reu_pump` on it is ≈0.5 s.
 - **Sampler splices play ≤ `FLUSH_GUARD_S` (0.15 s) past the splice point.**
   The sampler `flush()` leaves a small guard between the computed read head and
   the first rewritten byte (covers open-loop read-head jitter + REUWRITE

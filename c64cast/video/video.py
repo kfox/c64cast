@@ -23,7 +23,6 @@ import logging
 import math
 import os
 import re
-import sys
 import threading
 import time
 from collections import deque
@@ -823,6 +822,34 @@ class _RateScaler:
             raise av.error.BlockingIOError(errno.EAGAIN, "no frame ready")
         return self._ready.popleft()
 
+    def take(self) -> list[Any]:
+        """Every frame that is ready."""
+        ready = list(self._ready)
+        self._ready.clear()
+        return ready
+
+
+class _RaisedAtempo:
+    """An `atempo` graph fed sound ``pitch`` as long and that much higher, for
+    a sink that plays that much flat whatever its speed."""
+
+    def __init__(self, rate: int, pitch: float, graph: Any) -> None:
+        self._rate = rate
+        self._scaler = _RateScaler(rate, pitch)
+        self._graph = graph
+
+    def push(self, frame: Any) -> None:
+        self._scaler.push(frame)
+        for raised in self._scaler.take():
+            raised.sample_rate = self._rate
+            raised.pts = None
+            self._graph.push(raised)
+        if frame is None:
+            self._graph.push(None)
+
+    def pull(self) -> Any:
+        return self._graph.pull()
+
 
 def _build_atempo(target_sample_rate: int, tempo_scale: float) -> tuple[Any, Any]:
     """Build a one-stage `atempo` filter graph that time-compresses mono/s16
@@ -853,43 +880,12 @@ def _build_atempo(target_sample_rate: int, tempo_scale: float) -> tuple[Any, Any
     return graph, atempo
 
 
-def decode_audio_full(
-    path: str,
-    target_sample_rate: int,
-    *,
-    origin_s: float | None = None,
-    max_samples: int | None = None,
-) -> np.ndarray:
+def decode_audio_full(path: str, target_sample_rate: int) -> np.ndarray:
     """Decode the entire audio track of ``path`` to mono int16 at
-    ``target_sample_rate``. Returns a single contiguous np.ndarray.
+    ``target_sample_rate``, for the measuring scripts under scripts/diags/.
 
-    Each frame is placed on the track's timeline the way the demuxer places
-    the audio it feeds (`place_audio_frame`): silence where the file has no
-    sound, overlaps trimmed. Sample 0 is ``origin_s`` on the stream
-    timestamps — the picture's origin, from
-    `AVFileSource.pin_timeline_origin`, which under a ``start_s`` seek is that
-    far into the file, so the sound before it is trimmed — or, without one,
-    the first audio timestamp.
-
-    A timestamp that jumps is followed on rather than placed: back by more
-    than `AUDIO_DISCONTINUITY_S`, or forward by more than it past the newest
-    picture packet read (the soundtrack is read with the picture's packets
-    for that stamp; a soundtrack that runs on past its picture without a gap
-    is no jump).
-
-    ``max_samples`` caps the result, and decoding stops once it is reached:
-    the silence a placed frame is preceded by grows with the timestamp a file
-    claims, so without a cap a single packet stamped far ahead asks for an
-    allocation that size.
-
-    Blocking — call before scene paint starts. Used by the REU-staged audio
-    path in VideoScene where the whole track must be preloaded into
-    REU before playback begins.
-
-    Cost: ~100-200 ms for a 30-sec video via PyAV on this hardware.
     Raises RuntimeError if PyAV isn't available or there's no audio stream
-    in the container.
-    """
+    in the container."""
     if not ensure_pyav():
         raise RuntimeError(
             "PyAV not installed; install with `uv tool install --force 'c64cast[all]'`"
@@ -898,86 +894,14 @@ def decode_audio_full(
     try:
         if not container.streams.audio:
             raise RuntimeError(f"no audio stream in {path}")
-        a_stream = container.streams.audio[0]
         resampler = av.AudioResampler(format="s16", layout="mono", rate=target_sample_rate)
-        chunks: list[np.ndarray] = []
-        room = max_samples if max_samples is not None else sys.maxsize
-        fed = 0.0
-        trim = 0
-        shift = 0.0
-        warned = False
-        v_stream = container.streams.video[0] if container.streams.video else None
-        picture_s: float | None = None
-
-        def decoded() -> Iterator[Any]:
-            nonlocal picture_s
-            for packet in container.demux(*(s for s in (a_stream, v_stream) if s is not None)):
-                if packet.stream is a_stream:
-                    yield from packet.decode()
-                elif (stamp := timestamp_s(packet.pts, packet.time_base)) is not None:
-                    picture_s = stamp if picture_s is None else max(picture_s, stamp)
-
-        frames = decoded()
+        chunks: list[np.ndarray] = [np.zeros(0, dtype=np.int16)]
         # The trailing None flushes the filter tail the resampler holds back.
-        for frame in itertools.chain(frames, [None]):
-            if room <= 0:
-                break
-            if frame is not None:
-                duration = audio_frame_duration_s(frame, target_sample_rate)
-                start = fed
-                pts_s = timestamp_s(frame.pts, frame.time_base)
-                if pts_s is not None:
-                    if origin_s is None:
-                        origin_s = pts_s
-                    start = pts_s - origin_s - shift
-                    jump = 0.0
-                    if shift < 0 and start - fed > AUDIO_DISCONTINUITY_S:
-                        # Back on the stamps a backward jump left: undo that
-                        # shift, but never place a frame before its own stamp.
-                        jump = min(start - fed, -shift)
-                    elif is_audio_discontinuity(
-                        start,
-                        fed,
-                        None if picture_s is None else picture_s - origin_s,
-                        floor_s=0.0,
-                    ):
-                        jump = start - fed
-                    if jump:
-                        if not warned:
-                            warned = True
-                            log.warning(
-                                "av %s: audio timestamps jump %+.1fs at %.1fs in the preload; "
-                                "following on from the audio before them",
-                                media_short_name(path),
-                                jump,
-                                fed,
-                            )
-                        shift += jump
-                        start -= jump
-                silence, cut, fed = place_audio_frame(start, duration, fed, target_sample_rate)
-                trim += cut
-                silence = min(silence, room)
-                if silence:
-                    chunks.append(np.zeros(silence, dtype=np.int16))
-                    room -= silence
+        for frame in itertools.chain(container.decode(container.streams.audio[0]), [None]):
             for resampled in resampler.resample(frame):
-                arr = resampled.to_ndarray().reshape(-1)
-                cut = min(trim, arr.size)
-                trim -= cut
-                arr = arr[cut : cut + room]
-                if arr.size:
-                    chunks.append(arr.astype(np.int16, copy=False))
-                    room -= arr.size
-        if picture_s is not None and origin_s is not None and v_stream is not None:
-            end_s = picture_s - origin_s + 1.0 / _nominal_fps(v_stream)
-            short = math.ceil(end_s * target_sample_rate) - sum(c.size for c in chunks)
-            short = min(short, room)
-            if short > 0:
-                chunks.append(np.zeros(short, dtype=np.int16))
+                chunks.append(resampled.to_ndarray().reshape(-1).astype(np.int16, copy=False))
     finally:
         container.close()
-    if not chunks:
-        return np.zeros(0, dtype=np.int16)
     return np.concatenate(chunks)
 
 
@@ -1461,6 +1385,7 @@ class AVFileSource:
     _pending_by_rate = False
     _tempo_frozen = False
     _atempo_filter: Any = None
+    _tempo_pitch = 1.0
     # The newest decoded picture before the pass's target, held until one at
     # or after it arrives; see `_admit_frame`.
     _pre_target: Any = None
@@ -1495,6 +1420,7 @@ class AVFileSource:
         tempo_scale: float = 1.0,
         tempo_follow: bool = False,
         tempo_by_rate: bool = False,
+        tempo_pitch: float = 1.0,
         audio_url: str | None = None,
         on_scan_progress: Callable[[float], None] | None = None,
     ):
@@ -1508,7 +1434,10 @@ class AVFileSource:
         1.0, so `request_tempo_scale` can retune it: a scene following the
         drain may start a run from a followed 1.0. ``tempo_by_rate``
         compensates by resampling rather than through `atempo`, for a sink
-        whose slowness lowers the pitch along with the tempo."""
+        whose slowness lowers the pitch along with the tempo. Without it,
+        ``tempo_pitch`` is the fraction such a sink lowers the pitch to
+        whatever its speed: that much is resampled and `atempo` does the
+        rest."""
         if not ensure_pyav():
             raise RuntimeError(
                 "PyAV not installed; install with `uv tool install --force 'c64cast[all]'`"
@@ -1601,6 +1530,7 @@ class AVFileSource:
         # `av.filter.Graph` is not usable as a static type here.
         self._atempo_graph: Any = None
         self._tempo_by_rate = tempo_by_rate
+        self._tempo_pitch = _RateScaler.nearest_scale(target_sample_rate, tempo_pitch)
         if self.a_stream is not None and (tempo_scale < 1.0 or tempo_follow):
             self._atempo_graph, self._atempo_filter = self._new_tempo_stage(tempo_scale)
             log.info(
@@ -1680,8 +1610,7 @@ class AVFileSource:
         self.audio_noise_gate: int = 0
         # The peak scan is a full end-to-end audio decode (~0.5 s on a 2.5-min
         # clip) whose only product is audio_gain, so a caller that will not push
-        # audio, or computes its own gain (the REU pre-encode path), passes
-        # scan_audio_peak=False and keeps gain at unity.
+        # audio passes scan_audio_peak=False and keeps gain at unity.
         if self.a_stream is not None and scan_audio_peak:
             peak = self._scan_audio_peak()
             self.audio_gain = _compute_normalization_gain(peak)
@@ -1827,9 +1756,7 @@ class AVFileSource:
         audio_epoch: Callable[[], int] | None = None,
     ):
         """Start the demuxer thread. ``audio_push=None`` skips audio decode
-        entirely — used by the REU-staged audio path where the soundtrack
-        has already been pre-decoded into REU and the demuxer shouldn't
-        waste CPU decoding + resampling audio just to discard it.
+        entirely, for a scene that plays silent.
 
         ``audio_end`` is the sink's ``end_input``, called after the last push
         of every pass that reaches EOF with no seek pending, and when the
@@ -1961,7 +1888,10 @@ class AVFileSource:
         if self._tempo_by_rate:
             scaler = _RateScaler(self.target_sr, scale)
             return scaler, scaler
-        return _build_atempo(self.target_sr, scale)
+        if self._tempo_pitch == 1.0:
+            return _build_atempo(self.target_sr, scale)
+        graph, atempo = _build_atempo(self.target_sr, scale / self._tempo_pitch)
+        return _RaisedAtempo(self.target_sr, self._tempo_pitch, graph), atempo
 
     def _drain_atempo(self) -> None:
         """Pull every time-compressed frame the atempo graph can currently
@@ -2206,7 +2136,7 @@ class AVFileSource:
             self._atempo_filter.set_scale(new)
             self._drain_atempo()
         else:
-            self._atempo_filter.process_command("tempo", f"{1.0 / new:.6f}")
+            self._atempo_filter.process_command("tempo", f"{self._tempo_pitch / new:.6f}")
         log.info(
             "av %s: tempo compensation retuned s=%.4f → %.4f at %.2fs",
             media_short_name(self.path),
@@ -2231,22 +2161,6 @@ class AVFileSource:
         start after 0 offsets from the position."""
         return int(((self._origin_s or 0.0) + position_s) * 1_000_000)
 
-    def pin_timeline_origin(self) -> float | None:
-        """Fix the content timeline's origin (stream seconds) before `start`,
-        for a caller that places the audio itself: the REU-staged preload,
-        which gets no audio from this demuxer to set it. The origin is the
-        earliest start either stream reports, where the demuxer's own would
-        be the pass's first timestamp, plus ``start_s``: content 0 is the
-        file position the scene starts at, the picture before it (from the
-        keyframe the seek landed on) is held back (`_admit_frame`), and the
-        preload trims the sound before it. None, pinning nothing, when
-        neither stream reports a start."""
-        if self._origin_s is None:
-            return None
-        origin = self._origin_s + self.start_s
-        self._pts_offset = origin - self._pts_anchor_target
-        return origin
-
     def _content_time(self, pts_s: float) -> float:
         """A stream timestamp (seconds) on the content timeline: rebased,
         unscaled. Where the stream origin is known the offset is fixed by it
@@ -2262,17 +2176,12 @@ class AVFileSource:
         """Append (pts, img) to the video buffer, blocking while it is full.
         Returns False only when the source closed mid-wait (stop demuxing).
 
-        Backpressure rationale: the old behavior (silent-drop oldest frames)
-        was a safety net under host-DMA mode, where AudioStreamer's
-        push_samples blocking throttle keeps the demuxer at real-time and the
-        buffer never filled in practice. In REU mode there's no audio
-        backpressure (audio is pre-decoded and lives in REU), so the demuxer
+        Dropping the oldest frames instead was rejected: with no audio push to
+        throttle it (a scene that plays silent), the demuxer
         would race ahead, fill the buffer, and start dropping the EARLIEST
         frames — leaving current_frame() with no frames at PTS ≤ the audio
         clock for several seconds. User-visible symptom: video freezes early
-        in playback for a long time, then "catches up" near the end. Blocking
-        the demuxer until the consumer drains is correct in both modes;
-        host-DMA just doesn't hit the wait."""
+        in playback for a long time, then "catches up" near the end."""
         self._video_read_s = self._clock_to_content(pts)
         cut = self._observe_shot(pts, img)
         while True:

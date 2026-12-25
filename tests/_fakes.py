@@ -207,7 +207,7 @@ class MachineSettingsIsolation:
 
 class FakeSocketDMA:
     """Stand-in for the `socket_dma` attribute on Ultimate64API. Records
-    REUWRITE calls so tests can verify REU pump preload behavior."""
+    REUWRITE calls so tests can verify what went to the REU."""
 
     def __init__(self):
         self.reuwrites: list[tuple[int, bytes]] = []

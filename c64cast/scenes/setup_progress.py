@@ -163,8 +163,9 @@ class SegmentedProgress:
     """Folds per-step progress into one overall fraction for the bar.
 
     Setup steps differ wildly in cost and only some have real denominators
-    (pre-scan samples, seconds of sound scanned, REU upload bytes); the rest
-    creep on an estimate (``creeping()``) or jump to done via ``complete()``. Each step gets a static weight; the overall fraction is
+    (pre-scan samples, seconds of sound scanned, sampler prefill slices); the
+    rest creep on an estimate (``creeping()``) or jump to done via
+    ``complete()``. Each step gets a static weight; the overall fraction is
     the weight-averaged sum, per-segment monotonic so a noisy reporter can
     never walk the bar backward."""
 

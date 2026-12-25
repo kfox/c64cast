@@ -247,7 +247,7 @@ class WireEncodingTest(unittest.TestCase):
 
     def test_reuwrite_encoding(self):
         # REUWRITE carries a 24-bit little-endian REU offset (3 bytes, not the
-        # 16-bit C64 address DMAWRITE uses) before the data. Every REU preload rides
+        # 16-bit C64 address DMAWRITE uses) before the data. Every REU write rides
         # on it, but elsewhere only FakeSocketDMA sees the call, never the bytes.
         self.client.reuwrite(0x012345, b"\xaa\xbb")
         expected = (

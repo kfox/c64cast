@@ -1,30 +1,21 @@
-"""Tests for the REU-staged audio path (AudioStreamer.start_for_reu_staged).
-
-These tests don't require a real U64 — they verify the bring-up sequence
-(REU upload, NMI install, IRQ vector patch order) against the FakeAPI's
-recorded write log."""
+"""Tests for the REU audio pump: its 6502 code, executed on py65, and the
+bring-up, unwind and teardown of the soundtrack stream's pump
+(AudioStreamer.start_for_reu_stream) against the FakeAPI's write log.
+tests/test_reu_stream.py covers what the stream plays."""
 
 from __future__ import annotations
 
-import os
-import tempfile
 import threading
-import time
 import unittest
 from typing import cast
 from unittest import mock
-from unittest.mock import MagicMock
 
-import numpy as np
 from _fakes import (
     IRQ_ENTRY_A,
     RTI_RETURN_ADDR,
     FakeAPI,
-    lose_reu_writes_to,
     lose_writes_to,
-    mock_backend,
     new_streamer,
-    quiet_logging,
     run_irq_handler,
     written_addresses,
 )
@@ -32,27 +23,24 @@ from _fakes import (
 from c64cast.audio import audio as audio_mod
 from c64cast.audio.audio import AudioStreamer, PumpInstallError
 from c64cast.audio.audio_handlers import (
-    NEUTRAL_SAMPLE,
     NMI_ROUTINE,
     NMI_ROUTINE_ADDR,
     READ_PTR_HI_ADDR,
     READ_PTR_LO_ADDR,
-    REU_AUDIO_BASE,
-    REU_AUDIO_MAX_BYTES,
     REU_AUDIO_SRC_TRACKER_ADDR,
     REU_GOVERNOR_GAP_THRESHOLD_HI,
     REU_GOVERNOR_OVERTAKE_GAP_HI,
     REU_GOVERNOR_PUMP_OVERDRIVE,
-    REU_IRQ_HANDLER,
-    REU_IRQ_HANDLER_CHUNK_OFFSETS,
-    REU_IRQ_HANDLER_GOVERNOR,
-    REU_IRQ_HANDLER_GOVERNOR_CHUNK_OFFSETS,
+    REU_MIC_BASE,
+    REU_MIC_END,
+    REU_PUMP_BODY_SUBROUTINE_ADDR,
     REU_PUMP_CHUNK_SIZE,
     REU_PUMP_CHUNK_SIZE_HEAVY_BUS,
     REU_PUMP_CIA1_LATCH_8KHZ,
     REU_PUMP_HANDLER_ADDR,
     REU_PUMP_HANDLER_STUB,
     REU_PUMP_INITIAL_MARGIN,
+    REU_STREAM_PUMP_BODY_SUBROUTINE_CHUNK_OFFSETS,
     REU_UPLOAD_SLICE,
     RING_BUFFER_ADDR,
     RING_BUFFER_END,
@@ -70,9 +58,9 @@ from c64cast.audio.audio_servo import (
     servo_hold_period,
     servo_period,
 )
+from c64cast.audio.reu_stream import ReuStream
 from c64cast.hw.c64 import CIA1, CIA_TIMER_LATCH_MAX, KERNAL, REU, VECTORS, kernal_cia1_latch
 from c64cast.hw.socket_dma import SocketDMAError
-from c64cast.scenes.scenes import VideoScene
 
 # The matched pump latch at the fixture's rate, spelled out rather than
 # derived: at 12 kHz NTSC (the shipped [audio].sample_rate default) the NMI
@@ -88,13 +76,19 @@ def _packed_latch(latch: int) -> str:
 
 
 def _new_streamer(use_reu_pump: bool = True, **overrides) -> AudioStreamer:
-    """This file's defaults over the shared builder: dither OFF, and
-    reu_pump_governor OFF so the bring-up tests below assert the plain
-    open-loop handler bytes (GovernorSelectionTest flips it on explicitly;
-    the production default is True — see config.AudioCfg.reu_pump_governor)."""
-    return new_streamer(
-        dither=False, use_reu_pump=use_reu_pump, reu_pump_governor=False, **overrides
-    )
+    """This file's defaults over the shared builder: dither OFF."""
+    return new_streamer(dither=False, use_reu_pump=use_reu_pump, **overrides)
+
+
+def _start_pump(
+    s: AudioStreamer, *, chunk_size: int | None = None, skip_irq_vector_hook: bool = False
+) -> None:
+    """Bring the soundtrack stream's pump up and arm it, with no producer
+    thread. Raises PumpInstallError when the arm fails, as the install does."""
+    with mock.patch.object(ReuStream, "run", lambda self: None):
+        s.start_for_reu_stream(chunk_size=chunk_size, skip_irq_vector_hook=skip_irq_vector_hook)
+    if not s._arm_reu_stream(bytes([s._neutral_byte]) * REU_PUMP_INITIAL_MARGIN):
+        raise PumpInstallError("the pump did not arm")
 
 
 class RingBufferRelocationTest(unittest.TestCase):
@@ -117,17 +111,6 @@ class RingBufferRelocationTest(unittest.TestCase):
             0x8000,
             "ring must not extend into VIC bank 2 ($8000+)",
         )
-
-    def test_reu_handler_wrap_check_uses_relocated_end(self):
-        # The REU IRQ handler embeds RING_BUFFER_END_HI directly in its
-        # CMP #end_hi byte at offset 20 (see REU_IRQ_HANDLER comment).
-        # If the ring relocates and the handler bytes aren't regenerated,
-        # the pump would never wrap and silently overrun into whatever
-        # lives past the ring.
-        self.assertEqual(REU_IRQ_HANDLER[19], 0xC9, "CMP immediate opcode")
-        self.assertEqual(REU_IRQ_HANDLER[20], RING_BUFFER_END_HI)
-        self.assertEqual(REU_IRQ_HANDLER[23], 0xA9, "LDA immediate opcode")
-        self.assertEqual(REU_IRQ_HANDLER[24], RING_BUFFER_HI)
 
 
 class NmiRoutineTest(unittest.TestCase):
@@ -163,7 +146,7 @@ class NmiRoutineTest(unittest.TestCase):
 
     def test_bring_up_uploads_the_routine_these_tests_run(self):
         s = _new_streamer()
-        s.start_for_reu_staged(b"\x07" * RING_BUFFER_SIZE)
+        _start_pump(s)
         self.assertEqual(cast(FakeAPI, s.api).mem_files[f"{NMI_ROUTINE_ADDR:04X}"], NMI_ROUTINE)
 
     def test_plays_the_sample_at_r_and_advances_r(self):
@@ -186,322 +169,50 @@ class NmiRoutineTest(unittest.TestCase):
         self._assert_clean_return(run)
 
 
-class ReuIrqHandlerTest(unittest.TestCase):
-    """The IRQ handler is hand-assembled bytes — a typo here can JAM the
-    CPU at runtime (KIL opcodes silently halt the 6502). Verify length and
-    that the BCC branch lands on a valid instruction boundary."""
-
-    def test_handler_length_is_known(self):
-        # If the handler grows or shrinks, the BCC offset (currently +10) may
-        # need recomputation to reach the trailing PLA. The audio module also
-        # asserts this length at import time.
-        self.assertEqual(len(REU_IRQ_HANDLER), 37)
-
-    def test_bcc_lands_on_pla(self):
-        # The BCC byte pair is at offset 21-22 (after PHA / length-reset /
-        # LDA #$91 / STA $DF01 / LDA $DF03 / CMP #$A0). The +10 displacement
-        # from post-branch PC (=23) targets offset 33 (the PLA). Verify
-        # those exact bytes — a wrong displacement landed in the middle of
-        # STA $DF02 during dev and silently JAMmed the CPU at runtime.
-        self.assertEqual(REU_IRQ_HANDLER[21], 0x90)  # BCC opcode
-        self.assertEqual(REU_IRQ_HANDLER[22], 0x0A)  # +10 displacement
-        self.assertEqual(REU_IRQ_HANDLER[33], 0x68)  # PLA at branch target
-
-    def test_handler_ends_in_jmp_kernal_irq(self):
-        # Last 3 bytes must be JMP $EA31 (chain to kernal IRQ for keyboard
-        # scan, jiffy clock, etc.). Without this, $028D wouldn't update and
-        # the Commodore-key poller would stop seeing pause/skip events.
-        self.assertEqual(REU_IRQ_HANDLER[-3:], bytes([0x4C, 0x31, 0xEA]))
-
-
-class StartForReuStagedTest(unittest.TestCase):
-    """Verify the bring-up sequence for the REU pump."""
-
-    def test_empty_audio_is_noop(self):
-        s = _new_streamer()
-        fake = cast(FakeAPI, s.api)
-        # The no-op path logs an expected warning; assertLogs asserts it and
-        # keeps it off the console.
-        with self.assertLogs("c64cast.audio.audio", level="WARNING"):
-            s.start_for_reu_staged(b"")
-        self.assertEqual(fake.socket_dma.reuwrites, [])
-        self.assertFalse(s._reu_pump_armed)
-
-    def test_a_held_start_leaves_the_nmi_off_and_the_clock_at_zero(self):
-        s = _new_streamer()
-        with mock.patch.object(s.nmi, "start") as nmi_start:
-            s.start_for_reu_staged(b"\x07" * RING_BUFFER_SIZE, hold=True)
-        self.addCleanup(s.stop)
-        nmi_start.assert_not_called()
-        self.assertEqual(s.position_seconds(), 0.0)
-        self.assertIsNotNone(s._pending_arm)
-
-    def test_release_arms_the_pump_and_starts_the_clock(self):
-        s = _new_streamer()
-        with mock.patch.object(s.nmi, "start") as nmi_start:
-            s.start_for_reu_staged(b"\x07" * RING_BUFFER_SIZE, hold=True)
-            self.addCleanup(s.stop)
-            s.release_hold()
-        nmi_start.assert_called_once()
-        self.assertIsNone(s._pending_arm)
-        self.assertGreater(s._reu_pump_start_time, 0.0)
-
-    def test_the_clock_reads_zero_until_the_arm_returns(self):
-        s = _new_streamer()
-        s.start_for_reu_staged(b"\x07" * RING_BUFFER_SIZE, hold=True)
-        self.addCleanup(s.stop)
-        seen: list[float] = []
-
-        def read_clock(**kw: object) -> None:
-            time.sleep(0.01)
-            seen.append(s.position_seconds())
-
-        with mock.patch.object(s.nmi, "start", side_effect=read_clock):
-            s.release_hold()
-        self.assertEqual(seen, [0.0])
-
-    def test_a_second_release_does_not_arm_again(self):
-        s = _new_streamer()
-        s.start_for_reu_staged(b"\x07" * RING_BUFFER_SIZE, hold=True)
-        self.addCleanup(s.stop)
-        with mock.patch.object(s.nmi, "start") as nmi_start:
-            s.release_hold()
-            s.release_hold()
-        nmi_start.assert_called_once()
-
-    def test_a_release_during_an_arm_waits_and_arms_nothing(self):
-        s = _new_streamer()
-        s.start_for_reu_staged(b"\x07" * RING_BUFFER_SIZE, hold=True)
-        self.addCleanup(s.stop)
-        entered, proceed = threading.Event(), threading.Event()
-
-        def slow_start(**kw: object) -> None:
-            entered.set()
-            proceed.wait(5.0)
-
-        with mock.patch.object(s.nmi, "start", side_effect=slow_start) as nmi_start:
-            first = threading.Thread(target=s.release_hold)
-            first.start()
-            self.addCleanup(first.join, 5.0)
-            self.addCleanup(proceed.set)
-            self.assertTrue(entered.wait(5.0))
-            second = threading.Thread(target=s.release_hold)
-            second.start()
-            self.addCleanup(second.join, 5.0)
-            second.join(0.2)
-            self.assertTrue(second.is_alive())
-            proceed.set()
-            first.join(5.0)
-            second.join(5.0)
-        nmi_start.assert_called_once()
-
-    def test_a_release_whose_arm_fails_leaves_nothing_running_and_raises(self):
-        s = _new_streamer()
-        s.start_for_reu_staged(b"\x07" * RING_BUFFER_SIZE, hold=True)
-        self.addCleanup(s.stop)
-        with (
-            mock.patch.object(s, "_arm_installed_pump", side_effect=PumpInstallError("no")),
-            self.assertRaises(PumpInstallError),
-        ):
-            s.release_hold()
-        self.assertFalse(s.running)
-        self.assertFalse(s._reu_pump_armed)
-        self.assertIsNone(s._pending_arm)
-
-    def test_stop_while_held_drops_the_arm(self):
-        s = _new_streamer()
-        s.start_for_reu_staged(b"\x07" * RING_BUFFER_SIZE, hold=True)
-        s.stop()
-        self.assertIsNone(s._pending_arm)
-        s.release_hold()
-        self.assertFalse(s.running)
-
-    def test_reu_upload_is_chunked_into_slices(self):
-        """A 100 KB audio blob should arrive as ceil(100K / 32K) = 4
-        REUWRITEs covering offsets 0, 32K, 64K, 96K, followed by EOF-pad
-        writes (NEUTRAL_SAMPLE for ~5 sec to prevent garbage hiss after
-        the pump runs past source end)."""
-        s = _new_streamer()
-        fake = cast(FakeAPI, s.api)
-        audio = b"\x07" * (100 * 1024)
-        s.start_for_reu_staged(audio)
-        offsets = [off for off, _ in fake.socket_dma.reuwrites]
-        # First 4 writes are the source itself.
-        self.assertEqual(
-            offsets[:4], [0, REU_UPLOAD_SLICE, 2 * REU_UPLOAD_SLICE, 3 * REU_UPLOAD_SLICE]
-        )
-        # Source bytes are exactly preserved across the first 4 writes.
-        source_bytes = b"".join(d for _, d in fake.socket_dma.reuwrites[:4])
-        self.assertEqual(source_bytes, audio)
-        # Subsequent writes are EOF padding (NEUTRAL_SAMPLE bytes), starting
-        # right after the source ends.
-        pad_writes = fake.socket_dma.reuwrites[4:]
-        self.assertGreater(len(pad_writes), 0, "expected EOF pad writes")
-        first_pad_off, first_pad_data = pad_writes[0]
-        self.assertEqual(first_pad_off, len(audio))
-        # Pad payload is all NEUTRAL_SAMPLE.
-        for _, data in pad_writes:
-            self.assertTrue(
-                all(b == NEUTRAL_SAMPLE for b in data), "EOF pad must be all NEUTRAL_SAMPLE"
-            )
-
-    def test_upload_progress_is_monotonic_and_ends_at_one(self):
-        """on_progress tracks payload + EOF-pad bytes: called at least once
-        per payload slice, never regresses, and the final call is exactly
-        1.0 (the setup bar relies on the endpoint)."""
-        s = _new_streamer()
-        audio = b"\x07" * (100 * 1024)
-        fractions: list[float] = []
-        s.start_for_reu_staged(audio, on_progress=fractions.append)
-        self.assertGreaterEqual(len(fractions), -(-len(audio) // REU_UPLOAD_SLICE))
-        self.assertEqual(fractions, sorted(fractions))
-        self.assertEqual(fractions[-1], 1.0)
-        self.assertTrue(all(0.0 < f <= 1.0 for f in fractions))
-
-    def test_handler_lands_at_c100(self):
-        s = _new_streamer()
-        fake = cast(FakeAPI, s.api)
-        audio = b"\x07" * (RING_BUFFER_SIZE + 1024)
-        s.start_for_reu_staged(audio)
-        # The 37-byte IRQ handler is uploaded to $C100 via write_memory_file.
-        # Find the entry with that address — case-insensitive hex key.
-        key = f"{REU_PUMP_HANDLER_ADDR:04X}"
-        self.assertIn(key, fake.mem_files)
-        self.assertEqual(fake.mem_files[key], REU_IRQ_HANDLER)
-
-    def test_ring_is_prefilled_with_first_bytes_of_audio(self):
-        s = _new_streamer()
-        fake = cast(FakeAPI, s.api)
-        audio = bytes(range(256)) * 64  # 16384 bytes, distinct pattern
-        s.start_for_reu_staged(audio)
-        ring_key = f"{RING_BUFFER_ADDR:04X}"
-        # The pre-fill of the ring is the LAST write to $8000 (after the
-        # initial NEUTRAL fill from _upload_nmi_and_buffers).
-        ring_writes = [b for k, b in fake.writes if k == ring_key]
-        self.assertGreaterEqual(len(ring_writes), 2, "expected NEUTRAL fill THEN audio prefill")
-        self.assertEqual(ring_writes[-1], audio[:RING_BUFFER_SIZE])
-
-    def test_short_audio_is_padded_to_ring_size(self):
-        """If audio is shorter than the ring, prefill should pad the tail
-        with NEUTRAL_SAMPLE so NMI doesn't read undefined RAM."""
-        s = _new_streamer()
-        fake = cast(FakeAPI, s.api)
-        audio = bytes([0xAA] * 1024)
-        s.start_for_reu_staged(audio)
-        ring_key = f"{RING_BUFFER_ADDR:04X}"
-        ring_writes = [b for k, b in fake.writes if k == ring_key]
-        prefill = ring_writes[-1]
-        self.assertEqual(len(prefill), RING_BUFFER_SIZE)
-        self.assertEqual(prefill[:1024], audio)
-        self.assertEqual(prefill[1024:], bytes([NEUTRAL_SAMPLE] * (RING_BUFFER_SIZE - 1024)))
-
-    def test_cia1_latch_is_reprogrammed(self):
-        """The CIA #1 Timer A latch must be the matched pump period — chunk x
-        the NMI period — so the pump produces exactly what NMI consumes."""
-        s = _new_streamer()
-        fake = cast(FakeAPI, s.api)
-        s.start_for_reu_staged(b"\x07" * RING_BUFFER_SIZE)
-        # $DC04 LO + HI written as a 4-hex-char packed value.
-        self.assertIn("DC04", fake.memories)
-        self.assertEqual(fake.memories["DC04"], _packed_latch(MATCHED_LATCH_12KHZ))
-        self.assertEqual(s._reu_cia1_latch_nominal, MATCHED_LATCH_12KHZ)
-
-    def test_irq_vector_patched_last(self):
-        """The IRQ vector must be the LAST significant write — patching it
-        first would have the kernal IRQ fire into a handler before the REU
-        registers are set up, causing garbage transfers."""
-        s = _new_streamer()
-        fake = cast(FakeAPI, s.api)
-        s.start_for_reu_staged(b"\x07" * RING_BUFFER_SIZE)
-        # Find the IRQ vector write (using write_regs at $0314) and check
-        # it comes after the REU register init ($DF02, $DF04, etc.).
-        # write_regs stores under the base key; the vector patch is at $0314.
-        self.assertIn("0314", fake.regs)
-        self.assertEqual(
-            fake.regs["0314"], (REU_PUMP_HANDLER_ADDR & 0xFF, (REU_PUMP_HANDLER_ADDR >> 8) & 0xFF)
-        )
-
-    def test_reu_pump_armed_state_is_set(self):
-        s = _new_streamer()
-        s.start_for_reu_staged(b"\x07" * RING_BUFFER_SIZE)
-        self.assertTrue(s.running)
-        self.assertTrue(s._reu_pump_armed)
-
-
 class ReuPumpChunkSizeOverrideTest(unittest.TestCase):
     """When the caller passes chunk_size, both the handler bytes and the
     CIA #1 latch must reflect the override — otherwise the pump rate and
     the per-IRQ DMA size are mismatched and the ring oscillates."""
 
-    def test_default_chunk_uses_module_constant(self):
-        from c64cast.audio.audio_handlers import REU_PUMP_CHUNK_SIZE
-
-        s = _new_streamer()
-        fake = cast(FakeAPI, s.api)
-        s.start_for_reu_staged(b"\x07" * RING_BUFFER_SIZE)
-        # Handler bytes at $C100 must have chunk_size baked in at the named
-        # offsets the module publishes beside the assembly.
-        key = f"{REU_PUMP_HANDLER_ADDR:04X}"
-        handler = next(b for k, b in fake.writes if k == key)
-        lo, hi = REU_IRQ_HANDLER_CHUNK_OFFSETS
-        self.assertEqual(handler[lo], REU_PUMP_CHUNK_SIZE & 0xFF)
-        self.assertEqual(handler[hi], (REU_PUMP_CHUNK_SIZE >> 8) & 0xFF)
-        # CIA #1 latch = chunk x NMI period, at the default chunk of 128.
-        self.assertEqual(fake.memories["DC04"], _packed_latch(MATCHED_LATCH_12KHZ))
-
-    def test_custom_chunk_patches_handler_and_latch(self):
-        s = _new_streamer()
-        fake = cast(FakeAPI, s.api)
-        s.start_for_reu_staged(b"\x07" * RING_BUFFER_SIZE, chunk_size=64)
-        key = f"{REU_PUMP_HANDLER_ADDR:04X}"
-        handler = next(b for k, b in fake.writes if k == key)
-        self.assertEqual(handler[2], 64)
-        self.assertEqual(handler[7], 0)
-        # Latch = chunk x NMI period = 64 x 85 - 1 = 5439.
-        self.assertEqual(fake.memories["DC04"], _packed_latch(64 * 85 - 1))
-        # And $DF07 = chunk LO/HI for initial REC length.
-        self.assertEqual(fake.memories["DF07"], "4000")
+    def test_custom_chunk_patches_body_and_latch(self):
+        for chunk in (REU_PUMP_CHUNK_SIZE_HEAVY_BUS, 64):
+            with self.subTest(chunk=chunk):
+                s = _new_streamer()
+                fake = cast(FakeAPI, s.api)
+                _start_pump(s, chunk_size=chunk)
+                body = fake.mem_files[f"{REU_PUMP_BODY_SUBROUTINE_ADDR:04X}"]
+                offsets = REU_STREAM_PUMP_BODY_SUBROUTINE_CHUNK_OFFSETS
+                self.assertEqual(
+                    [body[off] for off in offsets],
+                    [chunk if i % 2 == 0 else 0 for i in range(len(offsets))],
+                )
+                latch = round(chunk * 85 / REU_GOVERNOR_PUMP_OVERDRIVE) - 1
+                self.assertEqual(fake.memories["DC04"], _packed_latch(latch))
 
 
 class ReuPumpInitialMarginTest(unittest.TestCase):
     """The pump's write pointer must start half a ring BEHIND the reader
     (REU_PUMP_INITIAL_MARGIN) so timing jitter has ~0.5 s of headroom before
-    read/write cross and produce the stale-data echo. Both the plain
-    auto-increment path (initial $DF02/$DF04 regs) and the tracked path
-    (seeded $C200 tracker) must seed the same half-ring offset, and src
-    offset ≡ dst position (mod ring) so the sample→position mapping holds."""
+    read/write cross and produce the stale-data echo. The $C200 tracker seeds
+    src and dst at the same half-ring offset, and src offset ≡ dst position (mod ring) so the sample→position mapping holds."""
 
     def test_margin_is_half_ring(self):
         self.assertEqual(REU_PUMP_INITIAL_MARGIN, RING_BUFFER_SIZE // 2)
-
-    def test_plain_path_seeds_half_ring_dst_and_src(self):
-        s = _new_streamer()
-        fake = cast(FakeAPI, s.api)
-        s.start_for_reu_staged(b"\x07" * RING_BUFFER_SIZE)
-        # $DF02 (C64_ADDR_LO) = dest = ring start + margin = $5000 → "0050".
-        dst = RING_BUFFER_ADDR + REU_PUMP_INITIAL_MARGIN
-        self.assertEqual(fake.memories["DF02"], f"{dst & 0xFF:02X}{(dst >> 8) & 0xFF:02X}")
-        # $DF04 (REU_ADDR_LO) = src 24-bit = REU base + margin = $1000.
-        src = REU_AUDIO_BASE + REU_PUMP_INITIAL_MARGIN
-        self.assertEqual(
-            fake.memories["DF04"],
-            f"{src & 0xFF:02X}{(src >> 8) & 0xFF:02X}{(src >> 16) & 0xFF:02X}",
-        )
 
     def test_src_offset_congruent_to_dst_position(self):
         # Data continuity invariant: REU sample N must land at ring position
         # (N mod ring). That holds iff initial src offset ≡ (dst − ring base)
         # (mod ring) — both equal REU_PUMP_INITIAL_MARGIN here.
-        src = REU_AUDIO_BASE + REU_PUMP_INITIAL_MARGIN
+        src = REU_MIC_BASE + REU_PUMP_INITIAL_MARGIN
         dst_pos = (RING_BUFFER_ADDR + REU_PUMP_INITIAL_MARGIN) - RING_BUFFER_ADDR
         self.assertEqual(src % RING_BUFFER_SIZE, dst_pos % RING_BUFFER_SIZE)
 
     def test_tracked_path_seeds_half_ring_in_tracker(self):
         s = _new_streamer()
         fake = cast(FakeAPI, s.api)
-        s.start_for_reu_staged(b"\x07" * RING_BUFFER_SIZE, skip_irq_vector_hook=True)
+        _start_pump(s, skip_irq_vector_hook=True)
         # Tracker at $C200 = src LO/MI/HI then dst LO/HI, all at half-ring.
-        src = REU_AUDIO_BASE + REU_PUMP_INITIAL_MARGIN
+        src = REU_MIC_BASE + REU_PUMP_INITIAL_MARGIN
         dst = RING_BUFFER_ADDR + REU_PUMP_INITIAL_MARGIN
         expected = (
             f"{src & 0xFF:02X}{(src >> 8) & 0xFF:02X}{(src >> 16) & 0xFF:02X}"
@@ -516,7 +227,7 @@ class ReuStopTeardownTest(unittest.TestCase):
         so the next scene's kernal IRQ continues to work cleanly."""
         s = _new_streamer()
         fake = cast(FakeAPI, s.api)
-        s.start_for_reu_staged(b"\x07" * RING_BUFFER_SIZE)
+        _start_pump(s)
         self.assertEqual(
             fake.regs["0314"], (REU_PUMP_HANDLER_ADDR & 0xFF, (REU_PUMP_HANDLER_ADDR >> 8) & 0xFF)
         )
@@ -527,7 +238,7 @@ class ReuStopTeardownTest(unittest.TestCase):
 
     def test_stop_is_idempotent_in_reu_mode(self):
         s = _new_streamer()
-        s.start_for_reu_staged(b"\x07" * RING_BUFFER_SIZE)
+        _start_pump(s)
         s.stop()
         # The REU pump state has already been torn down.
         s.stop()
@@ -539,12 +250,12 @@ class ReuStopTeardownTest(unittest.TestCase):
         want to clobber whatever the host-DMA path may have set)."""
         s = _new_streamer(use_reu_pump=False)
         fake = cast(FakeAPI, s.api)
-        # Don't call start_for_reu_staged. Just call stop().
+        # Never started. Just call stop().
         s.stop()
         self.assertNotIn("0314", fake.regs)
 
 
-class StartForReuStagedSkipVectorHookTest(unittest.TestCase):
+class SkipVectorHookTest(unittest.TestCase):
     """When the display mode's bank-swap dispatcher already owns $0314 and
     JMPs to $C100 on non-raster IRQs, the audio install must NOT re-hook
     $0314 (that would clobber the dispatcher). Everything else — handler
@@ -556,50 +267,30 @@ class StartForReuStagedSkipVectorHookTest(unittest.TestCase):
         # behavior preserved).
         s = _new_streamer()
         fake = cast(FakeAPI, s.api)
-        s.start_for_reu_staged(b"\x07" * RING_BUFFER_SIZE)
+        _start_pump(s)
         self.assertIn("0314", fake.regs)
 
     def test_skip_hook_leaves_vector_alone(self):
         s = _new_streamer()
         fake = cast(FakeAPI, s.api)
-        s.start_for_reu_staged(b"\x07" * RING_BUFFER_SIZE, skip_irq_vector_hook=True)
+        _start_pump(s, skip_irq_vector_hook=True)
         self.assertNotIn("0314", fake.regs)
 
     def test_skip_hook_uploads_tracked_handler(self):
         # skip_irq_vector_hook implies the bank-swap dispatcher owns
         # $0314 and stomps REC between audio IRQs. The audio handler at
         # $C100 must be the TRACKED variant that reloads $DF04-$DF06 from
-        # the main-RAM tracker every IRQ, not the plain auto-increment one.
+        # the main-RAM tracker every IRQ.
         from c64cast.audio.audio_handlers import REU_AUDIO_SRC_TRACKER_ADDR, REU_IRQ_HANDLER_TRACKED
 
         s = _new_streamer()
         fake = cast(FakeAPI, s.api)
-        s.start_for_reu_staged(b"\x07" * RING_BUFFER_SIZE, skip_irq_vector_hook=True)
+        _start_pump(s, skip_irq_vector_hook=True)
         self.assertIn(f"{REU_PUMP_HANDLER_ADDR:04X}", fake.mem_files)
         uploaded = fake.mem_files[f"{REU_PUMP_HANDLER_ADDR:04X}"]
         # Same length as the tracked variant; only chunk-size patches differ.
         self.assertEqual(len(uploaded), len(REU_IRQ_HANDLER_TRACKED))
         self.assertIn(f"{REU_AUDIO_SRC_TRACKER_ADDR:04X}", fake.memories)
-
-    def test_default_hook_uploads_plain_handler(self):
-        # Inverse: the solo audio path (no merged dispatcher) keeps the plain
-        # handler.
-        s = _new_streamer()
-        fake = cast(FakeAPI, s.api)
-        s.start_for_reu_staged(b"\x07" * RING_BUFFER_SIZE)
-        self.assertEqual(len(fake.mem_files[f"{REU_PUMP_HANDLER_ADDR:04X}"]), len(REU_IRQ_HANDLER))
-
-    def test_skip_hook_still_reprograms_cia1_latch(self):
-        s = _new_streamer()
-        fake = cast(FakeAPI, s.api)
-        s.start_for_reu_staged(b"\x07" * RING_BUFFER_SIZE, skip_irq_vector_hook=True)
-        self.assertIn("DC04", fake.memories)
-
-    def test_skip_hook_still_arms_pump_state(self):
-        s = _new_streamer()
-        s.start_for_reu_staged(b"\x07" * RING_BUFFER_SIZE, skip_irq_vector_hook=True)
-        self.assertTrue(s._reu_pump_armed)
-        self.assertTrue(s.running)
 
     def test_skip_hook_uploads_pump_body_subroutine(self):
         # The chunked bank-swap dispatchers JSR to $C180 between
@@ -607,16 +298,16 @@ class StartForReuStagedSkipVectorHookTest(unittest.TestCase):
         # body bytes there, the JSR returns from uninitialized RAM.
         # Verify both the body bytes and the address are uploaded.
         from c64cast.audio.audio_handlers import (
-            REU_PUMP_BODY_SUBROUTINE,
             REU_PUMP_BODY_SUBROUTINE_ADDR,
+            REU_STREAM_PUMP_BODY_SUBROUTINE,
         )
 
         s = _new_streamer()
         fake = cast(FakeAPI, s.api)
-        s.start_for_reu_staged(b"\x07" * RING_BUFFER_SIZE, skip_irq_vector_hook=True)
+        _start_pump(s, skip_irq_vector_hook=True)
         key = f"{REU_PUMP_BODY_SUBROUTINE_ADDR:04X}"
         self.assertIn(key, fake.mem_files)
-        self.assertEqual(fake.mem_files[key], REU_PUMP_BODY_SUBROUTINE)
+        self.assertEqual(fake.mem_files[key], REU_STREAM_PUMP_BODY_SUBROUTINE)
 
     def test_skip_hook_uploads_body_before_entry(self):
         # The pump body must be in place BEFORE the $C100 entry replaces the
@@ -627,7 +318,7 @@ class StartForReuStagedSkipVectorHookTest(unittest.TestCase):
 
         s = _new_streamer()
         fake = cast(FakeAPI, s.api)
-        s.start_for_reu_staged(b"\x07" * RING_BUFFER_SIZE, skip_irq_vector_hook=True)
+        _start_pump(s, skip_irq_vector_hook=True)
         body_key = f"{REU_PUMP_BODY_SUBROUTINE_ADDR:04X}"
         entry_key = f"{REU_PUMP_HANDLER_ADDR:04X}"
         body_idx = next(
@@ -656,12 +347,12 @@ def _tracker_seed(src: int, dst: int) -> dict[int, int]:
 
 
 def _jsr_tracked_governor(test: unittest.TestCase, seed: dict[int, int], body: bytes | None = None):
-    """Run REU_PUMP_BODY_SUBROUTINE_GOVERNOR (or ``body``, a chunk-patched
+    """Run REU_STREAM_PUMP_BODY_SUBROUTINE (or ``body``, a chunk-patched
     copy of it) through a JSR / JMP $EA31 caller, the way both of its callers
     reach it, and check it returned balanced."""
     from c64cast.audio.audio_handlers import (
         REU_PUMP_BODY_SUBROUTINE_ADDR,
-        REU_PUMP_BODY_SUBROUTINE_GOVERNOR,
+        REU_STREAM_PUMP_BODY_SUBROUTINE,
     )
 
     caller = bytes(
@@ -679,9 +370,7 @@ def _jsr_tracked_governor(test: unittest.TestCase, seed: dict[int, int], body: b
         addr=0xC000,
         seed=seed,
         images={
-            REU_PUMP_BODY_SUBROUTINE_ADDR: REU_PUMP_BODY_SUBROUTINE_GOVERNOR
-            if body is None
-            else body
+            REU_PUMP_BODY_SUBROUTINE_ADDR: REU_STREAM_PUMP_BODY_SUBROUTINE if body is None else body
         },
     )
     test.assertEqual(run.exit_pc, 0xEA31, "the subroutine must RTS to its caller")
@@ -700,25 +389,29 @@ class ReuTrackedHandlerTest(unittest.TestCase):
     Covers the tick-divider / lean-exit pattern (borrowed from the SID
     player: chain to $EA31 every Nth CIA #1 tick, ack + JMP $EA81 for a
     lean RTI the other N-1), the tracker-driven REC pump the entry JSRs at
-    $C180, and the dst ring wrap. Runs the open-loop body; the governed
-    one has its own class below."""
+    $C180, and the dst ring wrap. Each run is one chunk short of the
+    governor's skip window; the governor has its own class below."""
 
-    def _run(self, *, counter: int, dst: int | None = None, src: int = 0x032211):
+    def _run(self, *, counter: int, dst: int | None = None, src: int = REU_MIC_BASE + 0x2211):
         from c64cast.audio.audio_handlers import (
             REU_IRQ_HANDLER_TRACKED,
-            REU_PUMP_BODY_SUBROUTINE,
             REU_PUMP_BODY_SUBROUTINE_ADDR,
             REU_PUMP_TICK_COUNTER_ADDR,
+            REU_STREAM_PUMP_BODY_SUBROUTINE,
         )
 
-        dst = RING_BUFFER_ADDR if dst is None else dst
+        # The chunk that ends on a page boundary is the one the governor stops after.
+        dst = RING_BUFFER_ADDR + 0x100 - REU_PUMP_CHUNK_SIZE if dst is None else dst
         seed = _tracker_seed(src, dst)
         seed[REU_PUMP_TICK_COUNTER_ADDR] = counter
+        after = dst + REU_PUMP_CHUNK_SIZE - RING_BUFFER_ADDR
+        r = RING_BUFFER_ADDR + (after - REU_PUMP_INITIAL_MARGIN) % RING_BUFFER_SIZE
+        seed[READ_PTR_HI_ADDR] = r >> 8
         run = run_irq_handler(
             REU_IRQ_HANDLER_TRACKED,
             addr=REU_PUMP_HANDLER_ADDR,
             seed=seed,
-            images={REU_PUMP_BODY_SUBROUTINE_ADDR: REU_PUMP_BODY_SUBROUTINE},
+            images={REU_PUMP_BODY_SUBROUTINE_ADDR: REU_STREAM_PUMP_BODY_SUBROUTINE},
         )
         run.src, run.dst = src, dst
         return run
@@ -770,17 +463,6 @@ class ReuTrackedHandlerTest(unittest.TestCase):
         dst_after = ram[t + 3] | (ram[t + 4] << 8)
         self.assertEqual(dst_after, run.dst + REU_PUMP_CHUNK_SIZE)
 
-    def test_src_carries_across_a_64k_reu_boundary(self):
-        # A staged track is megabytes long, so its src tracker crosses a 64 KB
-        # bank every ~5.4 s at 12 kHz. A carry that stopped at the MI byte would
-        # replay the first bank forever.
-        src = 0x01FFFF - REU_PUMP_CHUNK_SIZE + 1
-        run = self._run(counter=2, src=src)
-        ram = run.memory.ram
-        self.assertEqual([ram[0xDF04], ram[0xDF05], ram[0xDF06]], [0x80, 0xFF, 0x01])
-        t = REU_AUDIO_SRC_TRACKER_ADDR
-        self.assertEqual(ram[t] | (ram[t + 1] << 8) | (ram[t + 2] << 16), 0x020000)
-
     def test_stores_only_to_the_rec_the_trackers_the_counter_and_the_stack(self):
         from c64cast.audio.audio_handlers import REU_PUMP_TICK_COUNTER_ADDR
 
@@ -815,13 +497,13 @@ class ReuTrackedHandlerTest(unittest.TestCase):
 
         s = _new_streamer()
         fake = cast(FakeAPI, s.api)
-        s.start_for_reu_staged(b"\x07" * RING_BUFFER_SIZE, skip_irq_vector_hook=True)
+        _start_pump(s, skip_irq_vector_hook=True)
         self.assertIn(f"{REU_PUMP_TICK_COUNTER_ADDR:04X}", fake.memories)
         self.assertEqual(fake.memories[f"{REU_PUMP_TICK_COUNTER_ADDR:04X}"], "01")
 
 
 class ReuTrackedGovernorTest(unittest.TestCase):
-    """REU_PUMP_BODY_SUBROUTINE_GOVERNOR, executed through a JSR the way both
+    """REU_STREAM_PUMP_BODY_SUBROUTINE, executed through a JSR the way both
     of its callers reach it (the $C100 entry and the chunked bank-swap
     dispatcher). Under the bank-swap video DMAs the open-loop tracked pump
     lapped the NMI reader every 10.5-12 s (#544); the governed one must skip
@@ -831,7 +513,7 @@ class ReuTrackedGovernorTest(unittest.TestCase):
     the bank-swap dispatchers hold CIA #1 off for most of each frame, and one
     chunk per call left the pump short of the reader (#661)."""
 
-    SRC = 0x032211
+    SRC = REU_MIC_BASE + 0x2211
 
     def _call(self, *, dst: int, r: int, df03: int | None = None):
         seed = _tracker_seed(self.SRC, dst)
@@ -896,20 +578,6 @@ class ReuTrackedGovernorTest(unittest.TestCase):
         run = self._call(dst=r + 0x100, r=r, df03=(r + REU_PUMP_INITIAL_MARGIN) >> 8)
         self.assertTrue(self._pumped(run))
 
-    def test_governed_body_is_the_open_loop_body_behind_the_test(self):
-        from c64cast.audio.audio_handlers import (
-            REU_PUMP_BODY_SUBROUTINE,
-            REU_PUMP_BODY_SUBROUTINE_ADDR,
-            REU_PUMP_BODY_SUBROUTINE_GOVERNOR,
-        )
-
-        jmp_test = bytes(
-            [0x4C, REU_PUMP_BODY_SUBROUTINE_ADDR & 0xFF, REU_PUMP_BODY_SUBROUTINE_ADDR >> 8]
-        )
-        self.assertTrue(
-            REU_PUMP_BODY_SUBROUTINE_GOVERNOR.endswith(REU_PUMP_BODY_SUBROUTINE[:-1] + jmp_test)
-        )
-
     def test_one_call_catches_up_from_the_deepest_overtake(self):
         # The longest catch-up: the reader fourteen pages past the write head
         # (gap 18, the first that reads as an overtake), so the write head
@@ -923,14 +591,14 @@ class ReuTrackedGovernorTest(unittest.TestCase):
         # The bitmap scenes patch REU_PUMP_CHUNK_SIZE_HEAVY_BUS into the
         # governed body, and only those scenes run it behind a dispatcher.
         from c64cast.audio.audio_handlers import (
-            REU_PUMP_BODY_SUBROUTINE_GOVERNOR,
-            REU_PUMP_BODY_SUBROUTINE_GOVERNOR_CHUNK_OFFSETS,
+            REU_STREAM_PUMP_BODY_SUBROUTINE,
+            REU_STREAM_PUMP_BODY_SUBROUTINE_CHUNK_OFFSETS,
         )
 
         chunk = REU_PUMP_CHUNK_SIZE_HEAVY_BUS
         body = patch_chunk_size(
-            REU_PUMP_BODY_SUBROUTINE_GOVERNOR,
-            REU_PUMP_BODY_SUBROUTINE_GOVERNOR_CHUNK_OFFSETS,
+            REU_STREAM_PUMP_BODY_SUBROUTINE,
+            REU_STREAM_PUMP_BODY_SUBROUTINE_CHUNK_OFFSETS,
             chunk,
         )
         r = RING_BUFFER_ADDR
@@ -946,147 +614,8 @@ class ReuTrackedGovernorTest(unittest.TestCase):
         self.assertEqual(dst_after, r + REU_PUMP_INITIAL_MARGIN)
 
 
-class TrackedPumpSelectionTest(unittest.TestCase):
-    """start_for_reu_staged on the bank-swap path uploads the governed or the
-    open-loop pump body at $C180 per reu_pump_governor, with the scene's chunk
-    size patched in: the chunked dispatchers call that body directly,
-    so an unpatched one pumps the default chunk on every call it makes."""
-
-    def _body(self, *, governor: bool, chunk: int | None = None) -> bytes:
-        from c64cast.audio.audio_handlers import REU_PUMP_BODY_SUBROUTINE_ADDR
-
-        s = _new_streamer()
-        s.reu_pump_governor = governor
-        s.start_for_reu_staged(
-            b"\x07" * RING_BUFFER_SIZE, chunk_size=chunk, skip_irq_vector_hook=True
-        )
-        return cast(FakeAPI, s.api).mem_files[f"{REU_PUMP_BODY_SUBROUTINE_ADDR:04X}"]
-
-    def test_governor_on_uploads_the_governed_body(self):
-        from c64cast.audio.audio_handlers import REU_PUMP_BODY_SUBROUTINE_GOVERNOR
-
-        self.assertEqual(self._body(governor=True), REU_PUMP_BODY_SUBROUTINE_GOVERNOR)
-
-    def test_governor_off_uploads_the_open_loop_body(self):
-        from c64cast.audio.audio_handlers import REU_PUMP_BODY_SUBROUTINE
-
-        self.assertEqual(self._body(governor=False), REU_PUMP_BODY_SUBROUTINE)
-
-    def test_scene_chunk_is_patched_into_the_body(self):
-        from c64cast.audio.audio_handlers import (
-            REU_PUMP_BODY_SUBROUTINE_CHUNK_OFFSETS,
-            REU_PUMP_BODY_SUBROUTINE_GOVERNOR_CHUNK_OFFSETS,
-            REU_PUMP_CHUNK_SIZE_HEAVY_BUS,
-        )
-
-        chunk = REU_PUMP_CHUNK_SIZE_HEAVY_BUS
-        for governor, offsets in (
-            (True, REU_PUMP_BODY_SUBROUTINE_GOVERNOR_CHUNK_OFFSETS),
-            (False, REU_PUMP_BODY_SUBROUTINE_CHUNK_OFFSETS),
-        ):
-            with self.subTest(governor=governor):
-                body = self._body(governor=governor, chunk=chunk)
-                self.assertEqual(
-                    [body[off] for off in offsets],
-                    [(chunk >> (0 if i % 2 == 0 else 8)) & 0xFF for i in range(len(offsets))],
-                )
-
-
-class PumpChunkTilesRingTest(unittest.TestCase):
-    """A pump chunk that does not divide the 8 KB ring DMAs past
-    RING_BUFFER_END once per lap; the wrap then resets dst to the ring start
-    and the overshoot is never played (80 dropped 48-79 samples a lap). Both
-    shipped chunks have to tile the ring, and a caller's chunk_size that does
-    not is refused."""
-
-    LAPS = 3
-
-    def _pump_laps(self, chunk: int, *, tracked: bool) -> list[tuple[int, int]]:
-        """(dst, src) of every DMA over LAPS ring laps of the open-loop pump,
-        run on py65 from start_for_reu_staged's seeded pointers.
-
-        The tracked pump reloads both from the $C200 tracker, so the DMA is
-        what it wrote to the REU registers. The plain handler relies on the
-        REU's own auto-increment, which py65 does not model: this loop keeps
-        the DMA's pointers and seeds $DF02/$DF03 with their post-transfer
-        value, which is what the handler's wrap check reads."""
-        from c64cast.audio.audio_handlers import (
-            REU_IRQ_HANDLER_TRACKED,
-            REU_PUMP_BODY_SUBROUTINE,
-            REU_PUMP_BODY_SUBROUTINE_ADDR,
-            REU_PUMP_BODY_SUBROUTINE_CHUNK_OFFSETS,
-            REU_PUMP_TICK_COUNTER_ADDR,
-        )
-
-        src = REU_AUDIO_BASE + REU_PUMP_INITIAL_MARGIN
-        dst = RING_BUFFER_ADDR + REU_PUMP_INITIAL_MARGIN
-        if tracked:
-            handler = REU_IRQ_HANDLER_TRACKED
-            images = {
-                REU_PUMP_BODY_SUBROUTINE_ADDR: patch_chunk_size(
-                    REU_PUMP_BODY_SUBROUTINE, REU_PUMP_BODY_SUBROUTINE_CHUNK_OFFSETS, chunk
-                )
-            }
-        else:
-            handler = patch_chunk_size(REU_IRQ_HANDLER, REU_IRQ_HANDLER_CHUNK_OFFSETS, chunk)
-            images = {}
-        tracker = _tracker_seed(src, dst)
-        dmas = []
-        for _ in range(self.LAPS * RING_BUFFER_SIZE // chunk + 1):
-            seed = {**tracker, REU_PUMP_TICK_COUNTER_ADDR: 2}
-            if not tracked:
-                after = dst + chunk
-                seed.update({0xDF02: after & 0xFF, 0xDF03: after >> 8})
-            run = run_irq_handler(handler, addr=REU_PUMP_HANDLER_ADDR, seed=seed, images=images)
-            ram = run.memory.ram
-            if tracked:
-                dmas.append(
-                    (
-                        ram[0xDF02] | (ram[0xDF03] << 8),
-                        ram[0xDF04] | (ram[0xDF05] << 8) | (ram[0xDF06] << 16),
-                    )
-                )
-                tracker = {a: ram[a] for a in tracker}
-            else:
-                dmas.append((dst, src))
-                src += chunk
-                dst = ram[0xDF02] | (ram[0xDF03] << 8)
-        return dmas
-
-    def test_shipped_chunks_never_dma_past_the_ring_and_keep_the_mapping(self):
-        from c64cast.audio.audio_handlers import REU_PUMP_CHUNK_SIZE_HEAVY_BUS
-
-        for chunk in (REU_PUMP_CHUNK_SIZE, REU_PUMP_CHUNK_SIZE_HEAVY_BUS):
-            for tracked in (True, False):
-                with self.subTest(chunk=chunk, tracked=tracked):
-                    dmas = self._pump_laps(chunk, tracked=tracked)
-                    self.assertGreaterEqual(len(dmas), self.LAPS * RING_BUFFER_SIZE // chunk)
-                    self.assertEqual(
-                        [d for d, _ in dmas if d + chunk > RING_BUFFER_END],
-                        [],
-                        "a pump DMA ran past RING_BUFFER_END",
-                    )
-                    self.assertEqual(
-                        {(s - (d - RING_BUFFER_ADDR)) % RING_BUFFER_SIZE for d, s in dmas},
-                        {(REU_AUDIO_BASE) % RING_BUFFER_SIZE},
-                        "REU sample N must land at ring position N mod RING_BUFFER_SIZE",
-                    )
-
-    def test_start_refuses_a_chunk_that_does_not_tile_the_ring(self):
-        # 80 does not divide the ring; RING_BUFFER_SIZE divides the ring but
-        # not the half-ring margin the write head is seeded at.
-        for chunk in (80, 0, RING_BUFFER_SIZE, RING_BUFFER_SIZE * 2):
-            with self.subTest(chunk=chunk):
-                s = _new_streamer()
-                with self.assertRaises(ValueError):
-                    s.start_for_reu_staged(b"\x07" * RING_BUFFER_SIZE, chunk_size=chunk)
-                self.assertEqual(cast(FakeAPI, s.api).writes, [])
-                self.assertEqual(cast(FakeAPI, s.api).socket_dma.reuwrites, [])
-
-
 class ReuPositionSecondsTest(unittest.TestCase):
-    """In REU mode, position_seconds is wall-clock based (no host queue
-    to count). Verify the formula handles edge cases."""
+    """The mic's pump has no host queue to count, so its clock is the wall's."""
 
     def test_zero_before_arm(self):
         s = _new_streamer()
@@ -1094,88 +623,17 @@ class ReuPositionSecondsTest(unittest.TestCase):
         # for a fresh streamer (pushed_count=0, queued_samples=0).
         self.assertEqual(s.position_seconds(), 0.0)
 
-    def test_clamped_to_total_after_arm(self):
-        """When wall-clock elapsed exceeds the audio length, position is
-        clamped to the total length so video doesn't desync."""
+    def test_the_microphones_pump_runs_on_the_wall_clock(self):
         import time as time_mod
 
         s = _new_streamer()
         s._reu_pump_armed = True
-        s._reu_pump_total_samples = round(s.effective_rate)  # one second of it
-        s._reu_pump_start_time = time_mod.monotonic() - 100.0
-        # Expected: min(100s, 1s) = 1.0
-        self.assertAlmostEqual(s.position_seconds(), 1.0, places=2)
-
-    def test_live_source_with_no_total_is_not_clamped(self):
-        """A REU-*mic* session has no finite length and never sets a total, so
-        the clamp must not apply: clamping to a zero total pinned the clock at
-        0.0 for the whole session, and a total left over from a previous scene
-        pinned it to the wrong track's length."""
-        import time as time_mod
-
-        s = _new_streamer()
-        s._reu_pump_armed = True
-        s._reu_pump_total_samples = 0
         s._reu_pump_start_time = time_mod.monotonic() - 5.0
         self.assertAlmostEqual(s.position_seconds(), 5.0, places=2)
 
 
-class GovernorHandlerTest(unittest.TestCase):
-    """The C64-side governor handler is the plain pump handler with a 22-byte
-    skip-when-ahead prefix. A typo in the prefix bytes or branch displacement
-    JAMs the 6502, so verify the structure (these run with no hardware)."""
-
-    def test_length_is_prefix_plus_body(self):
-        # 22-byte governor prefix + the 37-byte plain handler sans its PHA (36).
-        self.assertEqual(len(REU_IRQ_HANDLER_GOVERNOR), 22 + 36)
-
-    def test_starts_with_pha(self):
-        self.assertEqual(REU_IRQ_HANDLER_GOVERNOR[0], 0x48, "leading PHA")
-
-    def test_reads_dst_hi_then_r_hi(self):
-        # LDA $DF03 (dst HI), then SEC, then SBC $C026 (R HI).
-        self.assertEqual(
-            REU_IRQ_HANDLER_GOVERNOR[1:4], bytes([0xAD, 0x03, 0xDF]), "LDA $DF03 (dst_hi)"
-        )
-        self.assertEqual(REU_IRQ_HANDLER_GOVERNOR[4], 0x38, "SEC")
-        self.assertEqual(
-            REU_IRQ_HANDLER_GOVERNOR[5:8],
-            bytes([0xED, READ_PTR_HI_ADDR & 0xFF, (READ_PTR_HI_ADDR >> 8) & 0xFF]),
-            "SBC $C026 (R_hi)",
-        )
-
-    def test_masks_gap_and_compares_the_skip_window(self):
-        # AND #$1F masks gap to 5 bits (32 ring HI values + discards REU
-        # read-back garbage); the two CMPs bound the skip window.
-        self.assertEqual(REU_IRQ_HANDLER_GOVERNOR[8:10], bytes([0x29, 0x1F]), "AND #$1F")
-        self.assertEqual(
-            REU_IRQ_HANDLER_GOVERNOR[10:12],
-            bytes([0xC9, REU_GOVERNOR_GAP_THRESHOLD_HI]),
-            "CMP #threshold_hi",
-        )
-        self.assertEqual(
-            REU_IRQ_HANDLER_GOVERNOR[14:16],
-            bytes([0xC9, REU_GOVERNOR_OVERTAKE_GAP_HI]),
-            "CMP #overtake_hi",
-        )
-        self.assertEqual(REU_GOVERNOR_GAP_THRESHOLD_HI, REU_PUMP_INITIAL_MARGIN >> 8)
-
-    def test_branches_skip_over_skip_block_to_pump_body(self):
-        # BCC +8 (offset 12) and BCS +4 (offset 16) both land on the pump body
-        # at offset 22, past the 4-byte skip block (PLA + JMP $EA31). A wrong
-        # displacement lands mid-JMP and JAMs the CPU.
-        self.assertEqual(REU_IRQ_HANDLER_GOVERNOR[12:14], bytes([0x90, 0x08]), "BCC +8")
-        self.assertEqual(REU_IRQ_HANDLER_GOVERNOR[16:18], bytes([0xB0, 0x04]), "BCS +4")
-        self.assertEqual(REU_IRQ_HANDLER_GOVERNOR[18], 0x68, "skip-path PLA")
-        self.assertEqual(
-            REU_IRQ_HANDLER_GOVERNOR[19:22], bytes([0x4C, 0x31, 0xEA]), "skip-path JMP $EA31"
-        )
-        # Pump body (offset 22) is REU_IRQ_HANDLER without its leading PHA.
-        self.assertEqual(REU_IRQ_HANDLER_GOVERNOR[22:], REU_IRQ_HANDLER[1:])
-
-
 class GovernorSkipWindowTest(unittest.TestCase):
-    """Both governed pumps, EXECUTED on py65 at every ring gap: skip only for
+    """The governed pump, EXECUTED on py65 at every ring gap: skip only for
     gap_hi in [REU_GOVERNOR_GAP_THRESHOLD_HI, REU_GOVERNOR_OVERTAKE_GAP_HI)
     (16-17), pump below it (0-15) and at or past it (18-31), where only the
     reader overtaking the write head can put the gap (#544)."""
@@ -1185,23 +643,10 @@ class GovernorSkipWindowTest(unittest.TestCase):
     def _w(self, gap_hi: int) -> int:
         return RING_BUFFER_ADDR + ((self.R - RING_BUFFER_ADDR + (gap_hi << 8)) % RING_BUFFER_SIZE)
 
-    def _plain_pumped(self, gap_hi: int) -> bool:
-        from c64cast.audio.audio_handlers import REU_CMD_FETCH_EXEC
-
-        w = self._w(gap_hi)
-        run = run_irq_handler(
-            REU_IRQ_HANDLER_GOVERNOR,
-            addr=REU_PUMP_HANDLER_ADDR,
-            seed={0xDF02: w & 0xFF, 0xDF03: w >> 8, READ_PTR_HI_ADDR: self.R >> 8},
-        )
-        self.assertEqual(run.exit_pc, 0xEA31)
-        self.assertEqual(run.mpu.sp, 0xFF, "both paths must balance the PHA")
-        return run.memory.ram[0xDF01] == REU_CMD_FETCH_EXEC
-
     def _tracked_pumped(self, gap_hi: int) -> bool:
         from c64cast.audio.audio_handlers import REU_CMD_FETCH_EXEC
 
-        seed = _tracker_seed(0x032211, self._w(gap_hi))
+        seed = _tracker_seed(REU_MIC_BASE + 0x2211, self._w(gap_hi))
         seed[READ_PTR_HI_ADDR] = self.R >> 8
         run = _jsr_tracked_governor(self, seed)
         return run.memory.ram[0xDF01] == REU_CMD_FETCH_EXEC
@@ -1209,11 +654,9 @@ class GovernorSkipWindowTest(unittest.TestCase):
     def test_window_is_two_pages_above_half_a_ring(self):
         self.assertEqual((REU_GOVERNOR_GAP_THRESHOLD_HI, REU_GOVERNOR_OVERTAKE_GAP_HI), (16, 18))
 
-    def test_both_governors_skip_only_inside_the_window(self):
+    def test_the_governor_skips_only_inside_the_window(self):
         expected = {gap: not (16 <= gap < 18) for gap in range(32)}
-        for name, pumped in (("plain", self._plain_pumped), ("tracked", self._tracked_pumped)):
-            with self.subTest(governor=name):
-                self.assertEqual({gap: pumped(gap) for gap in range(32)}, expected)
+        self.assertEqual({gap: self._tracked_pumped(gap) for gap in range(32)}, expected)
 
     def test_a_pump_cannot_carry_the_write_head_out_of_the_window(self):
         # The last gap that pumps below the window, plus one chunk of the
@@ -1226,52 +669,6 @@ class GovernorSkipWindowTest(unittest.TestCase):
             (last_pumping_gap_bytes - 1 + REU_GOVERNOR_MAX_CHUNK) >> 8,
             REU_GOVERNOR_OVERTAKE_GAP_HI,
         )
-
-    def test_start_refuses_a_governed_chunk_past_the_maximum(self):
-        from c64cast.audio.audio_handlers import REU_GOVERNOR_MAX_CHUNK
-
-        chunk = REU_GOVERNOR_MAX_CHUNK * 2  # tiles the ring, overshoots the window
-        s = _new_streamer()
-        s.reu_pump_governor = True
-        with self.assertRaises(ValueError):
-            s.start_for_reu_staged(b"\x07" * RING_BUFFER_SIZE, chunk_size=chunk)
-        self.assertEqual(cast(FakeAPI, s.api).writes, [])
-        self.assertEqual(cast(FakeAPI, s.api).socket_dma.reuwrites, [])
-
-
-class GovernorSelectionTest(unittest.TestCase):
-    """start_for_reu_staged uploads the governor handler when reu_pump_governor
-    is set (plain path), else the open-loop handler — with chunk patched at the
-    right (prefix-shifted) offsets either way."""
-
-    def _handler_at_c100(self, api: FakeAPI) -> bytes:
-        # FakeAPI.write_memory_file records into mem_files (last-write-wins,
-        # key = uppercase hex address).
-        return api.mem_files[f"{REU_PUMP_HANDLER_ADDR:04X}"]
-
-    def test_governor_handler_uploaded_when_enabled(self):
-        s = _new_streamer()
-        s.reu_pump_governor = True
-        s.start_for_reu_staged(bytes([8] * 2048))
-        handler = self._handler_at_c100(cast(FakeAPI, s.api))
-        self.assertEqual(len(handler), len(REU_IRQ_HANDLER_GOVERNOR))
-        self.assertEqual(handler[0], 0x48)
-        self.assertEqual(handler[1:4], bytes([0xAD, 0x03, 0xDF]))  # governor prefix
-        # chunk patched at the prefix-shifted offsets the module derives.
-        lo, hi = REU_IRQ_HANDLER_GOVERNOR_CHUNK_OFFSETS
-        self.assertEqual((lo, hi), (23, 28))
-        self.assertEqual(handler[lo], REU_PUMP_CHUNK_SIZE & 0xFF)
-        self.assertEqual(handler[hi], (REU_PUMP_CHUNK_SIZE >> 8) & 0xFF)
-
-    def test_plain_handler_uploaded_when_disabled(self):
-        s = _new_streamer()
-        s.reu_pump_governor = False
-        s.start_for_reu_staged(bytes([8] * 2048))
-        handler = self._handler_at_c100(cast(FakeAPI, s.api))
-        self.assertEqual(len(handler), len(REU_IRQ_HANDLER))
-        self.assertEqual(handler[0], 0x48)
-        self.assertEqual(handler[1], 0xA9)  # straight into LDA #<chunk
-        self.assertEqual(handler[2], REU_PUMP_CHUNK_SIZE & 0xFF)
 
 
 class HostDmaServoTest(unittest.TestCase):
@@ -1482,32 +879,16 @@ class GovernedPumpOverdriveTest(unittest.TestCase):
     """A governor can only skip, so a governed pump has to out-produce the
     reader by itself; a matched one does not once bus halts cost it CIA #1
     ticks (#544: the tracked pump fell ~1.6 kB/s short under mhires bank-swap
-    video). start_for_reu_staged therefore overdrives the pump rate exactly
-    when a governor will trim it."""
+    video)."""
 
-    def _latch(self, *, governor: bool, skip_hook: bool) -> int:
-        s = _new_streamer()
-        s.reu_pump_governor = governor
-        s.start_for_reu_staged(
-            b"\x07" * RING_BUFFER_SIZE,
-            chunk_size=64,
-            skip_irq_vector_hook=skip_hook,
-        )
-        return s._reu_cia1_latch_nominal
-
-    def test_governed_pumps_run_faster_than_matched(self):
-        matched = 64 * 85 - 1
+    def test_the_streams_pump_runs_faster_than_matched(self):
         for skip_hook in (False, True):
-            with self.subTest(tracked=skip_hook):
-                latch = self._latch(governor=True, skip_hook=skip_hook)
+            with self.subTest(skip_hook=skip_hook):
+                s = _new_streamer()
+                _start_pump(s, chunk_size=64, skip_irq_vector_hook=skip_hook)
+                latch = s._reu_cia1_latch_nominal
                 self.assertEqual(latch, round(64 * 85 / REU_GOVERNOR_PUMP_OVERDRIVE) - 1)
-                self.assertLess(latch, matched)
-
-    def test_open_loop_pumps_stay_matched(self):
-        # Without a governor nothing trims a surplus, so it would lap the ring.
-        for skip_hook in (False, True):
-            with self.subTest(tracked=skip_hook):
-                self.assertEqual(self._latch(governor=False, skip_hook=skip_hook), 64 * 85 - 1)
+                self.assertLess(latch, 64 * 85 - 1)
 
     def test_overdrive_outruns_the_measured_tick_loss(self):
         # 10.0 kB/s read against 8.4 kB/s matched delivery (#544): the factor
@@ -1516,267 +897,47 @@ class GovernedPumpOverdriveTest(unittest.TestCase):
 
 
 class ReuAudioRegionBoundTest(unittest.TestCase):
-    """One byte is one sample, so the staged upload's footprint grows with the
-    track's duration and nothing about it is self-bounding."""
-
     def test_region_ends_at_or_below_the_video_staging_base(self):
         """The layout binding audio_handlers deliberately does not import (the
         audio layer keeps no dependency on the video layer). Asserted here so
         the two cannot drift apart silently."""
         from c64cast.video.modes_irq import REU_VIDEO_SCREEN_BASE
 
-        self.assertLessEqual(REU_AUDIO_BASE + REU_AUDIO_MAX_BYTES, REU_VIDEO_SCREEN_BASE)
-
-    def test_ordinary_track_is_uploaded_whole(self):
-        s = _new_streamer()
-        payload = b"\x07" * 4096
-        self.assertIs(s._fit_reu_audio_region(payload, 1000), payload)
-
-    def test_oversized_track_is_truncated_with_a_warning(self):
-        """Past the ceiling the upload runs into the video staging region the
-        REU bank-swap bitmap path rewrites every frame: the pump would DMA
-        bitmap bytes into the ring as full-scale garbage while the video writes
-        shred the audio, with no host-side error, on nothing more exotic than a
-        long clip."""
-        s = _new_streamer()
-        pad = 1000
-        payload = b"\x07" * (REU_AUDIO_MAX_BYTES + 1)
-        with self.assertLogs("c64cast.audio.audio", level="WARNING") as cm:
-            fitted = s._fit_reu_audio_region(payload, pad)
-        self.assertEqual(len(fitted), REU_AUDIO_MAX_BYTES - pad)
-        self.assertLessEqual(len(fitted) + pad, REU_AUDIO_MAX_BYTES)
-        self.assertTrue(any("truncating" in m for m in cm.output), cm.output)
+        self.assertLessEqual(REU_MIC_END, REU_VIDEO_SCREEN_BASE)
 
 
-class ReuPreencodeDitherTest(unittest.TestCase):
-    """The whole-track pre-encode is the third DAC encode site, and it draws
-    its dither from the streamer's seed too — so the number a run logs
-    re-encodes a REU-staged capture, not only a realtime one."""
-
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.clip = os.path.join(self.tmp.name, "clip.mp4")
-        open(self.clip, "wb").close()
-        # A tone rather than silence: the encoder skips dither on exact-zero
-        # samples, so a silent track would compare equal under any seed.
-        self.pcm = (np.sin(np.arange(4096) / 8.0) * 12000).astype(np.int16)
-
-    def _staged(self, seed: int) -> bytes:
-        s = new_streamer(dither=True, dither_seed=seed)
-        scene = VideoScene(MagicMock(), s, MagicMock(), self.clip)
-        with (
-            mock.patch("c64cast.scenes.scenes.decode_audio_full", return_value=self.pcm),
-            self.assertLogs("c64cast.scenes.scenes", level="INFO") as cm,
-        ):
-            encoded = scene._preencode_audio_for_reu()
-        self.assertTrue(any("REU pre-encode" in m for m in cm.output), cm.output)
-        return encoded
-
-    def test_same_seed_reproduces_the_staged_encode(self):
-        self.assertEqual(self._staged(4242), self._staged(4242))
-
-    def test_different_seeds_differ(self):
-        self.assertNotEqual(self._staged(4242), self._staged(9001))
-
-
-class ReuPreencodeOriginTest(unittest.TestCase):
-    """The pre-encode decodes on the picture's origin, pinned on the source
-    before its demuxer starts, so a sound that starts after its picture
-    keeps that distance in the REU (#606)."""
-
-    def test_the_preload_decodes_on_the_pinned_origin(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        clip = os.path.join(tmp.name, "clip.mp4")
-        open(clip, "wb").close()
-        pcm = (np.sin(np.arange(4096) / 8.0) * 12000).astype(np.int16)
-        scene = VideoScene(MagicMock(), new_streamer(dither=False), MagicMock(), clip)
-        scene.source = MagicMock()
-        scene.source.pin_timeline_origin.return_value = 2.5
-        with (
-            mock.patch("c64cast.scenes.scenes.decode_audio_full", return_value=pcm) as decode,
-            self.assertLogs("c64cast.scenes.scenes", level="INFO"),
-        ):
-            scene._preencode_audio_for_reu()
-        scene.source.pin_timeline_origin.assert_called_once_with()
-        self.assertEqual(
-            decode.call_args.kwargs, {"origin_s": 2.5, "max_samples": REU_AUDIO_MAX_BYTES}
-        )
-
-
-class ReuPreencodeMarkerTest(unittest.TestCase):
-    """``source_alignment_marker`` prepends a chirp to the staged bytes; the
-    flag, the order, the length and the active DAC curve all had no test."""
-
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.clip = os.path.join(self.tmp.name, "clip.mp4")
-        open(self.clip, "wb").close()
-        self.pcm = (np.sin(np.arange(4096) / 8.0) * 12000).astype(np.int16)
-
-    def _staged(self, *, marker: bool, curve=None) -> tuple[bytes, AudioStreamer]:
-        s = new_streamer(dither=False)
-        s._dac_curve = curve
-        scene = VideoScene(MagicMock(), s, MagicMock(), self.clip, prepend_alignment_marker=marker)
-        with (
-            mock.patch("c64cast.scenes.scenes.decode_audio_full", return_value=self.pcm),
-            self.assertLogs("c64cast.scenes.scenes", level="INFO"),
-        ):
-            return scene._preencode_audio_for_reu(), s
-
-    def test_flag_off_adds_nothing(self):
-        plain, _ = self._staged(marker=False)
-        self.assertEqual(len(plain), len(self.pcm))
-
-    def test_marker_leads_the_track_at_the_effective_rate(self):
-        from c64cast.audio.audio_marker import marker_duration_samples, synthesize_marker
-
-        plain, _ = self._staged(marker=False)
-        marked, s = self._staged(marker=True)
-        sr = int(round(s.effective_rate))
-        n = marker_duration_samples(sr)
-        self.assertEqual(len(marked), len(plain) + n)
-        self.assertEqual(marked[:n], synthesize_marker(sr))
-        self.assertEqual(marked[n:], plain)
-
-    def test_marker_uses_the_active_dac_curve(self):
-        curve = np.arange(256, dtype=np.uint8)[::-1].copy()
-        marked, s = self._staged(marker=True, curve=curve)
-        n = len(marked) - len(self.pcm)
-        self.assertGreater(max(marked[:n]), 200)
-
-
-class TrackedVideoPumpInstallFailureTest(unittest.TestCase):
-    """The tracked video pump shares _install_tracked_pump with the mic pump
-    (tested in test_reu_mic.TrackedPumpDeliveryTest). When a stage never
-    confirms, start_for_reu_staged undoes its bring-up and raises, and
-    VideoScene plays the run without audio instead of letting the exception
-    reach the playlist."""
-
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.clip = os.path.join(self.tmp.name, "clip.mp4")
-        open(self.clip, "wb").close()
-
-    @staticmethod
-    def _lossy_streamer() -> AudioStreamer:
-        s = _new_streamer()
-        lose_writes_to(cast(FakeAPI, s.api), REU_AUDIO_SRC_TRACKER_ADDR)
-        return s
-
-    def test_start_raises_with_nothing_armed(self):
-        s = self._lossy_streamer()
-        fake = cast(FakeAPI, s.api)
-        with (
-            self.assertLogs("c64cast.audio.audio", level="ERROR"),
-            self.assertRaises(PumpInstallError),
-        ):
-            s.start_for_reu_staged(b"\x07" * RING_BUFFER_SIZE, skip_irq_vector_hook=True)
-        self.assertFalse(s._reu_pump_armed)
-        self.assertFalse(s.running)
-        self.assertFalse(any(o[:2] == ("write_memory_file", "C100") for o in fake.ops))
-        self.assertEqual(fake.memories["C180"], "60")
-        self.assertEqual(fake.regs["DD0D"][0], 0x7F)
-
-    def test_video_scene_plays_the_run_without_audio(self):
-        s = self._lossy_streamer()
-        mode = MagicMock(
-            audio_reu_pump_active=True, use_reu_staged=True, drives_rec_from_host=False
-        )
-        scene = VideoScene(mock_backend(), s, mode, self.clip, setup_progress=False)
-        source = MagicMock(a_stream=object())
-        with (
-            mock.patch("c64cast.scenes.scenes.ensure_pyav", return_value=True),
-            mock.patch("c64cast.scenes.scenes.AVFileSource", return_value=source),
-            mock.patch.object(VideoScene, "_preencode_audio_for_reu", return_value=b"\x07" * 4096),
-            self.assertLogs("c64cast.audio.audio", level="ERROR"),
-        ):
-            scene.setup()
-        self.assertIsNone(scene.audio)
-        source.start.assert_called_once_with(audio_push=None)
-        # The transport clocks off the wall rather than a pump that never armed.
-        scene.wall_start_time = 100.0
-        with mock.patch("c64cast.scenes.video_transport.time.time", return_value=103.0):
-            self.assertAlmostEqual(scene.transport.clock_s(), 3.0)
-        # Teardown hands the streamer back for the next run.
-        with quiet_logging():
-            scene.teardown()
-        self.assertIs(scene.audio, s)
-
-
-class StagedPumpInstallDeliveryTest(unittest.TestCase):
-    """Every write the staged pump's bring-up depends on is confirmed before
-    $0314 is pointed at $C100: the plain handler, the REC registers and the
-    CIA #1 latch, and the vector patch itself. A lost handler under a patched
-    vector runs whatever $C100 held; lost REC registers leave the plain pump
-    DMAing from wherever a bank-swap scene left $DF02-$DF06."""
+class StreamPumpArmDeliveryTest(unittest.TestCase):
+    """The writes that arm the stream's pump, its $0314 patch above all, are
+    confirmed, and what an arm that failed left behind is undone or stays
+    owed to stop(). The install ahead of the arm is the mic pump's too
+    (test_reu_mic.TrackedPumpDeliveryTest)."""
 
     TRIES = audio_mod.TRACKED_PUMP_INSTALL_TRIES
     KERNAL_IRQ = (KERNAL.IRQ_HANDLER & 0xFF, KERNAL.IRQ_HANDLER >> 8)
     PUMP_IRQ = (REU_PUMP_HANDLER_ADDR & 0xFF, REU_PUMP_HANDLER_ADDR >> 8)
 
-    def _start(self, lose: int, times: int | None, *, governor: bool = False, skip_hook=False):
-        s = new_streamer(dither=False, use_reu_pump=True, reu_pump_governor=governor)
+    def _start(self, lose: int, times: int | None):
+        s = _new_streamer()
         fake = cast(FakeAPI, s.api)
         lose_writes_to(fake, lose, times)
-        s.start_for_reu_staged(b"\x07" * RING_BUFFER_SIZE, skip_irq_vector_hook=skip_hook)
+        _start_pump(s)
         return s, fake
-
-    def _start_failing(self, lose: int, times: int | None, **kw):
-        with (
-            self.assertLogs("c64cast.audio.audio", level="ERROR") as cm,
-            self.assertRaises(PumpInstallError),
-        ):
-            self._start(lose, times, **kw)
-        self.assertTrue(any("plays without audio" in m for m in cm.output), cm.output)
 
     @staticmethod
     def _vector_writes(fake: FakeAPI) -> list[tuple]:
         return [o[2] for o in fake.ops if o[:2] == ("write_regs", "0314")]
 
-    def test_each_install_write_is_flushed_before_the_vector_patch(self):
-        for governor in (False, True):
-            with self.subTest(governor=governor):
-                _s, fake = self._start(0x0000, 0, governor=governor)
-                ops = fake.ops
-                handler = next(
-                    i for i, o in enumerate(ops) if o[:2] == ("write_memory_file", "C100")
-                )
-                rec = next(i for i, o in enumerate(ops) if o[:2] == ("write_memory", "DF02"))
-                latch = next(i for i, o in enumerate(ops) if o[:2] == ("write_memory", "DC04"))
-                vector = next(i for i, o in enumerate(ops) if o[:2] == ("write_regs", "0314"))
-                self.assertIn(("flush",), ops[handler:rec])
-                self.assertIn(("flush",), ops[latch:vector])
-                self.assertIn(("flush",), ops[vector:])
-
-    def test_a_lost_handler_is_resent_and_the_pump_arms(self):
-        s, fake = self._start(REU_PUMP_HANDLER_ADDR, 1)
-        self.assertTrue(s._reu_pump_armed)
-        self.assertEqual(self._vector_writes(fake), [self.PUMP_IRQ])
-
-    def test_a_handler_that_never_lands_leaves_the_vector_alone(self):
-        for governor in (False, True):
-            with self.subTest(governor=governor):
-                s = new_streamer(dither=False, use_reu_pump=True, reu_pump_governor=governor)
-                fake = cast(FakeAPI, s.api)
-                lose_writes_to(fake, REU_PUMP_HANDLER_ADDR)
-                with (
-                    self.assertLogs("c64cast.audio.audio", level="ERROR"),
-                    self.assertRaises(PumpInstallError),
-                ):
-                    s.start_for_reu_staged(b"\x07" * RING_BUFFER_SIZE)
-                self.assertNotIn(self.PUMP_IRQ, self._vector_writes(fake))
-                self.assertFalse(s._reu_pump_armed)
-                self.assertFalse(s.running)
-                self.assertEqual(fake.regs["DD0D"][0], 0x7F)
-                self.assertEqual(fake.nmi_consumer_notes[-1], False)
+    def test_the_latch_and_the_vector_patch_are_flushed(self):
+        _s, fake = self._start(0x0000, 0)
+        ops = fake.ops
+        latch = next(i for i, o in enumerate(ops) if o[:2] == ("write_memory", "DC04"))
+        vector = next(i for i, o in enumerate(ops) if o[:2] == ("write_regs", "0314"))
+        self.assertIn(("flush",), ops[latch:vector])
+        self.assertIn(("flush",), ops[vector:])
 
     def test_lost_rec_or_latch_writes_abort_before_the_vector_patch(self):
         kernal_latch = _packed_latch(kernal_cia1_latch("NTSC"))
-        for lost in (REU.C64_ADDR_LO, REU.LENGTH_LO, CIA1.TIMER_A_LO):
+        for lost in (REU.ADDR_CONTROL, CIA1.TIMER_A_LO):
             with self.subTest(lost=f"${lost:04X}"):
                 s = _new_streamer()
                 fake = cast(FakeAPI, s.api)
@@ -1785,9 +946,8 @@ class StagedPumpInstallDeliveryTest(unittest.TestCase):
                     self.assertLogs("c64cast.audio.audio", level="ERROR"),
                     self.assertRaises(PumpInstallError),
                 ):
-                    s.start_for_reu_staged(b"\x07" * RING_BUFFER_SIZE)
+                    _start_pump(s)
                 self.assertNotIn(self.PUMP_IRQ, self._vector_writes(fake))
-                self.assertFalse(s._reu_pump_armed)
                 # The pump rate the install may have landed goes back to the kernal's.
                 self.assertEqual(fake.memories["DC04"], kernal_latch)
 
@@ -1799,9 +959,8 @@ class StagedPumpInstallDeliveryTest(unittest.TestCase):
             self.assertLogs("c64cast.audio.audio", level="ERROR"),
             self.assertRaises(PumpInstallError),
         ):
-            s.start_for_reu_staged(b"\x07" * RING_BUFFER_SIZE)
+            _start_pump(s)
         self.assertEqual(self._vector_writes(fake)[-1], self.KERNAL_IRQ)
-        self.assertFalse(s._reu_pump_armed)
         self.assertEqual(fake.regs["DD0D"][0], 0x7F)
 
     def test_a_lost_vector_restore_is_resent(self):
@@ -1812,16 +971,13 @@ class StagedPumpInstallDeliveryTest(unittest.TestCase):
             self.assertLogs("c64cast.audio.audio", level="ERROR"),
             self.assertRaises(PumpInstallError),
         ):
-            s.start_for_reu_staged(b"\x07" * RING_BUFFER_SIZE)
+            _start_pump(s)
         self.assertEqual(self._vector_writes(fake), [self.KERNAL_IRQ])
-        # A restore that confirmed leaves nothing owed, so stop() has no
-        # vector to write.
-        s.stop()
-        self.assertEqual(self._vector_writes(fake), [self.KERNAL_IRQ])
+        self.assertFalse(s._irq_vector_restore_owed)
 
     def test_a_vector_restore_that_never_confirms_is_owed_to_stop(self):
         # Each patch lands but a redial moves the epoch behind it, so the pump
-        # is live on $0314; then every restore is lost. Nothing armed, so only
+        # is live on $0314; then every restore is lost. So only
         # the owed restore puts the kernal back when the scene stops.
         s = _new_streamer()
         fake = cast(FakeAPI, s.api)
@@ -1841,7 +997,7 @@ class StagedPumpInstallDeliveryTest(unittest.TestCase):
             self.assertLogs("c64cast.audio.audio", level="ERROR"),
             self.assertRaises(PumpInstallError),
         ):
-            s.start_for_reu_staged(b"\x07" * RING_BUFFER_SIZE)
+            _start_pump(s)
         self.assertEqual(fake.regs["0314"], self.PUMP_IRQ)
         s.stop()
         self.assertEqual(fake.regs["0314"], self.KERNAL_IRQ)
@@ -1882,7 +1038,7 @@ class StagedPumpInstallDeliveryTest(unittest.TestCase):
             self.assertLogs("c64cast.audio.audio", level="ERROR"),
             self.assertRaises(PumpInstallError),
         ):
-            s.start_for_reu_staged(b"\x07" * RING_BUFFER_SIZE)
+            _start_pump(s)
         self.assertTrue(s._irq_vector_restore_owed)
         self._assert_entry_stubbed(fake)
 
@@ -1952,8 +1108,7 @@ class StagedPumpInstallDeliveryTest(unittest.TestCase):
             self.assertLogs("c64cast.audio.audio", level="ERROR"),
             self.assertRaises(PumpInstallError),
         ):
-            s.start_for_reu_staged(b"\x07" * RING_BUFFER_SIZE, skip_irq_vector_hook=True)
-        self.assertFalse(s._reu_pump_armed)
+            _start_pump(s, skip_irq_vector_hook=True)
         self.assertTrue(s._cia1_unmask_owed)
         self.assertEqual(fake.memories[icr], f"{CIA1.ICR_DISABLE_ALL:02X}")
         fake.regs["0314"] = (0x00, 0xC5)
@@ -1981,7 +1136,7 @@ class StagedPumpInstallDeliveryTest(unittest.TestCase):
             self.assertLogs("c64cast.audio.audio", level="ERROR"),
             self.assertRaises(PumpInstallError),
         ):
-            s.start_for_reu_staged(b"\x07" * RING_BUFFER_SIZE, skip_irq_vector_hook=True)
+            _start_pump(s, skip_irq_vector_hook=True)
         self.assertTrue(s._cia1_unmask_owed)
         fake.regs["0314"] = (0x00, 0xC5)
         dropping[0] = False
@@ -2006,7 +1161,7 @@ class StagedPumpInstallDeliveryTest(unittest.TestCase):
             s.stop()
         self.assertTrue(s._cia1_unmask_owed)
         dropping[0] = False
-        s.start_for_reu_staged(b"\x07" * RING_BUFFER_SIZE)
+        _start_pump(s)
         self.assertTrue(s._reu_pump_armed)
         self.assertEqual(fake.regs["0314"], self.PUMP_IRQ)
         self.assertEqual(fake.memories[f"{CIA1.ICR:04X}"], f"{CIA1.ICR_ENABLE_TIMER_A:02X}")
@@ -2024,8 +1179,7 @@ class StagedPumpInstallDeliveryTest(unittest.TestCase):
             self.assertLogs("c64cast.audio.audio", level="ERROR"),
             self.assertRaises(PumpInstallError),
         ):
-            s.start_for_reu_staged(b"\x07" * RING_BUFFER_SIZE)
-        self.assertFalse(s._reu_pump_armed)
+            _start_pump(s)
         self.assertEqual(fake.regs["0314"], self.KERNAL_IRQ)
         self.assertTrue(s._cia1_unmask_owed)
         dropping[0] = False
@@ -2040,7 +1194,7 @@ class StagedPumpInstallDeliveryTest(unittest.TestCase):
         s = new_streamer(dither=False, use_reu_pump=True)
         fake = cast(FakeAPI, s.api)
         s._cia1_unmask_owed = True
-        s.start_for_reu_staged(b"\x07" * RING_BUFFER_SIZE, skip_irq_vector_hook=True)
+        _start_pump(s, skip_irq_vector_hook=True)
         self.assertTrue(s._reu_pump_armed)
         self.assertFalse(s._cia1_unmask_owed)
         self.assertEqual(fake.ops.count(("write_memory", icr, unmask)), 1)
@@ -2075,11 +1229,10 @@ class StagedPumpInstallDeliveryTest(unittest.TestCase):
             self.assertLogs("c64cast.audio.audio", level="ERROR"),
             self.assertRaises(PumpInstallError),
         ):
-            s.start_for_reu_staged(b"\x07" * RING_BUFFER_SIZE, skip_irq_vector_hook=True)
+            _start_pump(s, skip_irq_vector_hook=True)
         self.assertEqual(fake.memories["C180"], "60")
         # The dispatcher owns $0314, so the unwind leaves it alone.
         self.assertEqual(self._vector_writes(fake), [])
-        self.assertFalse(s._reu_pump_armed)
 
     def test_a_failed_dispatcher_arm_puts_the_entry_stub_back_before_the_latch(self):
         # The dispatcher keeps JMPing to $C100 after the abort. Left in place,
@@ -2092,7 +1245,7 @@ class StagedPumpInstallDeliveryTest(unittest.TestCase):
             self.assertLogs("c64cast.audio.audio", level="ERROR"),
             self.assertRaises(PumpInstallError),
         ):
-            s.start_for_reu_staged(b"\x07" * RING_BUFFER_SIZE, skip_irq_vector_hook=True)
+            _start_pump(s, skip_irq_vector_hook=True)
         self.assertEqual(fake.mem_files["C100"], REU_PUMP_HANDLER_STUB)
         stub = max(
             i
@@ -2106,7 +1259,7 @@ class StagedPumpInstallDeliveryTest(unittest.TestCase):
         self.assertEqual(fake.memories["DC0D"], "81")
 
 
-class TrackedVideoPumpEntryMaskTest(unittest.TestCase):
+class StreamPumpEntryMaskTest(unittest.TestCase):
     """Under a bank-swap dispatcher the video pump's $C100 entry goes up the
     way the mic pump's does: CIA #1 masked first, unmasked after, since the
     dispatcher reaches $C100 on its own IRQs whatever $0314 holds."""
@@ -2114,7 +1267,7 @@ class TrackedVideoPumpEntryMaskTest(unittest.TestCase):
     def test_the_dispatcher_entry_upload_is_bracketed_by_a_cia1_mask(self):
         s = _new_streamer()
         fake = cast(FakeAPI, s.api)
-        s.start_for_reu_staged(b"\x07" * RING_BUFFER_SIZE, skip_irq_vector_hook=True)
+        _start_pump(s, skip_irq_vector_hook=True)
         self.addCleanup(s.stop)
         self.assertTrue(s._reu_pump_armed)
         ops = fake.ops
@@ -2146,7 +1299,7 @@ class TrackedVideoPumpEntryMaskTest(unittest.TestCase):
                 render.join()
 
         fake.flush = flush  # type: ignore[method-assign]
-        s.start_for_reu_staged(b"\x07" * RING_BUFFER_SIZE, skip_irq_vector_hook=True)
+        _start_pump(s, skip_irq_vector_hook=True)
         self.addCleanup(s.stop)
         self.assertTrue(s._reu_pump_armed)
         self.assertEqual(foreign_losses[0], 1)
@@ -2158,69 +1311,11 @@ class TrackedVideoPumpEntryMaskTest(unittest.TestCase):
         self.assertEqual(len(entries), 1)
 
 
-class GovernorChunkBoundTest(unittest.TestCase):
-    def test_a_chunk_of_exactly_the_governor_maximum_is_accepted(self):
-        from c64cast.audio.audio_handlers import REU_GOVERNOR_MAX_CHUNK
+class StreamPrefillWriteFailureTest(unittest.TestCase):
+    """A prefill slice whose write raises is resent as one the link lost is
+    (test_reu_mic.MicRingPrefillDeliveryTest)."""
 
-        # The refusal past it is test_start_refuses_a_governed_chunk_past_the_maximum.
-        s = _new_streamer()
-        s.reu_pump_governor = True
-        # Empty audio returns right after the chunk checks, so only a
-        # ValueError from those checks can reach the test.
-        with self.assertLogs("c64cast.audio.audio", level="WARNING") as cm:
-            s.start_for_reu_staged(b"", chunk_size=REU_GOVERNOR_MAX_CHUNK)
-        self.assertTrue(any("empty data" in m for m in cm.output), cm.output)
-
-
-class StagedUploadDeliveryTest(unittest.TestCase):
-    """Each REUWRITE slice of the staged track and its EOF pad is confirmed
-    delivered. Every track lands at REU_AUDIO_BASE, so a slice lost to a
-    lossy redial would otherwise play the previous scene's audio there."""
-
-    PAYLOAD = bytes(range(256)) * (3 * REU_UPLOAD_SLICE // 256)
-
-    def _start(self, lose: int, times: int | None):
-        s = _new_streamer()
-        fake = cast(FakeAPI, s.api)
-        lose_reu_writes_to(fake, lose, times)
-        return s, fake
-
-    def test_every_slice_is_flushed_before_the_next(self):
-        s, fake = self._start(-1, 0)
-        s.start_for_reu_staged(self.PAYLOAD)
-        writes = [i for i, o in enumerate(fake.ops) if o[0] == "reu_write"]
-        self.assertGreater(len(writes), 3)
-        for a, b in zip(writes, writes[1:], strict=False):
-            self.assertIn(("flush",), fake.ops[a:b])
-
-    def test_a_lost_slice_is_resent_and_the_pump_arms(self):
-        s, fake = self._start(REU_AUDIO_BASE + REU_UPLOAD_SLICE, 1)
-        s.start_for_reu_staged(self.PAYLOAD)
-        self.assertTrue(s._reu_pump_armed)
-        landed = dict(fake.socket_dma.reuwrites)
-        self.assertEqual(
-            landed[REU_AUDIO_BASE + REU_UPLOAD_SLICE],
-            self.PAYLOAD[REU_UPLOAD_SLICE : 2 * REU_UPLOAD_SLICE],
-        )
-
-    def test_a_slice_that_never_lands_aborts_before_the_nmi_bring_up(self):
-        eof_pad_start = REU_AUDIO_BASE + len(self.PAYLOAD)
-        for lost in (REU_AUDIO_BASE + REU_UPLOAD_SLICE, eof_pad_start):
-            with self.subTest(lost=f"${lost:06X}"):
-                s, fake = self._start(lost, None)
-                with (
-                    self.assertLogs("c64cast.audio.audio", level="ERROR") as cm,
-                    self.assertRaises(PumpInstallError),
-                ):
-                    s.start_for_reu_staged(self.PAYLOAD)
-                self.assertTrue(any("plays without audio" in m for m in cm.output), cm.output)
-                self.assertEqual(
-                    fake.ops.count(("lost_reu", lost)), audio_mod.TRACKED_PUMP_INSTALL_TRIES
-                )
-                self.assertFalse(s._reu_pump_armed)
-                self.assertFalse(s.running)
-                self.assertNotIn(f"{NMI_ROUTINE_ADDR:04X}", fake.mem_files)
-                self.assertNotIn("0314", fake.regs)
+    LOST = REU_MIC_BASE + REU_UPLOAD_SLICE
 
     def _refuse_reu_writes_to(self, fake: FakeAPI, reu_offset: int, times: int | None) -> None:
         """Each of the first ``times`` REU writes at ``reu_offset`` raises, as
@@ -2239,27 +1334,25 @@ class StagedUploadDeliveryTest(unittest.TestCase):
         fake.reu_write = reu_write  # type: ignore[method-assign]
 
     def test_a_slice_whose_write_raises_is_resent(self):
-        s, fake = self._start(-1, 0)
-        lost = REU_AUDIO_BASE + REU_UPLOAD_SLICE
-        self._refuse_reu_writes_to(fake, lost, 1)
-        s.start_for_reu_staged(self.PAYLOAD)
-        self.assertTrue(s._reu_pump_armed)
+        s = _new_streamer()
+        fake = cast(FakeAPI, s.api)
+        self._refuse_reu_writes_to(fake, self.LOST, 1)
+        _start_pump(s)
         self.assertEqual(
-            dict(fake.socket_dma.reuwrites)[lost],
-            self.PAYLOAD[REU_UPLOAD_SLICE : 2 * REU_UPLOAD_SLICE],
+            dict(fake.socket_dma.reuwrites)[self.LOST],
+            bytes([s._neutral_byte]) * REU_UPLOAD_SLICE,
         )
 
-    def test_a_slice_whose_write_always_raises_aborts_like_a_lost_one(self):
-        s, fake = self._start(-1, 0)
-        lost = REU_AUDIO_BASE + REU_UPLOAD_SLICE
-        self._refuse_reu_writes_to(fake, lost, None)
+    def test_a_slice_whose_write_always_raises_aborts_before_the_nmi_bring_up(self):
+        s = _new_streamer()
+        fake = cast(FakeAPI, s.api)
+        self._refuse_reu_writes_to(fake, self.LOST, None)
         with (
             self.assertLogs("c64cast.audio.audio", level="ERROR") as cm,
             self.assertRaises(PumpInstallError),
         ):
-            s.start_for_reu_staged(self.PAYLOAD)
+            _start_pump(s)
         self.assertTrue(any("plays without audio" in m for m in cm.output), cm.output)
-        self.assertNotIn(lost, dict(fake.socket_dma.reuwrites))
         self.assertFalse(s._reu_pump_armed)
         self.assertNotIn(f"{NMI_ROUTINE_ADDR:04X}", fake.mem_files)
 

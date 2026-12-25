@@ -2568,97 +2568,7 @@ class VideoSilentStretchLongerThanBufferTest(unittest.TestCase):
 
 
 @unittest.skipUnless(ensure_pyav(), "PyAV (video extra) not installed")
-class ReuPreloadOnThePicturesTimelineTest(unittest.TestCase):
-    """The REU-staged preload decodes the whole soundtrack up front, and the
-    pump plays it from the picture's clock 0. Concatenated back to back, a
-    sound that starts late or comes back after a gap played early, as the
-    demuxer's feed did before #606."""
-
-    RATE = 8000
-
-    def _clip(self, audio: tuple[tuple[float, float], ...], *, video_start_s: float = 0.0) -> str:
-        import tempfile
-
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        clip = f"{tmp.name}/clip.mkv"
-        _write_av_clip(clip, 4.0, rate=self.RATE, audio=audio, video_start_s=video_start_s)
-        return clip
-
-    def _sound(self, pcm: np.ndarray) -> list[float]:
-        """Where each stretch of sound starts, in seconds."""
-        loud = np.flatnonzero(np.abs(pcm) > 1000)
-        starts = [loud[0], *loud[np.flatnonzero(np.diff(loud) > self.RATE // 10) + 1]]
-        return [int(s) / self.RATE for s in starts]
-
-    def _last_sound_s(self, pcm: np.ndarray) -> float:
-        """Where the last sound ends, in seconds."""
-        return int(np.flatnonzero(np.abs(pcm) > 1000)[-1] + 1) / self.RATE
-
-    def test_a_sound_back_after_a_gap_keeps_the_gap(self):
-        from c64cast.video.video import decode_audio_full
-
-        pcm = decode_audio_full(self._clip(((0.0, 0.3), (3.0, 0.5))), self.RATE)
-        starts = self._sound(pcm)
-        self.assertEqual(len(starts), 2)
-        self.assertAlmostEqual(starts[0], 0.0, delta=0.03)
-        self.assertAlmostEqual(starts[1], 3.0, delta=0.03)
-
-    def test_a_sound_that_starts_after_its_picture_keeps_that_distance(self):
-        from c64cast.video.video import AVFileSource, decode_audio_full
-
-        clip = self._clip(((3.0, 0.5),))
-        src = AVFileSource(clip, target_sample_rate=self.RATE, scan_audio_peak=False)
-        self.addCleanup(src.close)
-        origin = src.pin_timeline_origin()
-        self.assertIsNotNone(origin)
-        # The picture's first frame sits at the clock's 0 ...
-        self.assertAlmostEqual(src._content_time(0.0), 0.0)
-        # ... and the sound three seconds after it.
-        pcm = decode_audio_full(clip, self.RATE, origin_s=origin)
-        self.assertAlmostEqual(self._sound(pcm)[0], 3.0, delta=0.03)
-
-    def test_a_picture_that_starts_after_its_sound_keeps_that_distance(self):
-        # The demuxer decodes no audio under the REU pump, so unpinned it took
-        # the first picture's stamp as the origin and showed it at the clock's
-        # 0, half a second ahead of the sound placed under it.
-        from c64cast.video.video import AVFileSource, decode_audio_full
-
-        clip = self._clip(((0.0, 1.0),), video_start_s=0.5)
-        src = AVFileSource(clip, target_sample_rate=self.RATE, scan_audio_peak=False)
-        self.addCleanup(src.close)
-        origin = src.pin_timeline_origin()
-        self.assertIsNotNone(origin)
-        self.assertAlmostEqual(src._content_time(cast(float, origin) + 0.5), 0.5)
-        pcm = decode_audio_full(clip, self.RATE, origin_s=origin)
-        self.assertAlmostEqual(self._sound(pcm)[0], 0.0, delta=0.03)
-
-    def test_the_preload_and_the_picture_both_start_at_start_s(self):
-        # The origin is start_s into the file: the preload drops the sound
-        # before it, and the picture reads that file position as its clock 0.
-        from c64cast.video.video import AVFileSource, decode_audio_full
-
-        clip = self._clip(((0.5, 0.3), (2.0, 0.3), (3.0, 0.3)))
-        src = AVFileSource(clip, target_sample_rate=self.RATE, scan_audio_peak=False, start_s=1.0)
-        self.addCleanup(src.close)
-        origin = src.pin_timeline_origin()
-        self.assertEqual(origin, 1.0)
-        self.assertAlmostEqual(src._content_time(1.0), 0.0)
-        pcm = decode_audio_full(clip, self.RATE, origin_s=origin)
-        starts = self._sound(pcm)
-        self.assertEqual(len(starts), 2)
-        self.assertAlmostEqual(starts[0], 1.0, delta=0.03)
-        self.assertAlmostEqual(starts[1], 2.0, delta=0.03)
-
-    def test_a_start_offset_far_past_the_sound_before_it_drops_that_sound(self):
-        # More than the discontinuity bound of sound before start_s is the
-        # lead-in to trim, not a jump back to follow on from.
-        from c64cast.video.video import decode_audio_full
-
-        clip = self._clip(((0.0, 40.0),))
-        pcm = decode_audio_full(clip, self.RATE, origin_s=35.0)
-        self.assertAlmostEqual(pcm.size / self.RATE, 5.0, delta=0.03)
-
+class StartOffsetPictureTest(unittest.TestCase):
     def test_the_picture_before_start_s_is_held_back_for_the_frame_at_it(self):
         # The seek lands on the keyframe before start_s. Its frames come due
         # before the clock's 0 and a picture lands on 0 itself, so none of
@@ -2671,10 +2581,9 @@ class ReuPreloadOnThePicturesTimelineTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         clip = f"{tmp.name}/clip.mkv"
-        _write_av_clip(clip, 8.0, rate=self.RATE, gop=90, ramp=True)
-        src = AVFileSource(clip, target_sample_rate=self.RATE, scan_audio_peak=False, start_s=4.5)
+        _write_av_clip(clip, 8.0, rate=8000, gop=90, ramp=True)
+        src = AVFileSource(clip, target_sample_rate=8000, scan_audio_peak=False, start_s=4.5)
         self.addCleanup(src.close)
-        origin = src.pin_timeline_origin()
         src.start(audio_push=None)
         deadline = time.monotonic() + 10.0
         while not src._eof and time.monotonic() < deadline:
@@ -2684,67 +2593,7 @@ class ReuPreloadOnThePicturesTimelineTest(unittest.TestCase):
         self.assertAlmostEqual(stamps[0], 0.0, delta=0.002)
         self.assertAlmostEqual(stamps[1], 1 / 30, delta=0.002)
         shown = src.current_frame(0.0)
-        self.assertEqual(origin, 4.5)
         self.assertEqual(frame_index(cast(np.ndarray, shown)), 135)
-
-    def test_a_packet_stamped_far_past_the_picture_follows_on(self):
-        # Placed at its stamp, the packet was preceded by 100 s of silence:
-        # the rest of the clip played silent on the REU pump.
-        from c64cast.video.video import decode_audio_full
-
-        clip = self._clip(((0.0, 0.3), (100.0, 0.5)))
-        with self.assertLogs("c64cast.video.video", level="WARNING") as logs:
-            pcm = decode_audio_full(clip, self.RATE, origin_s=0.0)
-        self.assertEqual(len(logs.records), 1)
-        starts = self._sound(pcm)
-        self.assertEqual(len(starts), 1)
-        self.assertAlmostEqual(starts[0], 0.0, delta=0.03)
-        self.assertAlmostEqual(self._last_sound_s(pcm), 0.8, delta=0.03)
-        # The rest is the silence up to the end of the 4 s picture.
-        self.assertAlmostEqual(pcm.size / self.RATE, 4.0, delta=0.03)
-
-    def test_a_soundtrack_running_past_its_picture_is_no_jump(self):
-        # The picture ends at 4 s and the sound goes on to 40, with no gap.
-        from c64cast.video.video import decode_audio_full
-
-        clip = self._clip(((0.0, 40.0),))
-        with self.assertNoLogs("c64cast.video.video", level="WARNING"):
-            pcm = decode_audio_full(clip, self.RATE, origin_s=0.0)
-        self.assertAlmostEqual(pcm.size / self.RATE, 40.0, delta=0.03)
-
-    def test_the_preload_is_capped_however_far_a_packet_is_stamped(self):
-        # The silence ahead of a packet grows with its stamp: one at 1e6 s
-        # asked for 24 GB at the DAC's 12 kHz default.
-        from c64cast.video.video import decode_audio_full
-
-        cap = 4 * self.RATE
-        pcm = decode_audio_full(self._clip(((0.0, 0.3), (30.0, 0.5))), self.RATE, max_samples=cap)
-        self.assertEqual(pcm.size, cap)
-        self.assertAlmostEqual(self._sound(pcm)[0], 0.0, delta=0.03)
-
-    def test_a_packet_stamped_far_behind_the_preload_follows_on(self):
-        # Trimmed against the audio placed, the sound after the jump was cut
-        # whole and the rest of the preload was mute.
-        from c64cast.video.video import decode_audio_full
-
-        clip = self._clip(((0.0, 40.0), (2.0, 3.0)))
-        with self.assertLogs("c64cast.video.video", level="WARNING") as logs:
-            pcm = decode_audio_full(clip, self.RATE)
-        self.assertEqual(len(logs.records), 1)
-        self.assertAlmostEqual(pcm.size / self.RATE, 43.0, delta=0.03)
-        self.assertAlmostEqual(self._sound(pcm[40 * self.RATE :])[0], 0.0, delta=0.03)
-
-    def test_one_packet_stamped_far_behind_does_not_shift_the_rest_of_the_preload(self):
-        # Following on past the stray packet, without coming back once the
-        # stamps return, put the rest of the track that far behind its picture.
-        from c64cast.video.video import decode_audio_full
-
-        clip = self._clip(((0.0, 40.0), (2.0, 0.1), (41.0, 1.0)))
-        with self.assertLogs("c64cast.video.video", level="WARNING") as logs:
-            pcm = decode_audio_full(clip, self.RATE)
-        self.assertEqual(len(logs.records), 1)
-        self.assertAlmostEqual(pcm.size / self.RATE, 42.0, delta=0.03)
-        self.assertAlmostEqual(self._sound(pcm[int(40.5 * self.RATE) :])[0], 0.5, delta=0.03)
 
 
 @unittest.skipUnless(ensure_pyav(), "PyAV (video extra) not installed")

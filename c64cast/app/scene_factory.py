@@ -2687,9 +2687,9 @@ def _video_tempo_scale(cfg: Config, mode: DisplayMode, *, dac_audio: bool) -> fl
     REU copies play the content ~1/s SLOW. Pre-compress it by 1/s (audio +
     video PTS × s) so it nets to real time. Gated OFF (1.0) for the off-bus
     sampler, char modes, and muted scenes — none of which stretch
-    (``dac_audio`` False covers sampler and muted). The REU pump does not
-    stretch either, but whether a pick takes it depends on the file, so
-    VideoScene.setup holds the tempo at 1.0 for a pick that preloads."""
+    (``dac_audio`` False covers sampler and muted). A soundtrack streamed
+    through the REU pump follows its own measured drain instead
+    (VideoScene._take_tempo)."""
     if not dac_audio or not isinstance(mode, BitmapDisplayMode):
         return 1.0
     return _video_tempo_configured(cfg, mode)
