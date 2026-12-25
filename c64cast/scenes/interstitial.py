@@ -115,10 +115,7 @@ class InterstitialScene(Scene):
             "interstitial",
             drain=wait_out_reu_copy if self.api.profile.supports_reu else None,
         )
-        self.api.write_regs("d020", 0x00, 0x00)
-        # Not a space: a bitmap scene is still on screen, and there $20 is red
-        # on black. Zero is black in a bitmap, and black on black as text.
-        clear_char_screen(self.api, screen_code=0x00)
+        clear_char_screen(self.api)
         self.api.write_memory("d018", f"{VIC.D018_CHAR_DEFAULT:02X}")
         self.api.write_memory("d016", "08")
         self.api.write_memory("d011", "1b")

@@ -7,3 +7,6 @@
 - **A bitmap scene no longer flashes characters as it starts.** It cleared the
   screen while text mode was still on, which drew rows of `@`, and the
   double-buffered video modes turned the bitmap on before they cleared it.
+- **A cut from a bitmap scene to a text mode no longer flashes the old picture.**
+  With no title card between them, `petscii` and `blank` drew it in red for a
+  moment, and `mcm` drew its character set over it.
