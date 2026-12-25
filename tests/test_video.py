@@ -5086,7 +5086,9 @@ class TempoRetuneTest(unittest.TestCase):
         src._flush_atempo()
         self.assertAlmostEqual(sum(a.size for a in sink) / 400_000, 0.6, delta=0.01)
 
-    def _tone_through_the_rate_scaler(self, scales: list[float]) -> np.ndarray:
+    def _tone_through_the_rate_scaler(
+        self, scales: list[float], *, by_rate: bool | None = None
+    ) -> np.ndarray:
         import av
 
         sink: list[np.ndarray] = []
@@ -5100,7 +5102,7 @@ class TempoRetuneTest(unittest.TestCase):
         tone = (8000 * np.sin(2 * np.pi * 400 * t)).astype(np.int16)
         for i, scale in enumerate(scales):
             if i:
-                src.request_tempo_scale(scale)
+                src.request_tempo_scale(scale, by_rate=by_rate)
                 with self.assertLogs("c64cast.video.video", level="INFO"):
                     src._apply_pending_tempo()
             for start in range(0, tone.size, 1024):
@@ -5133,6 +5135,12 @@ class TempoRetuneTest(unittest.TestCase):
         out = self._tone_through_the_rate_scaler([0.97, 0.9])
         self.assertAlmostEqual(out.size / (self.SR * 4), 0.97 + 0.9, delta=0.002)
         self.assertAlmostEqual(self._tone_hz(out[-self.SR :]) * 0.9, 400.0, delta=1.0)
+
+    def test_a_retune_can_change_between_resampling_and_atempo(self):
+        for by_rate, hz in ((False, 400.0), (True, 400.0 / 0.88)):
+            out = self._tone_through_the_rate_scaler([0.97, 0.88], by_rate=by_rate)
+            self.assertAlmostEqual(out.size / (self.SR * 4), 0.97 + 0.88, delta=0.02)
+            self.assertAlmostEqual(self._tone_hz(out[-self.SR :]), hz, delta=1.0)
 
     def test_a_retune_past_one_atempo_stage_is_refused(self):
         src = self._source([])
@@ -5278,9 +5286,11 @@ class _TempoStubSource(_StubSource):
         super().__init__(duration=100.0)
         self.tempo_scale = tempo_scale
         self.requests: list[float] = []
+        self.by_rate: bool | None = None
 
-    def request_tempo_scale(self, tempo_scale: float) -> None:
+    def request_tempo_scale(self, tempo_scale: float, *, by_rate: bool | None = None) -> None:
         self.requests.append(tempo_scale)
+        self.by_rate = by_rate
         self.tempo_scale = tempo_scale
 
 
@@ -5353,6 +5363,15 @@ class FollowDrainTest(unittest.TestCase):
         self._play(scene, 0.79, 112.0)
         self.assertTrue(source.requests)
         self.assertAlmostEqual(source.requests[-1], 0.79, places=3)
+
+    def test_a_retune_compensates_the_way_the_link_writes_now(self):
+        scene, source = self._scene()
+        pacing = cast(Any, scene.api).dac_pacing
+        for start, lowers_pitch, drain in ((100.0, True, 0.95), (120.0, False, 0.88)):
+            pacing.return_value = DacPacing(DEFAULT_DAC_SAMPLE_RATE, 0.97, lowers_pitch)
+            scene._drain_marks.clear()
+            self._play(scene, drain, start + 12.0)
+            self.assertIs(source.by_rate, lowers_pitch)
 
     def test_the_next_run_starts_from_the_drain_followed(self):
         scene, _ = self._scene()

@@ -1458,6 +1458,7 @@ class AVFileSource:
     # demux thread at its next packet, and the atempo filter it retunes.
     _tempo_offset = 0.0
     _pending_tempo: float | None = None
+    _pending_by_rate = False
     _tempo_frozen = False
     _atempo_filter: Any = None
     # The newest decoded picture before the pass's target, held until one at
@@ -2142,19 +2143,23 @@ class AVFileSource:
         with self._lock:
             return self._clock_to_content(clock_s)
 
-    def request_tempo_scale(self, tempo_scale: float) -> None:
+    def request_tempo_scale(self, tempo_scale: float, *, by_rate: bool | None = None) -> None:
         """Retune the tempo compensation to ``tempo_scale``, which the demux
         thread applies at its next packet. A no-op without an atempo graph:
         compensation that was off at the start stays off, since nothing
         compresses the audio there to retune. A no-op too once
-        `freeze_tempo` has run."""
+        `freeze_tempo` has run. ``by_rate`` changes how it compensates from
+        there on (see ``tempo_by_rate`` in `__init__`); None keeps it."""
         if not TEMPO_SCALE_MIN <= tempo_scale <= 1.0:
             raise ValueError(f"tempo_scale must be in {TEMPO_SCALE_MIN}..1.0, got {tempo_scale!r}")
-        if self._tempo_by_rate:
+        if by_rate is None:
+            by_rate = self._tempo_by_rate
+        if by_rate:
             tempo_scale = _RateScaler.nearest_scale(self.target_sr, tempo_scale)
         with self._lock:
             if self._atempo_graph is not None and not self._tempo_frozen:
                 self._pending_tempo = tempo_scale
+                self._pending_by_rate = by_rate
 
     def freeze_tempo(self) -> None:
         """Fix the tempo map for the rest of this source's life: drop a
@@ -2179,6 +2184,7 @@ class AVFileSource:
         a fraction of a second is off by that fraction times the change."""
         with self._lock:
             new = self._pending_tempo
+            by_rate = self._pending_by_rate
             self._pending_tempo = None
             if new is None or new == self._tempo_scale or self._atempo_filter is None:
                 return
@@ -2192,7 +2198,11 @@ class AVFileSource:
             old = self._tempo_scale
             self._tempo_offset += (old - new) * pivot
             self._tempo_scale = new
-        if self._tempo_by_rate:
+        if by_rate != self._tempo_by_rate:
+            self._flush_atempo()
+            self._tempo_by_rate = by_rate
+            self._atempo_graph, self._atempo_filter = self._new_tempo_stage(new)
+        elif self._tempo_by_rate:
             self._atempo_filter.set_scale(new)
             self._drain_atempo()
         else:

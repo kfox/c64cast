@@ -2664,7 +2664,10 @@ class VideoScene(MediaFileMixin, Scene):
         self._retune_tempo(source, retuned, now)
 
     def _retune_tempo(self, source: AVFileSource, retuned: float, now: float) -> None:
-        source.request_tempo_scale(retuned)
+        # Asked again here: a TeensyROM+ whose sliced writes are refused
+        # mid-scene goes over to writes that leave the pitch alone.
+        by_rate = self.streams_to_reu or _dac_pacing_for(self.api, self.display_mode).lowers_pitch
+        source.request_tempo_scale(retuned, by_rate=by_rate)
         self._followed_tempo = retuned
         self._followed_file = self.filepath
         self._followed_from = self.tempo_scale

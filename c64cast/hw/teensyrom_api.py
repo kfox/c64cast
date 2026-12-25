@@ -91,7 +91,7 @@ SPANS_REFUSED_BACKOFF_MIN_S = 1.0
 SPANS_REFUSED_BACKOFF_MAX_S = 16.0
 
 # The only slice shape the sliced tempo was measured at (the config default),
-# and what it measured; see dac_bitmap_tempo.
+# and what it measured; see dac_pacing.
 _SLICED_TEMPO_SHAPE = (32, 40)
 _SLICED_TEMPO = 0.97
 # Locked slices lose no NMI ticks, so the ring drains in real time (measured NTSC
