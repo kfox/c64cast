@@ -92,9 +92,9 @@ def engage_bitmap_mode(
       Hires uses ``d016="08"`` (no multicolor); mhires ``d016="18"``.
     * ``bitmap_base`` / ``screen_base`` — the bitmap + screen-matrix addresses.
       Default to VIC bank 0 ($2000/$0400); the scope relocates these to bank 2.
-    * ``dd00`` — CIA2 ``$DD00`` VIC-bank select, written FIRST so the clear lands
-      in the bank VIC will fetch from. ``None`` leaves the bank as-is (kernal
-      default bank 0 — the display modes never relocate).
+    * ``dd00`` — CIA2 ``$DD00`` VIC-bank select, written after the clear: until
+      then the new bank holds whatever RAM was there. ``None`` leaves the bank
+      as-is (kernal default bank 0 — the display modes never relocate).
     * ``border`` / ``bg0`` — ``$D020`` / ``$D021``; written as separate pokes
       (callers that read back ``$D021`` independently rely on the standalone
       register). ``None`` leaves that register untouched. Hires and MultiHires
@@ -111,8 +111,6 @@ def engage_bitmap_mode(
       bank and reuses the IDs as its spacer-row baseline). ``None`` ⇒ clear via
       ``write_memory_file`` (the display modes' one-time bulk clear, which
       bypasses the delta cache the first ``push`` rebuilds)."""
-    if dd00 is not None:
-        api.write_memory(f"{CIA2.PORT_A:04X}", f"{dd00:02X}")
     if clear:
         if clear_region_ids is None:
             api.write_memory_file(f"{bitmap_base:04X}", bytes(SCREEN.BITMAP_BYTES))
@@ -121,6 +119,8 @@ def engage_bitmap_mode(
             bitmap_region_id, screen_region_id = clear_region_ids
             api.write_region(bitmap_base, bytes(SCREEN.BITMAP_BYTES), region_id=bitmap_region_id)
             api.write_region(screen_base, bytes(SCREEN.N_CELLS), region_id=screen_region_id)
+    if dd00 is not None:
+        api.write_memory(f"{CIA2.PORT_A:04X}", f"{dd00:02X}")
     api.write_memory("d018", d018)
     api.write_memory("d016", d016)
     if border is not None:
