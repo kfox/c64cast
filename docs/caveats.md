@@ -483,7 +483,7 @@ The *buffered* path (`asid_buffered_player`, default `auto`) fixes this on the
 U64 by moving frame consumption onto the C64. The host serializes each frame
 into a fixed-size slot and REUWRITEs it (bus-clean) into a REU ring ahead of a
 **computed** read head; a 6502 player fired by CIA #1 Timer A at the ASID
-cadence pops one slot per tick and applies the writes honoring the `0x30`
+cadence plays the slots due and applies the writes honoring the `0x30`
 write-order + inter-write waits — no frames dropped, decoupled from host jitter.
 It is the open-loop producer-ahead-of-read-head pattern the FPGA sampler uses
 (the C64 crystal is exact, so no servo and **no C64→host reads during

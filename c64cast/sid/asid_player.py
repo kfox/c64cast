@@ -3,9 +3,10 @@
 Moves ASID frame *consumption* onto the C64. The host serializes each frame into
 a compact fixed-size **slot** and REUWRITEs it (bus-clean, no 6510 halt) into a
 ring in REU SDRAM, ahead of a computed read head; a small 6502 player fired by
-CIA #1 Timer A at the ASID frame cadence pops one slot per tick and applies its
+CIA #1 Timer A at the ASID frame cadence plays the slots due and applies their
 register writes to the SID(s), honoring the ``0x30`` recipe's write order and
-inter-write waits. Open-loop, like :mod:`c64cast.audio.sampler`: the C64 crystal
+inter-write waits. CIA #1 Timer B counts Timer A's ticks, so a tick whose IRQ was
+missed is made up at the next one. Open-loop, like :mod:`c64cast.audio.sampler`: the C64 crystal
 is exact, so the read head is computed from wall-clock and never read back.
 
 It needs bus-clean ``reu_write`` (``profile.supports_reu``: the Ultimate, or a
@@ -89,6 +90,8 @@ LANDING_BUF = 0xC400  # REU→RAM pull target (page-aligned; up to ~1 KB slot)
 TRACKER_ADDR = 0xC800  # REU src tracker: LO/MI/HI at $C800-$C802
 TICK_COUNTER_ADDR = 0xC803  # kernal-chain tick divider counter
 NOPS_COUNTER_ADDR = 0xC804  # per-IRQ op-loop counter
+# Timer B's low byte as it reads once every slot due so far has been played.
+PLAYED_TICKS_ADDR = 0xC805
 # $FB-$FE is the documented free-for-user zero page; neither the BASIC
 # clear-loop nor the kernal IRQ tail touches it.
 ZP_PTR = 0xFB
@@ -401,6 +404,10 @@ class _Asm:
         self.emit(opcode, 0x00)
         self._rel.append((len(self.buf) - 1, label))
 
+    def jmp(self, label: str) -> None:
+        self.emit(0x4C, 0x00, 0x00)
+        self._abs.append((len(self.buf) - 2, label, 0))
+
     def jsr(self, label: str) -> None:
         self.emit(0x20, 0x00, 0x00)
         self._abs.append((len(self.buf) - 2, label, 0))
@@ -439,12 +446,18 @@ def build_player_symbols(
 ) -> tuple[bytes, dict[str, int]]:
     """Assemble the CIA #1 Timer A IRQ player for a given slot size.
 
-    Per IRQ: pull the next slot REU→landing-buffer (reload REU src from the
+    An IRQ plays every slot due, not one: CIA #1 holds a single pending Timer A
+    interrupt, so a tick that falls while the CPU is halted or still busy with
+    the one before is lost, and at one slot per IRQ each lost tick would leave
+    the C64 a slot further behind its stream for good. Timer B counts the
+    underflows whatever the CPU is doing.
+
+    Per slot: pull the next slot REU→landing-buffer (reload REU src from the
     main-RAM tracker, dst = landing buffer, len = ``slot_size``, trigger fetch;
     advance the tracker by ``slot_size`` and wrap at the ring end — never trust
     the REU read-back, exactly like the tracked audio pump), then execute the
     slot's ops (self-modify a ``STA`` target, write value, busy-wait ``wait``
-    units), then chain ``$EA31`` every ``tick_divider``-th tick (keeping SCNKEY /
+    units). Then chain ``$EA31`` every ``tick_divider``-th IRQ (keeping SCNKEY /
     jiffy ~60 Hz) and lean-exit the rest. A/X/Y are freely clobbered — the kernal
     ROM IRQ entry ($FF48) already saved them and the tail restores them.
 
@@ -485,7 +498,26 @@ def build_player_symbols(
             a.emit(0xCD, register, 0xDF)  # CMP $DF<register>
             a.branch(0xD0, f"reu{register:02x}")
 
+    # --- a slot due? -------------------------------------------------------
+    a.label("due")
+    played = (PLAYED_TICKS_ADDR & 0xFF, (PLAYED_TICKS_ADDR >> 8) & 0xFF)
+    a.emit(0xAD, *played)  # LDA played
+    a.emit(0xCD, CIA1.TIMER_B_LO & 0xFF, (CIA1.TIMER_B_LO >> 8) & 0xFF)  # CMP $DC06
+    a.branch(0xD0, "play")
+
+    # --- tick divider: chain $EA31 every Nth IRQ, lean-exit the rest -------
+    a.emit(0xCE, TICK_COUNTER_ADDR & 0xFF, (TICK_COUNTER_ADDR >> 8) & 0xFF)  # DEC tick
+    a.branch(0xD0, "lean")  # BNE lean
+    a.emit(0xA9, tick_divider)  # LDA #N
+    a.emit(0x8D, TICK_COUNTER_ADDR & 0xFF, (TICK_COUNTER_ADDR >> 8) & 0xFF)  # STA tick
+    a.emit(0x4C, KERNAL.IRQ_HANDLER & 0xFF, (KERNAL.IRQ_HANDLER >> 8) & 0xFF)  # JMP $EA31
+    a.label("lean")
+    a.emit(0xAD, CIA1.ICR & 0xFF, (CIA1.ICR >> 8) & 0xFF)  # LDA $DC0D  (ack CIA #1)
+    a.emit(0x4C, KERNAL.IRQ_RETURN & 0xFF, (KERNAL.IRQ_RETURN >> 8) & 0xFF)  # JMP $EA81
+
     # --- pull next slot: REU ring → landing buffer -------------------------
+    a.label("play")
+    a.emit(0xCE, *played)  # DEC played
     # src ← tracker (24-bit)
     a.emit(0xAD, trk_lo, trk_hi)  # LDA trk_lo
     sta_reu(0x04)
@@ -560,16 +592,8 @@ def build_player_symbols(
     a.emit(0xCE, NOPS_COUNTER_ADDR & 0xFF, (NOPS_COUNTER_ADDR >> 8) & 0xFF)  # DEC nops
     a.branch(0xD0, "oploop")  # BNE oploop
 
-    # --- tick divider: chain $EA31 every Nth tick, lean-exit the rest ------
     a.label("tail")
-    a.emit(0xCE, TICK_COUNTER_ADDR & 0xFF, (TICK_COUNTER_ADDR >> 8) & 0xFF)  # DEC tick
-    a.branch(0xD0, "lean")  # BNE lean
-    a.emit(0xA9, tick_divider)  # LDA #N
-    a.emit(0x8D, TICK_COUNTER_ADDR & 0xFF, (TICK_COUNTER_ADDR >> 8) & 0xFF)  # STA tick
-    a.emit(0x4C, KERNAL.IRQ_HANDLER & 0xFF, (KERNAL.IRQ_HANDLER >> 8) & 0xFF)  # JMP $EA31
-    a.label("lean")
-    a.emit(0xAD, CIA1.ICR & 0xFF, (CIA1.ICR >> 8) & 0xFF)  # LDA $DC0D  (ack CIA #1)
-    a.emit(0x4C, KERNAL.IRQ_RETURN & 0xFF, (KERNAL.IRQ_RETURN >> 8) & 0xFF)  # JMP $EA81
+    a.jmp("due")
 
     # --- delay subroutine: A = units, ~5 cyc each --------------------------
     a.label("delay")
@@ -632,9 +656,9 @@ def tick_divider_for_rate(rate_hz: float) -> int:
 
 def restore_kernal_irq(api: C64Backend, system: str) -> None:
     """Hand the C64's IRQ back to the kernal: ``$0314/$0315`` → ``$EA31`` and
-    CIA #1 Timer A → this system's kernal latch.
+    CIA #1 Timer A → this system's kernal latch, with Timer B stopped.
 
-    Idempotent, best-effort (never raises), and both halves matter on their own,
+    Idempotent, best-effort (never raises), and the first two matter on their own,
     which is why they live in one function rather than at each caller's
     discretion. Restoring only the vector leaves the jiffy clock, SCNKEY and
     every kernal timing service running at whatever cadence the ASID stream
@@ -663,6 +687,10 @@ def restore_kernal_irq(api: C64Backend, system: str) -> None:
             ),
         ),
         ("CIA1 kernal latch", restore_latch),
+        (
+            "CIA1 Timer B",
+            lambda: api.write_memory(f"{CIA1.CRB:04X}", f"{CIA1.CRB_STOP:02X}"),
+        ),
         ("flush", api.flush),
     )
     run_teardown_steps(log, "asid_player", steps)
@@ -915,12 +943,18 @@ class AsidRingPlayer:
             log.debug("asid_player: arm abandoned — teardown in flight")
             return False
         self._write_pos = len(slots)
+        self._count_ticks_from_now()
         self._rate_anchor = time.monotonic()
         self._consumed_base = 0
         self._armed = True
         self.api.write_regs(f"{VECTORS.IRQ:04X}", HANDLER_ADDR & 0xFF, (HANDLER_ADDR >> 8) & 0xFF)
         self.api.flush()
         return True
+
+    def _count_ticks_from_now(self) -> None:
+        self.api.write_memory(f"{PLAYED_TICKS_ADDR:04X}", "FF")
+        self.api.write_memory(f"{CIA1.TIMER_B_LO:04X}", "FFFF")
+        self.api.write_memory(f"{CIA1.CRB:04X}", f"{CIA1.CRB_COUNT_TIMER_A:02X}")
 
     def _install_handler(self) -> None:
         self._write_rate(self._latch, self._divider, rebuild_handler=True)
@@ -1003,9 +1037,9 @@ class AsidRingPlayer:
         """Writer thread: restart the ring on the slot a `cut_to` left, if any.
 
         The C64 is stopped and sent back to the first slot, because rewriting the
-        slots ahead of the *computed* read head is not enough: each tick the C64
-        misses under a bus halt leaves it that much further behind, with all of
-        the sound in between still to play."""
+        slots ahead of the *computed* read head is not enough: the C64 can be
+        behind it while a bus halt or a long frame holds up its ticks, with the
+        sound in between still to play."""
         with self._lock:
             slot = self._cut
             if slot is None or not write_confirmed(self.api, self._unhook):
