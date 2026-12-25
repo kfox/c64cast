@@ -137,6 +137,12 @@ TEMPO_FOLLOW_WARMUP_S = 5.0
 # measured: a U64 at 12 kHz played 0.982 of real time under petscii and 0.973
 # under mhires.
 REU_STREAM_DRAIN = 0.975
+# The pitch a soundtrack streamed to the REU pump plays at where the frames
+# cross the link: the pump's own copies cost single ticks, which lower it, and
+# the frame writes cost long gaps, which slow the sound and leave the pitch
+# alone. A U64 under petscii played a 440 Hz tone 0.981 as high while it drained
+# at 0.981, and 0.989 as high at 0.934.
+REU_STREAM_PITCH = 0.985
 # The stream reads its drain to about 0.1 %, so it is followed closer than
 # the clock's: 0.3 % is 5 cents of pitch.
 REU_STREAM_DEADBAND = 0.003
@@ -310,6 +316,13 @@ def _dac_pacing_for(api: C64Backend, mode: DisplayMode | None) -> DacPacing:
         multicolor=name == "mhires",
         staged=isinstance(mode, BitmapDisplayMode) and mode.use_reu_staged,
     )
+
+
+def _loses_single_ticks(mode: DisplayMode | None) -> bool:
+    """Whether the frames cost the NMI player single ticks throughout, which
+    lower the sound's pitch as much as they slow it. A dmcm frame's copies are
+    less than half the others', so most of its sound plays at full pitch."""
+    return isinstance(mode, BitmapDisplayMode) and mode.use_reu_staged and mode.name != "dmcm"
 
 
 class Scene:
@@ -1812,6 +1825,7 @@ class VideoScene(MediaFileMixin, Scene):
             if scanned is not None:
                 scanned(fraction)
 
+        tempo_by_rate = self.streams_to_reu and _loses_single_ticks(self.display_mode)
         try:
             with progress.creeping("open", OPEN_ESTIMATE_S):
                 self.source = AVFileSource(
@@ -1822,7 +1836,10 @@ class VideoScene(MediaFileMixin, Scene):
                     decode_target=decode_target,
                     tempo_scale=self._starting_tempo(),
                     tempo_follow=self.tempo_follow,
-                    tempo_by_rate=self.streams_to_reu,
+                    tempo_by_rate=tempo_by_rate,
+                    tempo_pitch=(
+                        REU_STREAM_PITCH if self.streams_to_reu and not tempo_by_rate else 1.0
+                    ),
                     audio_url=self.audio_url,
                     on_scan_progress=on_scan_progress,
                 )

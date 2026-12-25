@@ -44,8 +44,13 @@ from c64cast.audio.reu_stream import (
     ReuStream,
 )
 from c64cast.hw.backend import LinkError
-from c64cast.scenes.scenes import VideoScene
-from c64cast.video.modes import PETSCIIDisplayMode
+from c64cast.scenes.scenes import REU_STREAM_PITCH, VideoScene
+from c64cast.video.modes import (
+    DisplayMode,
+    DMCMDisplayMode,
+    MultiHiresDisplayMode,
+    PETSCIIDisplayMode,
+)
 
 SOUND = 0x55
 
@@ -119,6 +124,15 @@ class PlayedEstimateTest(unittest.TestCase):
         self.assertTrue(est.measured)
         self.assertAlmostEqual(est.rate / self.RATE, 0.97, places=3)
         self.assertAlmostEqual(est.at(30.5), 30.5 * self.RATE * 0.97, delta=10)
+
+    def test_a_drain_a_busy_screen_costs_a_tenth_of_is_measured(self):
+        est = self._follow(0.9, 10)
+        self.assertTrue(est.measured)
+        self.assertAlmostEqual(est.rate / self.RATE, 0.9, places=3)
+
+    def test_the_clock_keeps_up_before_the_drain_is_measured(self):
+        est = self._follow(0.93, 3)
+        self.assertAlmostEqual(est.at(3.0), 3 * self.RATE * 0.93, delta=1)
 
     def test_no_drain_is_claimed_before_the_window_is_half_full(self):
         self.assertFalse(self._follow(0.97, 4).measured)
@@ -565,12 +579,12 @@ class NetworkVideoSceneTest(unittest.TestCase):
     """A network clip's sound goes to the stream, and the scene plays silent
     when the stream cannot start."""
 
-    def _setup_scene(self, start: mock.Mock):
+    def _setup_scene(self, start: mock.Mock, mode: DisplayMode | None = None):
         audio = new_streamer(use_reu_pump=True)
         scene = VideoScene(
             cast(Any, FakeAPI()),
             audio,
-            PETSCIIDisplayMode(),
+            mode or PETSCIIDisplayMode(),
             "https://stub.invalid/clip.mp4",
             setup_progress=False,
         )
@@ -589,10 +603,22 @@ class NetworkVideoSceneTest(unittest.TestCase):
 
     def test_the_demuxer_feeds_the_stream(self):
         audio, source = self._setup_scene(mock.Mock())
-        self.assertTrue(source.call_args.kwargs["tempo_by_rate"])
         self.assertEqual(
             source.return_value.start.call_args.kwargs["audio_push"], audio.push_samples
         )
+
+    def test_only_staged_frames_are_compensated_by_resampling_alone(self):
+        for mode, by_rate, pitch in (
+            (MultiHiresDisplayMode(use_reu_staged=True), True, 1.0),
+            (MultiHiresDisplayMode(), False, REU_STREAM_PITCH),
+            (DMCMDisplayMode(use_reu_staged=True), False, REU_STREAM_PITCH),
+            (PETSCIIDisplayMode(), False, REU_STREAM_PITCH),
+        ):
+            with self.subTest(mode=mode.name, staged=mode.use_reu_staged):
+                _, source = self._setup_scene(mock.Mock(), mode)
+                kwargs = source.call_args.kwargs
+                self.assertIs(kwargs["tempo_by_rate"], by_rate)
+                self.assertEqual(kwargs["tempo_pitch"], pitch)
 
     def test_a_stream_that_cannot_start_leaves_the_scene_silent(self):
         _, source = self._setup_scene(mock.Mock(side_effect=PumpInstallError("lost")))

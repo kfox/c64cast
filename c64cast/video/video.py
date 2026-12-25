@@ -822,6 +822,34 @@ class _RateScaler:
             raise av.error.BlockingIOError(errno.EAGAIN, "no frame ready")
         return self._ready.popleft()
 
+    def take(self) -> list[Any]:
+        """Every frame that is ready."""
+        ready = list(self._ready)
+        self._ready.clear()
+        return ready
+
+
+class _RaisedAtempo:
+    """An `atempo` graph fed sound ``pitch`` as long and that much higher, for
+    a sink that plays that much flat whatever its speed."""
+
+    def __init__(self, rate: int, pitch: float, graph: Any) -> None:
+        self._rate = rate
+        self._scaler = _RateScaler(rate, pitch)
+        self._graph = graph
+
+    def push(self, frame: Any) -> None:
+        self._scaler.push(frame)
+        for raised in self._scaler.take():
+            raised.sample_rate = self._rate
+            raised.pts = None
+            self._graph.push(raised)
+        if frame is None:
+            self._graph.push(None)
+
+    def pull(self) -> Any:
+        return self._graph.pull()
+
 
 def _build_atempo(target_sample_rate: int, tempo_scale: float) -> tuple[Any, Any]:
     """Build a one-stage `atempo` filter graph that time-compresses mono/s16
@@ -1356,6 +1384,7 @@ class AVFileSource:
     _pending_tempo: float | None = None
     _tempo_frozen = False
     _atempo_filter: Any = None
+    _tempo_pitch = 1.0
     # The newest decoded picture before the pass's target, held until one at
     # or after it arrives; see `_admit_frame`.
     _pre_target: Any = None
@@ -1390,6 +1419,7 @@ class AVFileSource:
         tempo_scale: float = 1.0,
         tempo_follow: bool = False,
         tempo_by_rate: bool = False,
+        tempo_pitch: float = 1.0,
         audio_url: str | None = None,
         on_scan_progress: Callable[[float], None] | None = None,
     ):
@@ -1403,7 +1433,10 @@ class AVFileSource:
         1.0, so `request_tempo_scale` can retune it: a scene following the
         drain may start a run from a followed 1.0. ``tempo_by_rate``
         compensates by resampling rather than through `atempo`, for a sink
-        whose slowness lowers the pitch along with the tempo."""
+        whose slowness lowers the pitch along with the tempo. Without it,
+        ``tempo_pitch`` is the fraction such a sink lowers the pitch to
+        whatever its speed: that much is resampled and `atempo` does the
+        rest."""
         if not ensure_pyav():
             raise RuntimeError(
                 "PyAV not installed; install with `uv tool install --force 'c64cast[all]'`"
@@ -1496,6 +1529,7 @@ class AVFileSource:
         # `av.filter.Graph` is not usable as a static type here.
         self._atempo_graph: Any = None
         self._tempo_by_rate = tempo_by_rate
+        self._tempo_pitch = tempo_pitch
         if self.a_stream is not None and (tempo_scale < 1.0 or tempo_follow):
             self._atempo_graph, self._atempo_filter = self._new_tempo_stage(tempo_scale)
             log.info(
@@ -1853,7 +1887,10 @@ class AVFileSource:
         if self._tempo_by_rate:
             scaler = _RateScaler(self.target_sr, scale)
             return scaler, scaler
-        return _build_atempo(self.target_sr, scale)
+        if self._tempo_pitch == 1.0:
+            return _build_atempo(self.target_sr, scale)
+        graph, atempo = _build_atempo(self.target_sr, scale / self._tempo_pitch)
+        return _RaisedAtempo(self.target_sr, self._tempo_pitch, graph), atempo
 
     def _drain_atempo(self) -> None:
         """Pull every time-compressed frame the atempo graph can currently
@@ -2089,7 +2126,7 @@ class AVFileSource:
             self._atempo_filter.set_scale(new)
             self._drain_atempo()
         else:
-            self._atempo_filter.process_command("tempo", f"{1.0 / new:.6f}")
+            self._atempo_filter.process_command("tempo", f"{self._tempo_pitch / new:.6f}")
         log.info(
             "av %s: tempo compensation retuned s=%.4f → %.4f at %.2fs",
             media_short_name(self.path),

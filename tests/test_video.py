@@ -5078,12 +5078,15 @@ class TempoRetuneTest(unittest.TestCase):
         src._flush_atempo()
         self.assertAlmostEqual(sum(a.size for a in sink) / 400_000, 0.6, delta=0.01)
 
-    def _tone_through_the_rate_scaler(self, scales: list[float]) -> np.ndarray:
+    def _tone_through_the_rate_scaler(
+        self, scales: list[float], *, pitch: float | None = None
+    ) -> np.ndarray:
         import av
 
         sink: list[np.ndarray] = []
         src = _make_emit_audio_stub(sink, tempo_scale=scales[0])
-        src._tempo_by_rate = True
+        src._tempo_by_rate = pitch is None
+        src._tempo_pitch = pitch or 1.0
         src.target_sr = self.SR
         src._atempo_graph, src._atempo_filter = src._new_tempo_stage(scales[0])
         src._audio_fed_s = src._video_read_s = None
@@ -5125,6 +5128,12 @@ class TempoRetuneTest(unittest.TestCase):
         out = self._tone_through_the_rate_scaler([0.97, 0.9])
         self.assertAlmostEqual(out.size / (self.SR * 4), 0.97 + 0.9, delta=0.002)
         self.assertAlmostEqual(self._tone_hz(out[-self.SR :]) * 0.9, 400.0, delta=1.0)
+
+    def test_a_sink_flat_by_a_fixed_amount_gets_its_pitch_back_at_any_speed(self):
+        out = self._tone_through_the_rate_scaler([0.98, 0.9], pitch=0.95)
+        self.assertAlmostEqual(out.size / (self.SR * 4), 0.98 + 0.9, delta=0.02)
+        for part in (out[: self.SR], out[-self.SR :]):
+            self.assertAlmostEqual(self._tone_hz(part) * 0.95, 400.0, delta=1.0)
 
     def test_a_retune_past_one_atempo_stage_is_refused(self):
         src = self._source([])

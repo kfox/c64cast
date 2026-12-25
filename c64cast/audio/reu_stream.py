@@ -53,9 +53,10 @@ KEEP_BEHIND_BYTES = 2 * SAMPLE_TAP_SIZE
 READ_INTERVAL_S = 1.0
 READ_TIMEOUT_S = 0.5
 RATE_WINDOW_S = 8.0
-# A reading this far off the estimate is a jump, not drift: at the 2.7 % the
-# NMI loses under mhires, a second's drift is about 330 bytes.
-SNAP_BYTES = 1024
+# A reading this far off the estimate is a jump, not drift: the unplayed part
+# of the $4000 ring is known only modulo the ring. A tenth of the NMI's ticks
+# lost, as host-DMA screens cost it, drifts 1200 bytes a second.
+SNAP_BYTES = RING_BUFFER_SIZE // 2
 CORRECTION_GAIN = 0.5
 IDLE_WAIT_S = 0.05
 LINK_RETRY_S = 0.5
@@ -110,7 +111,7 @@ class PlayedEstimate:
             self._position = measured
             self._marks.clear()
         else:
-            self._position = expected + CORRECTION_GAIN * error
+            self._position = expected + (CORRECTION_GAIN if self.measured else 1.0) * error
         self._marks.append((now, measured))
         while len(self._marks) > 2 and self._marks[1][0] <= now - RATE_WINDOW_S:
             self._marks.popleft()
