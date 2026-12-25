@@ -801,6 +801,70 @@ class BuildStackHardwarePaletteTest(unittest.TestCase):
         control.restore.assert_called_once()
 
 
+class FadeToBlackTest(unittest.TestCase):
+    def _fade(self, *, supports_read: bool = True, memory: dict[int, bytes] | None = None):
+        api = mock.MagicMock(name="api")
+        api.profile.supports_read = supports_read
+        api.read_memory.side_effect = lambda addr, _length: (memory or {}).get(addr)
+        with mock.patch.object(session.time, "sleep"):
+            session._fade_to_black(api)
+        return api
+
+    def test_border_background_and_text_dim_from_the_machines_own_colors(self):
+        # $D020/$D021 and color RAM read back with junk in the unused high nibble.
+        api = self._fade(memory={0xD020: b"\xfe\xf6", 0xD800: b"\xf1" * 1000})
+        shades = [c.args[1:] for c in api.write_regs.call_args_list]
+        text = [c.args[1] for c in api.write_memory_file.call_args_list]
+        self.assertGreater(len(set(shades)), 2)
+        self.assertNotEqual(shades[0], (0, 0))
+        self.assertEqual(shades[-1], (0, 0))
+        self.assertEqual(text[-1], bytes(1000))
+        self.assertLess(max(max(t) for t in text), 16)
+
+    def test_a_screen_that_cannot_be_read_goes_straight_to_black(self):
+        for label, api in (
+            ("no read support", self._fade(supports_read=False)),
+            ("failed read", self._fade(memory={})),
+        ):
+            with self.subTest(label):
+                api.write_regs.assert_called_once_with("D020", 0, 0)
+                api.write_memory_file.assert_not_called()
+
+    def test_firmware_without_reads_is_never_asked_to_read(self):
+        self._fade(supports_read=False).read_memory.assert_not_called()
+
+
+class BuildStackStartsBlackTest(unittest.TestCase):
+    def test_the_fade_comes_before_provisioning_and_a_failed_build_resets(self):
+        calls: list[str] = []
+        api = mock.MagicMock(name="api")
+        api.reset.side_effect = lambda: calls.append("reset")
+        api.close.side_effect = lambda: calls.append("close")
+
+        def fail(*_args: object) -> None:
+            calls.append("provision")
+            raise session.StackBuildError(4)
+
+        cfg = cfgmod.Config()
+        cfg.audio.enabled = False
+        cfg.scenes = [cfgmod.SceneCfg(type="blank")]
+        with (
+            mock.patch.object(session, "_open_backend", return_value=api),
+            mock.patch.object(
+                session, "_fade_to_black", side_effect=lambda _: calls.append("fade")
+            ),
+            mock.patch.object(session.hw_provision, "provision_reu", side_effect=fail),
+            self.assertRaises(session.StackBuildError),
+        ):
+            session.build_stack(
+                cfg,
+                "a",
+                stop_event=threading.Event(),
+                profiler=mock.MagicMock(name="profiler"),
+            )
+        self.assertEqual(calls, ["fade", "provision", "reset", "close"])
+
+
 class BuildStackResolvesReuAfterBringUpTest(unittest.TestCase):
     """The TeensyROM's REU runs only once the clear loop's launch starts it, so
     build_stack decides REU staging, and builds the scenes, after that."""

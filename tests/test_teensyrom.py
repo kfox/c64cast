@@ -1754,17 +1754,19 @@ class BackendTest(unittest.TestCase):
         # clear-loop: DeleteFile → PostFile → LaunchFile, then a DMA screen clear to
         # wipe the loader's "RUNNING.."/READY text. No BLNSW ($00CC) write — the clear
         # loop is what stops the cursor, and poking $CC never held. No spin MC and no
-        # $D011 blanking: DEN-off hangs the DMA on firmware before v0.9. Acks: 5 + 2 + 1 probe + 1 clear.
+        # $D011 blanking: DEN-off hangs the DMA on firmware before v0.9. Acks: 5 + 2 + 1 probe + 1 clear + 1 colors.
         b, t = self._backend(read=True)
         _queue_bringup_acks(t)
         t.queue_token(TOK_ACK)  # CURLIN probe read
         t.queue_raw(b"\x14\x00")  # ...CURLIN = line 20 -> already in the GOTO loop
-        t.queue_token(TOK_ACK)
+        t.queue_token(TOK_ACK)  # screen clear
+        t.queue_token(TOK_ACK)  # black border and background
         b.run_basic_clear_loop()
         sent = bytes(t.sent)
         self.assertNotIn(b"\x64\xfb\xc0\x00", sent)  # no spin MC ($C000)
         self.assertNotIn(b"\x64\xfb\xd0\x11", sent)  # display never blanked ($D011)
         self.assertIn(b"\x64\xfb\x04\x00", sent)  # screen-clear to $0400
+        self.assertIn(b"\x64\xfb\xd0\x20", sent)  # border and background ($D020)
         self.assertNotIn(b"\x64\xfb\x00\xcc", sent)  # BLNSW ($00CC) never written
         _assert_token_order(self, sent, b"\x64\xcf", b"\x64\xbb", b"\x64\x44")
 
@@ -1783,6 +1785,7 @@ class BackendTest(unittest.TestCase):
         t.queue_token(TOK_ACK)  # CURLIN re-probe read
         t.queue_raw(b"\x14\x00")  # ...CURLIN = line 20: the loop is running
         t.queue_token(TOK_ACK)  # screen clear
+        t.queue_token(TOK_ACK)  # black border and background
         with mock.patch.object(tr_api, "time", FakeTime(sleep=None)):
             b.run_basic_clear_loop()
         sent = bytes(t.sent)
@@ -1799,7 +1802,8 @@ class BackendTest(unittest.TestCase):
         _queue_bringup_acks(t)
         t.queue_token(TOK_ACK)  # CURLIN probe read
         t.queue_raw(b"\x14\x00")  # ...CURLIN = line 20 -> already looping
-        t.queue_token(TOK_ACK)
+        t.queue_token(TOK_ACK)  # screen clear
+        t.queue_token(TOK_ACK)  # black border and background
         with mock.patch.object(tr_api, "time", FakeTime(sleep=None)):
             b.run_basic_clear_loop()
         sent = bytes(t.sent)
@@ -1845,6 +1849,7 @@ class BackendTest(unittest.TestCase):
         t.queue_token(TOK_ACK)  # CURLIN re-probe read
         t.queue_raw(b"\x14\x00")  # ...CURLIN = line 20: the loop is running
         t.queue_token(TOK_ACK)  # screen clear
+        t.queue_token(TOK_ACK)  # black border and background
         with mock.patch.object(tr_api, "time", FakeTime(sleep=None)):
             b.run_basic_clear_loop()
         self.assertEqual(bytes(t._stale), b"")  # chatter consumed, not left to desync
@@ -1853,11 +1858,12 @@ class BackendTest(unittest.TestCase):
     def test_bring_up_spin_stub_when_read_unsupported(self):
         # Old firmware (supports_read False) falls back to the spin stub: DMA the spin
         # MC to $C000, then DeleteFile → PostFile → LaunchFile the SYS stub, then
-        # DMA-clear the screen. Acks: 1 + 5 + 2 + 1 = 9.
+        # DMA-clear the screen and blacken it. Acks: 1 + 5 + 2 + 1 + 1 = 10.
         b, t = self._backend(read=False)
         t.queue_token(TOK_ACK)  # spin MC write
         _queue_bringup_acks(t)
         t.queue_token(TOK_ACK)  # screen clear
+        t.queue_token(TOK_ACK)  # black border and background
         b.run_basic_clear_loop()
         sent = bytes(t.sent)
         # Tokens in order: 0x64FB (spin write), 0x64CF, 0x64BB, 0x6444.
@@ -1865,6 +1871,7 @@ class BackendTest(unittest.TestCase):
         # The spin MC is written to $C000 (BE address bytes C0 00).
         i_write = sent.find(b"\x64\xfb")
         self.assertEqual(sent[i_write : i_write + 4], b"\x64\xfb\xc0\x00")
+        self.assertIn(b"\x64\xfb\xd0\x20", sent)  # border and background ($D020)
 
     def test_pause_idle_clears_screen_keeping_display_on(self):
         # A pause on TR must not reset — a reset lands at the TeensyROM menu, freezing
@@ -1894,6 +1901,7 @@ class BackendTest(unittest.TestCase):
         t.queue_token(TOK_ACK)  # CURLIN probe read
         t.queue_raw(b"\x14\x00")  # ...line 20 -> loop running, no repair needed
         t.queue_token(TOK_ACK)  # screen clear
+        t.queue_token(TOK_ACK)  # black border and background
         b.run_basic_clear_loop()
         self.assertIn(b"\x64\x44", bytes(t.sent))  # launch still happened
 
@@ -2539,6 +2547,7 @@ class ReuBackendTest(unittest.TestCase):
         t.queue_token(TOK_ACK)
         t.queue_raw(b"\x14\x00")  # CURLIN: already in the GOTO loop
         t.queue_token(TOK_ACK)  # screen clear
+        t.queue_token(TOK_ACK)  # black border and background
 
     def test_clear_loop_grants_the_reu_it_finds(self):
         b, t = self._backend(reu_size=None)

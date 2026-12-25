@@ -39,11 +39,13 @@ from c64cast.control.vision import MediaPipeHandRecognizer, VisionController
 from c64cast.hw import char_rom, hardware_palette, hw_provision
 from c64cast.hw.api import InvalidPasswordError, RestAuthError, SocketDMAError
 from c64cast.hw.backend import BackendSetupError, C64Backend, HardwareProfile, make_backend
+from c64cast.hw.c64 import SCREEN, VIC
 from c64cast.hw.teensyrom_dma import TRError
 from c64cast.scenes.interstitial import default_factory as interstitial_factory
 from c64cast.scenes.scenes import Scene
 from c64cast.sid.sid_hw_config import restore_sid_config
 from c64cast.video.modes_irq import reu_bytes_to_stage_bitmap, reu_stages_bitmap
+from c64cast.video.palette import build_fade_lut
 from c64cast.video.video import WebcamSource
 
 from . import config as cfgmod
@@ -431,6 +433,32 @@ def _open_backend(cfg: cfgmod.Config, name: str) -> C64Backend:
     # Before anything renders: every color decision is a distance against these 16.
     hw_provision.resolve_palette(cfg, api)
     return api
+
+
+_STARTUP_FADE_STEPS = 8
+_STARTUP_FADE_STEP_S = 0.04
+
+
+def _fade_to_black(api: C64Backend) -> None:
+    """Fade whatever the machine is showing to black, from its own colors. Only
+    the border, background and color RAM fade, which is all of a text screen; a
+    link that can't read them back goes straight to black."""
+    border_and_background = text = None
+    if api.profile.supports_read:
+        border_and_background = api.read_memory(VIC.D020_BORDER, 2)
+        text = api.read_memory(SCREEN.COLOR_RAM, SCREEN.N_CELLS)
+    if border_and_background is None or text is None:
+        api.write_regs(f"{VIC.D020_BORDER:04X}", 0, 0)
+        api.flush()
+        return
+    for step in range(_STARTUP_FADE_STEPS - 1, -1, -1):
+        lut = build_fade_lut(step / _STARTUP_FADE_STEPS)
+        api.write_regs(
+            f"{VIC.D020_BORDER:04X}", *(int(lut[c & 0x0F]) for c in border_and_background)
+        )
+        api.write_memory_file(f"{SCREEN.COLOR_RAM:04X}", bytes(int(lut[c & 0x0F]) for c in text))
+        api.flush()
+        time.sleep(_STARTUP_FADE_STEP_S)
 
 
 def _warn_if_menu_open(api: C64Backend) -> None:
@@ -893,6 +921,12 @@ def _provision_stack(
 
     def release_on_failure(label: str, fn: Callable[[], object]) -> None:
         unwind.callback(release.step, name, label, fn)
+
+    # First, so the machine is black through the slow provisioning below and the
+    # reset after it: the KERNAL leaves the colors alone until late in its boot.
+    # A build that fails from here on would otherwise leave a black screen.
+    release_on_failure("reset", api.reset)
+    _fade_to_black(api)
 
     # Enable or grow the U64 REU, live and volatile, for runs that use it;
     # restored in `teardown_stack`. Before `settle_reu`, whose read-back is what

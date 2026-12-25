@@ -1183,6 +1183,9 @@ class BufferedWriteBackend(C64Backend):
         blanked = 0x1B & ~VIC.D011_DISPLAY_ENABLE  # $0B: standard CR1, DEN off
         self.write_memory(f"{VIC.D011_CONTROL_1:04X}", f"{blanked:02X}")
 
+    def _blacken_border_and_background(self) -> None:
+        self.write_regs(f"{VIC.D020_BORDER:04X}", 0, 0)
+
     def disable_case_switch(self) -> None:
         """Suppress the kernal's C= + SHIFT character-set toggle.
 

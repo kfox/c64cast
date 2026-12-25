@@ -1701,6 +1701,17 @@ class RefineCapabilitiesTest(unittest.TestCase):
         with self.assertLogs("c64cast.hw.api", level="WARNING"):
             self.api.run_basic_clear_loop()  # best-effort — must not raise
 
+    def test_the_screen_goes_black_once_the_clear_loop_runs(self):
+        calls: list[object] = []
+        patch.object(
+            self.api.socket_dma, "dmarun", side_effect=lambda *_a, **_k: calls.append("run")
+        ).start()
+        patch.object(
+            self.api, "_emit", side_effect=lambda addr, data: calls.append((addr, bytes(data)))
+        ).start()
+        self.api.run_basic_clear_loop()
+        self.assertEqual(calls, ["run", (0xD020, b"\x00\x00")])
+
     def test_run_basic_clear_loop_swallows_a_load_that_never_answers(self):
         patch.object(self.api, "flush").start()
         patch.object(self.api, "invalidate_cache").start()
