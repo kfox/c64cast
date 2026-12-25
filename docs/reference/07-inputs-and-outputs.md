@@ -92,9 +92,30 @@ The scene keeps the mode each time it comes round again, until c64cast exits or
 the configuration is reloaded. Other scenes keep theirs, and your configuration
 file is never changed.
 
-A `hires` or `mhires` picture in a video is sharper than a `petscii` one, so a
-video decodes the frames it already holds again at the finer size. A live stream
-cannot: for up to eight seconds it shows the coarse ones it has.
+A change of mode shows for a moment in some scenes:
+
+- **A video going to a finer mode.** A `hires` or `mhires` picture is sharper than
+  a `petscii` one, so a video decodes the frames it already holds again at the
+  finer size, usually within half a second. A live stream cannot: for up to
+  eight seconds it shows the coarse ones it has. While paused, a live stream's
+  picture, and the last frame of a clip, stay as coarse as they were.
+- **A video's sound on the 4-bit DAC.** Bitmap modes slow the DAC down, and
+  c64cast corrects the tempo for the mode on screen. About two seconds of sound
+  are already queued with the old correction, so going between a character mode
+  and a bitmap one plays those slightly fast or slow. The pitch does not change.
+- **Sound the REU feeds** (`[audio].use_reu_pump`). It stops while the picture is
+  blank and goes on from the same place. Other sound does not stop.
+
+What happens to a [palette fitted to the source](04-display-pipeline.md#choosing-the-sixteen--hardware_palette)
+depends on the machine:
+
+| Machine | After a change of mode |
+|---|---|
+| An Ultimate 64 or C64 Ultimate that can change its palette | A video whose palette follows its shots, the default, goes on doing so. Any other video, and the slide on screen, keep the colors they have, because loading new ones holds an Ultimate up for about half a second. The next slide gets its own as usual |
+| A C64 with a VIC-II Kawari | The same, although its palette loads in a few hundredths of a second. A mode that cannot change colors with the shots, such as `petscii`, gets one palette for the whole video, and going back to one that can brings the shots' palettes back |
+| Any other machine | Nothing. Its sixteen colors are fixed |
+
+If a mode cannot be set up, the scene goes on in the one it had.
 
 ### The On-C64 Menu
 
