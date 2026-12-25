@@ -3383,13 +3383,16 @@ class BuildSceneTempoScaleTest(unittest.TestCase):
 
     def test_sound_streamed_to_the_reu_follows_the_measured_drain(self):
         from c64cast.scenes import scenes
+        from c64cast.video.modes import MultiHiresDisplayMode
 
         cfg = self._dac_cfg()
         cfg.audio.use_reu_pump = True
         audio = SimpleNamespace(use_reu_pump=True, can_stream_to_reu=True, measured_drain=None)
-        for display in ("petscii", "mhires"):
-            with self.subTest(display=display):
+        for display, staged in (("petscii", False), ("mhires", False), ("mhires", True)):
+            with self.subTest(display=display, staged=staged):
                 scene = self._scene(cfg, display=display, audio=audio)
+                if staged:
+                    scene.display_mode = MultiHiresDisplayMode(use_reu_staged=True)
                 scene._take_tempo()
                 self.assertTrue(scene.streams_to_reu)
                 self.assertEqual(scene.tempo_scale, scenes.REU_STREAM_DRAIN)
@@ -3397,7 +3400,11 @@ class BuildSceneTempoScaleTest(unittest.TestCase):
                     tempo_scale=scene.tempo_scale, request_tempo_scale=mock.Mock()
                 )
                 scene.source = cast(Any, source)
-                for drain, asked in ((None, []), (0.977, []), (0.969, [mock.call(0.969)])):
+                for drain, asked in (
+                    (None, []),
+                    (0.977, []),
+                    (0.969, [mock.call(0.969, by_rate=staged)]),
+                ):
                     audio.measured_drain = drain
                     scene._follow_drain(20.0, 20.0)
                     self.assertEqual(source.request_tempo_scale.mock_calls, asked)

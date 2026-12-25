@@ -286,24 +286,29 @@ clocks the sampler correctly can set 6250000.
 
 ### The Bitmap-and-DAC Time Stretch
 
-Forcing the DAC path under a *bitmap* display mode makes everything play about
-12 % slow, at correct pitch. The audio worker shares one link with heavy bitmap
+Forcing the DAC path under a *bitmap* display mode makes everything play slow.
+With frames written straight to the C64 it is about 12 %, at correct pitch. The audio worker shares one link with heavy bitmap
 writes; under that load it is throttled, the ring under-fills, and the
 interrupt re-reads samples — which stretches time without changing pitch.
 Video, slaved to the audio clock, follows it down.
 
+With frames staged through the REU it is 1 to 5 %, and the sound is flat by the
+same amount: each REU copy makes the interrupt miss single ticks. c64cast
+resamples the sound there, which corrects the speed and the pitch together.
+
 The fix is to pre-compress the content by the inverse factor so the system's own
 stretch nets back to real time. `[audio].dac_bitmap_tempo_mhires` and
 `dac_bitmap_tempo_hires` hold the observed speed fractions. Left unset, they
-start from the values measured for the connected hardware: 0.88 and 0.89 on an
-NTSC Ultimate 64-II and on a TeensyROM writing unsliced, and 1.0 (no
+start from the values measured for the connected hardware. A scene staged
+through the REU on an Ultimate 64 starts from 0.952 and 0.962 on NTSC, 0.944
+and 0.947 on PAL. Otherwise they are 0.88 and 0.89 on an NTSC Ultimate 64-II and on a TeensyROM writing unsliced, and 1.0 (no
 compensation) on a TeensyROM+ whose firmware starts each DMA slice right after
 the sample player's store, which is what `[teensyrom].dma_slicing = "auto"`
 (the default) uses when the firmware has it: such a link costs the player no
 samples, so nothing stretches (a scene staged through the REU starts from
 0.992 there, since its REU copies still cost the player a few). With `dma_slicing = "on"`, a TeensyROM+ slicing
 without the lock at the default 32 bytes with a 40 µs gap starts from 0.97.
-Any other shape starts from the unsliced values, and so does a TeensyROM+
+A staged scene without the lock starts from 0.98. Any other shape starts from the unsliced values, and so does a TeensyROM+
 whose firmware is refusing sliced writes because the C64 is paused or REU
 emulation is running. A few seconds in, the scene measures how fast its audio
 is actually playing and follows that, because the slowdown also depends on how

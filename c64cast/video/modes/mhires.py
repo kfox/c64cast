@@ -23,6 +23,7 @@ from c64cast.video.flicker import (
 )
 from c64cast.video.modes_irq import (
     BANK_SWAP_IRQ_HANDLER_ADDR,
+    DD00_BANK_0,
     FRAME_TRACKER_ADDR,
     MHIRES_FRAME_TRACKER_LEN,
     bank_swap_chunk_size,
@@ -437,22 +438,15 @@ class MultiHiresDisplayMode(BitmapDisplayMode):
 
     def setup(self, api):
         super().setup(api)
-        # The double-buffer paths zero both VIC banks themselves below. border
-        # and bg0 are black on EVERY path, because a zeroed mhires bitmap is
-        # all-%00 → bg0: on the REU path the swap-tracker IRQ writes $D021 only
-        # on the first REAL swap (the ready flag starts zeroed — see
-        # install_bank_swap_irq), so this closes the gap until then.
-        single_buffer = not self.use_reu_staged and not self.double_buffer
-        if not single_buffer:
+        flips = self.use_reu_staged or self.double_buffer
+        if flips:
             self._quiesce_irqs_for_double_buffer(api)
         engage_bitmap_mode(
             api,
             d011="3b",
             d018=f"{D018_HIRES_PAGE_A:02X}",
             d016="18",
-            border=0x00,
-            bg0=0x00,
-            clear=single_buffer,
+            dd00=DD00_BANK_0 if flips else None,
         )
         self._reset_pick_state()
         if self.double_buffer:

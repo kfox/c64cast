@@ -1026,7 +1026,8 @@ class AudioCfg:
     # writes; the host-DMA servo reads the ring pointer biased under that load and
     # throttles the worker ~12%, so video (slaved to the drain clock) + audio play
     # ~1/value SLOW at CORRECT pitch. The fix pre-compresses the content in the time
-    # domain by 1/value (audio via atempo; video PTS x value). `hires_edges` scenes use
+    # domain by 1/value (audio via atempo; video PTS x value). REU-staged frames play
+    # slow and flat alike, so there the audio is resampled. `hires_edges` scenes use
     # dac_bitmap_tempo_hires. No effect on the off-bus sampler, the REU pump, or char
     # modes.
     #
@@ -1042,14 +1043,15 @@ class AudioCfg:
         metadata={
             "help": "Observed $D418-DAC playback-speed fraction on Hires / "
             "Hires-edges bitmap modes (measure via clock/wall). Content is "
-            "time-compressed by 1/value (pitch-preserving) so bitmap+DAC video "
-            "plays at real time. 1.0 = off. Host-DMA DAC path only — no effect "
-            "on the Ultimate Audio sampler or the REU pump. Unset = start from "
-            "the figure for the connected hardware, 0.89 (Ultimate 64-II NTSC, "
-            "and a TeensyROM writing unsliced), 0.97 (TeensyROM+ writing sliced "
-            "at the default slice shape) or 1.0 (TeensyROM+ with each slice "
-            "locked to the NMI sample store; 0.992 there when the scene's frames "
-            "are REU-staged), and, below 1.0, follow the speed "
+            "time-compressed by 1/value so bitmap+DAC video plays at real time, "
+            "at the right pitch. 1.0 = off. Host-DMA DAC path only — no effect on "
+            "the Ultimate Audio sampler or the REU pump. Unset = start from the figure for the "
+            "connected hardware. Frames staged through the REU: 0.962 (Ultimate 64 "
+            "NTSC), 0.947 (PAL), 0.992 (TeensyROM+ with each slice locked to the "
+            "NMI sample store) or 0.98 (TeensyROM+ without the lock). Frames over "
+            "host DMA: 0.89 (Ultimate 64-II NTSC, and a TeensyROM writing "
+            "unsliced), 0.97 (TeensyROM+ writing sliced at the default slice "
+            "shape) or 1.0 (TeensyROM+ locked). It then follows the speed "
             "measured while the scene plays; a set value stays fixed."
         },
     )
@@ -1058,15 +1060,16 @@ class AudioCfg:
         metadata={
             "help": "Observed $D418-DAC playback-speed fraction on MultiHires "
             "bitmap mode (measure via clock/wall). Content is time-compressed by "
-            "1/value (pitch-preserving) so bitmap+DAC video plays at real time. "
+            "1/value so bitmap+DAC video plays at real time, at the right pitch. "
             "1.0 = off. Host-DMA DAC path only — no effect on the Ultimate Audio "
             "sampler or the REU pump. Unset = start from the figure for the "
-            "connected hardware, 0.88 (Ultimate 64-II NTSC, and a TeensyROM "
-            "writing unsliced), 0.97 (TeensyROM+ writing sliced at the default "
-            "slice shape) or 1.0 (TeensyROM+ with each slice locked to the NMI "
-            "sample store; 0.992 there when the scene's frames are REU-staged), "
-            "and, below 1.0, follow the speed measured while the "
-            "scene plays; a set value stays fixed."
+            "connected hardware. Frames staged through the REU: 0.952 (Ultimate 64 "
+            "NTSC), 0.944 (PAL), 0.992 (TeensyROM+ with each slice locked to the "
+            "NMI sample store) or 0.98 (TeensyROM+ without the lock). Frames over "
+            "host DMA: 0.88 (Ultimate 64-II NTSC, and a TeensyROM writing "
+            "unsliced), 0.97 (TeensyROM+ writing sliced at the default slice "
+            "shape) or 1.0 (TeensyROM+ locked). It then follows the speed "
+            "measured while the scene plays; a set value stays fixed."
         },
     )
 

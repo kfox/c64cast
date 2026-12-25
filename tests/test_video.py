@@ -5079,7 +5079,7 @@ class TempoRetuneTest(unittest.TestCase):
         self.assertAlmostEqual(sum(a.size for a in sink) / 400_000, 0.6, delta=0.01)
 
     def _tone_through_the_rate_scaler(
-        self, scales: list[float], *, pitch: float | None = None
+        self, scales: list[float], *, by_rate: bool | None = None, pitch: float | None = None
     ) -> np.ndarray:
         import av
 
@@ -5095,7 +5095,7 @@ class TempoRetuneTest(unittest.TestCase):
         tone = (8000 * np.sin(2 * np.pi * 400 * t)).astype(np.int16)
         for i, scale in enumerate(scales):
             if i:
-                src.request_tempo_scale(scale)
+                src.request_tempo_scale(scale, by_rate=by_rate)
                 with self.assertLogs("c64cast.video.video", level="INFO"):
                     src._apply_pending_tempo()
             for start in range(0, tone.size, 1024):
@@ -5139,6 +5139,12 @@ class TempoRetuneTest(unittest.TestCase):
         self.assertAlmostEqual(out.size / (self.SR * 4), 0.98 + 0.9, delta=0.02)
         for part in (out[: self.SR], out[-self.SR :]):
             self.assertAlmostEqual(self._tone_hz(part) * 0.95, 400.0, delta=1.0)
+
+    def test_a_retune_can_change_between_resampling_and_atempo(self):
+        for by_rate, hz in ((False, 400.0), (True, 400.0 / 0.88)):
+            out = self._tone_through_the_rate_scaler([0.97, 0.88], by_rate=by_rate)
+            self.assertAlmostEqual(out.size / (self.SR * 4), 0.97 + 0.88, delta=0.02)
+            self.assertAlmostEqual(self._tone_hz(out[-self.SR :]), hz, delta=1.0)
 
     def test_a_retune_past_one_atempo_stage_is_refused(self):
         src = self._source([])
@@ -5290,9 +5296,11 @@ class _TempoStubSource(_StubSource):
         super().__init__(duration=100.0)
         self.tempo_scale = tempo_scale
         self.requests: list[float] = []
+        self.by_rate: bool | None = None
 
-    def request_tempo_scale(self, tempo_scale: float) -> None:
+    def request_tempo_scale(self, tempo_scale: float, *, by_rate: bool | None = None) -> None:
         self.requests.append(tempo_scale)
+        self.by_rate = by_rate
         self.tempo_scale = tempo_scale
 
 
@@ -5307,11 +5315,11 @@ class _UnderrunStubAudio:
         return {"full_underruns": self.underruns, "partial_underruns": 0}
 
 
-def _link_tempo_scene(link_tempo: float) -> VideoScene:
+def _link_tempo_scene(link_tempo: float, *, lowers_pitch: bool = False) -> VideoScene:
     """A video with an unset tempo, with DAC audio over a link whose bitmap
     tempo is `link_tempo`."""
     api = mock_backend()
-    api.dac_pacing.return_value = DacPacing(DEFAULT_DAC_SAMPLE_RATE, link_tempo)
+    api.dac_pacing.return_value = DacPacing(DEFAULT_DAC_SAMPLE_RATE, link_tempo, lowers_pitch)
     audio = mock.MagicMock(can_stream_to_reu=False)
     audio.effective_rate = DEFAULT_DAC_SAMPLE_RATE
     return VideoScene(
@@ -5366,6 +5374,29 @@ class FollowDrainTest(unittest.TestCase):
         self.assertTrue(source.requests)
         self.assertAlmostEqual(source.requests[-1], 0.79, places=3)
 
+    def test_a_retune_compensates_the_way_the_link_writes_now(self):
+        scene, source = self._scene()
+        pacing = cast(Any, scene.api).dac_pacing
+        for start, lowers_pitch, drain in ((100.0, True, 0.95), (120.0, False, 0.88)):
+            pacing.return_value = DacPacing(DEFAULT_DAC_SAMPLE_RATE, 0.97, lowers_pitch)
+            scene._drain_marks.clear()
+            self._play(scene, drain, start + 12.0)
+            self.assertIs(source.by_rate, lowers_pitch)
+
+    def test_only_dmcm_keeps_its_pitch_where_single_ticks_are_lost(self):
+        # Its short copies leave most of the sound at full pitch; resampled for
+        # the average, a 1000 Hz tone sat at 1032 Hz.
+        for mode, by_rate in (("mhires", True), ("hires", True), ("dmcm", False)):
+            with self.subTest(mode=mode):
+                scene, source = self._scene()
+                cast(Any, scene).display_mode = mock.MagicMock()
+                cast(Any, scene.display_mode).name = mode
+                cast(Any, scene.api).dac_pacing.return_value = DacPacing(
+                    DEFAULT_DAC_SAMPLE_RATE, 0.96, True
+                )
+                self._play(scene, 0.95, 112.0)
+                self.assertIs(source.by_rate, by_rate)
+
     def test_the_next_run_starts_from_the_drain_followed(self):
         scene, _ = self._scene()
         self._play(scene, 0.79, 112.0)
@@ -5395,6 +5426,18 @@ class FollowDrainTest(unittest.TestCase):
         self.assertEqual(kwargs["tempo_scale"], 0.79)
         # So a run opened at a followed 1.0 still has a graph to retune.
         self.assertIs(kwargs["tempo_follow"], True)
+
+    def test_the_sound_is_resampled_only_where_the_link_lowers_its_pitch(self):
+        for lowers_pitch in (True, False):
+            with (
+                mock.patch("c64cast.scenes.scenes.ensure_pyav", return_value=True),
+                mock.patch("c64cast.scenes.scenes.AVFileSource") as source_cls,
+            ):
+                source_cls.return_value.a_stream = None
+                scene = _link_tempo_scene(0.95, lowers_pitch=lowers_pitch)
+                scene.setup()
+                scene.teardown()
+            self.assertIs(source_cls.call_args.kwargs["tempo_by_rate"], lowers_pitch)
 
     def test_a_scene_the_link_starts_at_full_speed_follows_a_slower_drain(self):
         # A TeensyROM+ whose slices are locked to the sample store starts at

@@ -1140,15 +1140,20 @@ class LockedSlicingBackendTest(unittest.TestCase):
             pacing = b.dac_pacing(bitmap=True, multicolor=multicolor, staged=True)
             self.assertEqual(pacing.sample_rate, DEFAULT_DAC_SAMPLE_RATE, multicolor)
             self.assertLess(pacing.bitmap_tempo, 1.0, multicolor)
+            self.assertTrue(pacing.lowers_pitch, multicolor)
 
-    def test_a_staged_bitmap_scene_without_the_lock_paces_as_unstaged(self):
+    def test_a_staged_bitmap_scene_without_the_lock_keeps_its_own_tempo(self):
         for mode, lock in (("auto", False), ("on", True)):
             b, _ = self._backend(mode, lock=lock)
-            self.assertEqual(
-                b.dac_pacing(bitmap=True, multicolor=True, staged=True),
-                b.dac_pacing(bitmap=True, multicolor=True),
-                mode,
-            )
+            pacing = b.dac_pacing(bitmap=True, multicolor=True, staged=True)
+            self.assertEqual(pacing.bitmap_tempo, 0.98, mode)
+            self.assertTrue(pacing.lowers_pitch, mode)
+
+    def test_only_sliced_host_writes_lower_the_pitch(self):
+        for mode, lowers in (("on", True), ("off", False)):
+            b, _ = self._backend(mode, lock=False)
+            pacing = b.dac_pacing(bitmap=True, multicolor=True)
+            self.assertEqual(pacing.lowers_pitch, lowers, mode)
 
     def test_bitmap_rate_is_the_default_without_the_lock(self):
         for mode, lock in (("auto", False), ("on", True)):

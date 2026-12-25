@@ -2683,9 +2683,8 @@ def _video_tempo_scale(cfg: Config, mode: DisplayMode, *, dac_audio: bool) -> fl
     """Bitmap + ``$D418``-DAC tempo compensation factor (1.0 = none), or None
     for the link's figure, which VideoScene takes at setup.
 
-    On the host-DMA 4-bit DAC path over a bitmap mode, heavy REU bank-swap
-    bitmap writes bias the audio servo and time-stretch playback ~1/s SLOW at
-    correct pitch. Pre-compress the content by 1/s (audio time-compress +
+    On the host-DMA 4-bit DAC path over a bitmap mode, the frame writes and
+    REU copies play the content ~1/s SLOW. Pre-compress it by 1/s (audio +
     video PTS × s) so it nets to real time. Gated OFF (1.0) for the off-bus
     sampler, char modes, and muted scenes — none of which stretch
     (``dac_audio`` False covers sampler and muted). A soundtrack streamed

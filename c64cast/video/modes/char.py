@@ -45,15 +45,14 @@ class CharDisplayMode(DisplayMode):
         return out
 
 
-def clear_char_screen(api: C64Backend, screen_code: int = 0x20) -> None:
-    """Zero screen RAM ($0400) to `screen_code` + color RAM ($D800) to black.
+def clear_char_screen(api: C64Backend) -> None:
+    """Black out $D020/$D021 and color RAM, then zero screen RAM ($0400).
 
-    The char-mode sibling of ``engage_bitmap_mode``'s clear step: called
-    BEFORE a char mode's ``$D011``/``$D020``/``$D021`` bring-up pokes so a
-    scene switch (especially away from a bitmap scene, whose screen RAM holds
-    packed nibble colors rather than glyph codes) never reveals stale
-    ``$0400``/``$D800`` content as garbled characters. ``screen_code`` defaults
-    to PETSCII space (invisible regardless of color); MCM passes 0x00, whose
-    2-bit sub-cell code selects bg slot 0 for every pixel."""
-    api.write_memory_file(f"{SCREEN.RAM:04X}", bytes([screen_code]) * SCREEN.N_CELLS)
+    The char-mode sibling of ``engage_bitmap_mode``'s clear step, called before
+    any other display write. A bitmap scene may still be on screen: its colors in
+    $0400 would show as garbled characters once $D011 selects text, and a
+    space's $20 would draw its picture in red until then. Zero is black in a
+    bitmap, and black on black as text."""
+    api.write_regs("d020", 0x00, 0x00)
     api.write_memory_file(f"{SCREEN.COLOR_RAM:04X}", bytes(SCREEN.N_CELLS))
+    api.write_memory_file(f"{SCREEN.RAM:04X}", bytes(SCREEN.N_CELLS))

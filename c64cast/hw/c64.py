@@ -115,7 +115,11 @@ class CIA1:
     JOY_MASK: Final = 0x1F  # low 5 bits = the four directions + fire
     TIMER_A_LO: Final = 0xDC04
     TIMER_A_HI: Final = 0xDC05
+    TIMER_B_LO: Final = 0xDC06
     ICR: Final = 0xDC0D
+    CRB: Final = 0xDC0F
+    CRB_STOP: Final = 0x08  # the kernal's reset value: stopped, one-shot
+    CRB_COUNT_TIMER_A: Final = 0x51  # start | force load | count Timer A underflows
     # ICR control words: bit 7 = 0 clears the mask bits set in 0-6, so $7F
     # masks every source; bit 7 = 1 sets them, so $81 re-arms Timer A only.
     # Masking stops the IRQ, not the underflow flag: it still latches, and the

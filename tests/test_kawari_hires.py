@@ -203,17 +203,26 @@ class SetupTest(unittest.TestCase):
         machine.ram[0xD018] = 0x18
         machine.ram[0xD011] = 0x3B
         machine.ram[0x0400 : 0x0400 + 1000] = b"\x51" * 1000
-        shown: list[tuple[int, bytes]] = []
+        machine.ram[0xD800 : 0xD800 + 1000] = b"\x01" * 1000
+        machine.ram[0xD021] = 0x06
+        shown: list[tuple[int, int, bytes, bytes]] = []
         write = machine.write_memory
 
         def record(address: str, data_hex: str) -> None:
             if int(address, 16) == 0xD011:
-                shown.append((machine.ram[0xD018], bytes(machine.ram[0x0400:0x07E8])))
+                shown.append(
+                    (
+                        machine.ram[0xD018],
+                        machine.ram[0xD021],
+                        bytes(machine.ram[0x0400:0x07E8]),
+                        bytes(machine.ram[0xD800:0xDBE8]),
+                    )
+                )
             write(address, data_hex)
 
         with mock.patch.object(machine, "write_memory", record):
             _set_up(machine)
-        self.assertEqual(shown, [(0x14, b"\x20" * 1000)])
+        self.assertEqual(shown, [(0x14, 0, bytes(1000), bytes(1000))])
 
     def test_shows_a_black_160x200_picture(self):
         machine = _Machine()

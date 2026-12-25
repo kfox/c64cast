@@ -25,6 +25,7 @@ from c64cast.video.modes_irq import (
     BANK_SWAP_IRQ_HANDLER_ADDR,
     BORDER_SHOWN_ADDR,
     BORDER_STALE,
+    DD00_BANK_0,
     FRAME_TRACKER_ADDR,
     bank_swap_irq_handler,
     push_bitmap_via_reu,
@@ -252,21 +253,15 @@ class HiresDisplayMode(BitmapDisplayMode):
 
     def setup(self, api):
         super().setup(api)
-        # The double-buffer paths zero both VIC banks themselves below, so they
-        # take only the register pokes. border=0x00 covers the window between
-        # here and the first push(); hires ignores $D021, so bg0=0x00 just keeps
-        # the register off the previous scene's value.
-        single_buffer = not self.use_reu_staged and not self.double_buffer
-        if not single_buffer:
+        flips = self.use_reu_staged or self.double_buffer
+        if flips:
             self._quiesce_irqs_for_double_buffer(api)
         engage_bitmap_mode(
             api,
             d011="3b",
             d018=f"{D018_HIRES_PAGE_A:02X}",
             d016="08",
-            border=0x00,
-            bg0=0x00,
-            clear=single_buffer,
+            dd00=DD00_BANK_0 if flips else None,
         )
         self._last_fg = None
         self._last_bg_index = None

@@ -118,8 +118,10 @@ not OFF, since it scales every source. `c64cast --doctor` reports the sampler's 
 ## Forced-DAC bitmap video plays ≈12% slow (tempo compensation)
 
 Force `[audio].backend = "dac"` on a **bitmap** display mode (hires / hires_edges
-/ mhires) — or run the always-DAC TeensyROM+ — and video+audio play **≈12% slow
-at correct pitch**. The default U64 video path (the off-bus sampler above) and
+/ mhires) — or run the always-DAC TeensyROM+ — and, uncorrected, video+audio
+play slow: **≈12% at correct pitch** with frames written over host DMA, or
+**1–5% and flat by the same amount** with frames staged through the REU. c64cast
+corrects both; this is how. The default U64 video path (the off-bus sampler above) and
 the char modes (petscii/mcm) are unaffected.
 
 Cause: video is slaved to the audio **drain clock** (`AudioStreamer.
@@ -135,11 +137,18 @@ per-sample rate. No host-side servo tuning fixes both speed *and* smoothness
 confirmed by ear). With `[audio].use_reu_pump` on, a video's sound goes
 through the REU pump instead, which c64cast keeps at the right speed and pitch.
 
+With REU-staged frames the copies instead cost the NMI player single ticks, so
+the sound slows and drops in pitch together (a 1000 Hz tone plays at about
+952 Hz on an Ultimate 64). There c64cast resamples the sound, which corrects
+both. The rest of this section is the host-DMA case.
+
 Fix: because the stretch is pitch-preserving, **pre-compress the content in the
 time domain by the inverse factor** so it nets to real time. `[audio].
 dac_bitmap_tempo_hires` / `dac_bitmap_tempo_mhires` drive it. Unset (the
 default), each resolves to the speed fraction `s` measured for the connected
-hardware: **0.89 hires / 0.88 mhires** on a U64-II NTSC and on a TeensyROM
+hardware. With REU-staged frames: **0.962 hires / 0.952 mhires** on an NTSC
+Ultimate 64, **0.947 / 0.944** on a PAL one, and **0.98** on a TeensyROM+ whose
+writes are not locked to the sample store. With host-DMA frames: **0.89 hires / 0.88 mhires** on a U64-II NTSC and on a TeensyROM
 writing unsliced, **1.0** (no compensation) on a TeensyROM+ whose writes are locked to the sample store (**0.992** there for a scene whose frames are REU-staged), **0.97** on one slicing without the lock at the default slice shape, and from a few seconds in the scene follows the `s` it measures (clock/wall) unless the field is set: for the gated bitmap+DAC path,
 `AVFileSource` time-compresses the audio pitch-preserving by `1/s` via an
 `atempo` filter graph and stamps each rebased video PTS `c` (seconds on the content timeline: the file position, less `start_s` for the initial pass) at `offset + c × s` (`offset` 0 until a retune). The existing
@@ -482,7 +491,7 @@ The *buffered* path (`asid_buffered_player`, default `auto`) fixes this on the
 U64 by moving frame consumption onto the C64. The host serializes each frame
 into a fixed-size slot and REUWRITEs it (bus-clean) into a REU ring ahead of a
 **computed** read head; a 6502 player fired by CIA #1 Timer A at the ASID
-cadence pops one slot per tick and applies the writes honoring the `0x30`
+cadence plays the slots due and applies the writes honoring the `0x30`
 write-order + inter-write waits — no frames dropped, decoupled from host jitter.
 It is the open-loop producer-ahead-of-read-head pattern the FPGA sampler uses
 (the C64 crystal is exact, so no servo and **no C64→host reads during
@@ -504,9 +513,9 @@ never blanked). A buffered run folds the ASID ring into the REU auto-provisioner
 
 * **Frame-fit ceiling.** The handler's per-frame cost (per-op overhead + `0x30`
   waits, summed across all chips) must fit the frame period, and an overrun does
-  not queue politely — the CIA fires again before the handler returns, so the
-  6510 stays inside the ASID IRQ and the kernal tail (jiffy clock, `SCNKEY`)
-  stops until the stream lets up or the scene tears down. The wire-supplied half
+  not queue politely — another frame is due before the handler finishes one, so
+  the 6510 spends its time in the ASID IRQ, the sound falls behind, and the
+  kernal tail (jiffy clock, `SCNKEY`) runs only once every eight frames. The wire-supplied half
   of that cost is **bounded**: a `0x30` recipe caps at 28 pairs with each
   register named once (so one chip's frame can never serialize past
   `MAX_OPS_PER_CHIP`, and a slot that still has to truncate logs it), and the

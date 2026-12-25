@@ -1449,15 +1449,15 @@ class UnansweredLimitTest(unittest.TestCase):
     def test_a_flush_behind_a_slow_server_is_answered_in_time(self):
         server = _LoopbackDMAServer(idle_close_s=None, write_s=0.01)
         self.addCleanup(server.stop)
-        c = SocketDMAClient("127.0.0.1", port=server.port, io_timeout=0.5)
+        c = SocketDMAClient("127.0.0.1", port=server.port, io_timeout=1.5)
         self.addCleanup(c.close)
         with self.assertLogs("c64cast.hw.socket_dma", level="INFO"):
             c.connect()
-        c.max_unanswered_segments = 12
-        for i in range(120):
+        c.max_unanswered_segments = 4
+        for i in range(240):
             c.dmawrite(0x4000 + i, b"\x08" * 128)
         c.flush()
-        self.assertEqual(len(server.writes), 120)
+        self.assertEqual(len(server.writes), 240)
         self.assertEqual(server.accepted, 1)
 
     def test_small_writes_wait_for_an_answer_every_limit_segments(self):

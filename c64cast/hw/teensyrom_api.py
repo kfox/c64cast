@@ -91,7 +91,7 @@ SPANS_REFUSED_BACKOFF_MIN_S = 1.0
 SPANS_REFUSED_BACKOFF_MAX_S = 16.0
 
 # The only slice shape the sliced tempo was measured at (the config default),
-# and what it measured; see dac_bitmap_tempo.
+# and what it measured; see dac_pacing.
 _SLICED_TEMPO_SHAPE = (32, 40)
 _SLICED_TEMPO = 0.97
 # Locked slices lose no NMI ticks, so the ring drains in real time (measured NTSC
@@ -102,6 +102,9 @@ _LOCKED_TEMPO = 1.0
 # frame rate. The NMI player still loses a few ticks to the REU copies
 # (measured NTSC clock/wall: 0.9923 MultiHires, 0.9921 Hires).
 _STAGED_LOCKED_TEMPO = 0.992
+# The same with the audio ring written in WriteC64Mem halts (measured NTSC
+# clock/wall: 0.982 MultiHires).
+_STAGED_UNLOCKED_TEMPO = 0.98
 
 # A locked slice halts the 6510 for its bytes plus the firmware's assert,
 # re-align and release cycles. Below the floor a slice no longer pays for its
@@ -372,15 +375,17 @@ class TeensyROMBackend(_SidPlayerMixin, _StubRunnerBackend):
             return unsliced
         if self._writes_locked():
             if staged:
-                return DacPacing(DEFAULT_DAC_SAMPLE_RATE, _STAGED_LOCKED_TEMPO)
+                return DacPacing(DEFAULT_DAC_SAMPLE_RATE, _STAGED_LOCKED_TEMPO, lowers_pitch=True)
             return DacPacing(LOCKED_BITMAP_DAC_SAMPLE_RATE, _LOCKED_TEMPO)
+        if staged:
+            return DacPacing(DEFAULT_DAC_SAMPLE_RATE, _STAGED_UNLOCKED_TEMPO, lowers_pitch=True)
         # Unlocked sliced writes lose ~3.5x fewer NMI ticks, so the ring drains
         # nearer real time (measured NTSC at 32 B / 40 us: 0.972 MultiHires,
         # 0.974 Hires). Any other shape, slice 0 (one 1 KiB halt per command)
         # and a held bus (writes go on WriteC64Mem) get the measured unsliced
         # figure rather than a guess between the two.
         if self._slice_unlocked and self._spans == _SLICED_TEMPO_SHAPE and not self._spans_held:
-            return replace(unsliced, bitmap_tempo=_SLICED_TEMPO)
+            return replace(unsliced, bitmap_tempo=_SLICED_TEMPO, lowers_pitch=True)
         return unsliced
 
     def _writes_locked(self) -> bool:

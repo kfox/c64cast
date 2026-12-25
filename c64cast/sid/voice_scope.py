@@ -546,8 +546,6 @@ class VoiceScopeRenderer:
             bitmap_base=self._bitmap_base,
             screen_base=self._screen_base,
             dd00=self._dd00,
-            border=0x00,
-            bg0=0x00,
             clear_region_ids=(RegionID.WAVE_BITMAP, RegionID.WAVE_SCREEN_CLEAR),
         )
         self._held_regions = {}
