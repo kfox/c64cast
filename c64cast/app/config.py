@@ -1677,8 +1677,8 @@ class SceneCfg:
     midi_filter_cutoff: int = field(
         default=2047,
         metadata={
-            "help": "SID filter cutoff (0..2047); all voices are routed through "
-            "the filter. Default open (neutral lowpass); swept live by CC74.",
+            "help": "SID filter cutoff (0..2047), for all voices. Default open, "
+            "which bypasses a lowpass with no resonance; swept live by CC74.",
             "applies_to": ("midi",),
         },
     )

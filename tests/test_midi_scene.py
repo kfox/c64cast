@@ -331,8 +331,12 @@ class ControlChangeTests(_MidiTestCase):
         scene, api = _make_scene()  # default filter_mode = lowpass (1)
         scene._control_change(7, 127)
         self.assertEqual(scene.master_volume, 15)
-        # $D418 = (filter mode << 4) | volume — CC7 preserves the mode nibble.
-        self.assertEqual(api.memories["D418"], f"{(0x1 << 4) | 15:02X}")
+        self.assertEqual(api.memories["D418"], "0F")
+
+    def test_cc7_preserves_the_mode_nibble_of_an_engaged_filter(self):
+        scene, api = _make_scene(filter_cutoff=1024)
+        scene._control_change(7, 127)
+        self.assertEqual(api.memories["D418"], "1F")
 
     def test_cc1_modwheel_sweeps_pulse_width_on_all_voices(self):
         scene, api = _make_scene()
@@ -361,7 +365,28 @@ class ControlChangeTests(_MidiTestCase):
         scene._control_change(74, 127)
         expected_fc = (127 << 4) & 0x07FF
         self.assertEqual(scene.filter_cutoff, expected_fc)
-        self.assertEqual(api.regs["D415"], (expected_fc & 0x07, (expected_fc >> 3) & 0xFF))
+        self.assertEqual(api.regs["D415"][:2], (expected_fc & 0x07, (expected_fc >> 3) & 0xFF))
+
+    def test_cc74_engages_the_filter_below_open_and_bypasses_it_at_open(self):
+        scene, api = _make_scene()
+        for value, route_and_mode_vol in ((126, (0x07, 0x1F)), (127, (0x00, 0x0F))):
+            with self.subTest(value=value):
+                scene._control_change(74, value)
+                self.assertEqual(api.regs["D415"][2:], route_and_mode_vol)
+
+    def test_cc74_at_maximum_reads_open(self):
+        scene, _ = _make_scene()
+        for value, shown in ((126, "CUT 2016"), (127, "CUT OPEN")):
+            with self.subTest(value=value):
+                scene._control_change(74, value)
+                self.assertIn(shown, scene._build_meta_line())
+
+    def test_open_bandpass_and_highpass_stay_engaged(self):
+        for mode, nibble in (("bandpass", 0x2), ("highpass", 0x4)):
+            with self.subTest(mode=mode):
+                scene, api = _make_scene(filter_mode=mode)
+                scene._write_filter()
+                self.assertEqual(api.regs["D415"][2:], (0x07, (nibble << 4) | 15))
 
     def test_unmapped_cc_is_ignored(self):
         scene, api = _make_scene()
@@ -374,7 +399,7 @@ class ControlChangeTests(_MidiTestCase):
         scene._control_change(midi_scene._CC_RESONANCE, 127)
         self.assertEqual(scene.filter_resonance, 15)
         # $D417 = (resonance << 4) | 0x07 (all 3 voices routed to the filter).
-        self.assertEqual(api.memories["D417"], f"{(15 << 4) | 0x07:02X}")
+        self.assertEqual(api.regs["D415"][2:], ((15 << 4) | 0x07, 0x1F))
 
     def test_cc73_72_75_set_adsr(self):
         scene, api = _make_scene(adsr=(0, 8, 12, 8))
@@ -525,8 +550,7 @@ class HandleMsgDispatchTests(_MidiTestCase):
     def test_control_change_message_routes(self):
         scene, api = _make_scene()
         scene._handle_msg(mido.Message("control_change", control=7, value=0))
-        # vol 0 + lowpass mode (1) → high nibble 1, low nibble 0.
-        self.assertEqual(api.memories["D418"], f"{(0x1 << 4) | 0:02X}")
+        self.assertEqual(api.memories["D418"], "00")
 
 
 class PerVoiceWaveformTests(_MidiTestCase):
@@ -1359,11 +1383,9 @@ class LifecycleTests(_MidiTestCase):
         ):
             scene.setup()
         try:
-            # Global SID program: all 3 voices routed to the filter (low 3
-            # bits of $D417) so the cutoff/resonance CCs are audible; master
-            # vol + lowpass mode in $D418.
-            self.assertEqual(api.memories["D417"], "07")
-            self.assertEqual(api.memories["D418"], f"{(0x1 << 4) | 15:02X}")
+            # Global SID program: the open lowpass is bypassed, so $D417 routes
+            # no voice and $D418 carries only the master volume.
+            self.assertEqual(api.regs["D415"], (0x07, 0xFF, 0x00, 0x0F))
             # Per-voice pre-program ran (pw + waveform, gate off) for all 3.
             for base in ("D402", "D409", "D410"):
                 self.assertIn(base, api.regs)
@@ -1387,7 +1409,7 @@ class LifecycleTests(_MidiTestCase):
             scene.setup()
         self.addCleanup(scene.teardown)
 
-        volume_at = next(i for i, op in enumerate(api.ops) if op[:2] == ("write_memory", "D418"))
+        volume_at = next(i for i, op in enumerate(api.ops) if op[:2] == ("write_regs", "D415"))
         before = api.ops[:volume_at]
         sleeps = [i for i, op in enumerate(before) if op[0] == "sleep"]
         self.assertTrue(sleeps, "no envelope drain before $D418")
