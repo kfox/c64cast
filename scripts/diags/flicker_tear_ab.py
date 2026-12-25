@@ -338,6 +338,7 @@ host_palette = "{HOST_PALETTE}"
 [color]
 dither = "none"
 flicker_tolerance = "{"clean" if flicker else "off"}"
+hardware_palette = "off"
 flicker_max_luma_delta = 0.075
 
 [video]
