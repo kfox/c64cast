@@ -111,14 +111,15 @@ class Framebuffer:
 
     def __init__(self, charset_path: str | None = None):
         self.ram = bytearray(0x10000)
-        # Post-reset VIC and color-RAM state, so the mirror agrees with the C64
-        # about the screen nothing has written to yet.
+        # The state `run_basic_clear_loop` leaves, so the mirror agrees with the
+        # C64 about the screen nothing has painted yet.
         self.ram[VIC.D011_CONTROL_1] = 0x1B
         self.ram[VIC.D016_CONTROL_2] = 0x08
         self.ram[VIC.D018_MEMORY] = 0x14
-        self.ram[VIC.D020_BORDER] = 14  # light blue
-        self.ram[VIC.D021_BG0] = 6  # blue
+        self.ram[VIC.D020_BORDER] = 0
+        self.ram[VIC.D021_BG0] = 0
         for i in range(SCREEN.N_CELLS):
+            self.ram[SCREEN.RAM + i] = SCREEN.SC_SPACE
             self.ram[SCREEN.COLOR_RAM + i] = 14
         self._staged = bytearray(REU_VIDEO_TOP + 1 - REU_VIDEO_SCREEN_BASE)
         self._lock = threading.Lock()

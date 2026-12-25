@@ -779,6 +779,7 @@ class TeensyROMBackend(_SidPlayerMixin, _StubRunnerBackend):
             self._settle_after_launch()
             self._ensure_clear_loop_running(BASIC_CLEAR_LOOP_PRG)
             self._clear_screen()
+            self._blacken_border_and_background()
             self.invalidate_cache()
 
     def _clear_screen(self) -> None:
@@ -882,6 +883,7 @@ class TeensyROMBackend(_SidPlayerMixin, _StubRunnerBackend):
             # screen, after the settle so the loader's print lands first.
             self._settle_after_launch()
             self._clear_screen()
+            self._blacken_border_and_background()
             self.invalidate_cache()
 
     def _upload_and_launch_retry(self, prg: bytes, dest: str, label: str) -> bool:

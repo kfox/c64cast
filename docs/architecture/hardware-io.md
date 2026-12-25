@@ -273,6 +273,12 @@ Two smaller decisions. **Loss is not repaired**: a frame missing a packet is dro
 
 After `api.reset()`, `api.run_basic_clear_loop()` runs a 25-byte tokenized BASIC PRG (`10 PRINT CHR$(147) : 20 GOTO 20`) over DMARUN (below). `PRINT CHR$(147)` wipes the BASIC READY banner and homes the cursor; the infinite `GOTO 20` keeps BASIC out of the editor's direct-input mode so the kernal cursor-blink IRQ stays naturally suppressed. Audio bring-up still just uploads the NMI routine and starts the CIA #2 timer; the NMI fires regardless of what the BASIC loop is doing.
 
+### The screen is black from the first write on
+
+`session._fade_to_black` is the first thing a stack build does to the machine: it reads the border, background and color RAM back and steps them to black through `build_fade_lut`, or writes only the border and background black, at once, where the link can't read. It runs before provisioning, which takes a second or more, and the black then holds through most of the reset after it, because the KERNAL sets the VIC colors late in its boot. It is not part of `_open_stack`, which writes nothing to the machine so that a run that can't start leaves it alone. A build that fails after the fade resets the machine rather than leave it black.
+
+Each backend's `run_basic_clear_loop` then writes `$D020/$D021` black again once the program runs, because its launch boots BASIC a second time. On the Ultimate that boot shows the KERNAL's blue for about 1.6 s (measured on a C64 Ultimate over HDMI): it happens inside DMARUN, which holds the DMA link until BASIC has started the program. The write comes from the host, not from a `POKE` in the program, so it is ordered before the first scene's own colors.
+
 ### PRG kicks go over DMARUN, not `run_prg`
 
 Every PRG the Ultimate backend starts — the clear loop, the SID player's `SYS` stub, the character-ROM dump's stub, a `launcher` scene's `.prg` — goes through `Ultimate64API._run_prg`, which sends the DMA socket's DMARUN (`0xFF02`) with the PRG as its payload and then waits on an IDENTIFY. The firmware runs the load inside the socket's command loop (`SubsysCommand::execute`, the same `C64_Subsys::dma_load` the REST runner calls), so the IDENTIFY is answered only once BASIC has started the program — the same point the REST `run_prg` POST returned at. That wait outlasts an ordinary round trip, so `SocketDMAClient.dmarun` takes the caller's timeout for the reply instead of `io_timeout`.

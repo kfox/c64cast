@@ -2227,7 +2227,8 @@ class Ultimate64API(_SidPlayerMixin, _StubRunnerBackend):
         `GOTO 20` loop keeps BASIC out of the editor's direct-input mode
         so the kernal cursor blink stays suppressed for free. Call right
         after `reset()` so the BASIC READY banner is wiped before the
-        first scene paints.
+        first scene paints. The border and background are set to black once
+        the program runs, because its launch boots BASIC into the KERNAL's blue.
         """
         self.flush()
         self.invalidate_cache()
@@ -2235,6 +2236,8 @@ class Ultimate64API(_SidPlayerMixin, _StubRunnerBackend):
             self._run_prg(BASIC_CLEAR_LOOP_PRG, timeout=timeout)
         except RuntimeError as e:
             log.warning("%s (clear loop)", e)
+            return
+        self._blacken_border_and_background()
 
     def launch_program(self, path: str, timeout: float = 10.0) -> None:
         """Upload and run a C64 program on the real machine.

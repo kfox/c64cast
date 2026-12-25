@@ -153,6 +153,13 @@ class FrameDeliveryTest(unittest.TestCase):
 
 
 class FramebufferTest(unittest.TestCase):
+    def test_a_screen_nothing_has_painted_is_black_like_the_machines(self):
+        from c64cast.video.framebuffer import Framebuffer
+
+        fb = Framebuffer()
+        fb.charset = b"\xff" * 8 * 0x20 + bytes(8 * 0xE0)  # only codes below space draw
+        self.assertFalse(fb.render().any())
+
     def test_shadows_writes(self):
         from c64cast.video.framebuffer import Framebuffer
 
