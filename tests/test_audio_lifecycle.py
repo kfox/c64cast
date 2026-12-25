@@ -3412,7 +3412,7 @@ class EncodeBackpressureTest(unittest.TestCase):
 
 class EncodeDacTest(unittest.TestCase):
     def test_explicit_rng_dither_is_reproducible(self):
-        # The offline pre-encode path passes a seeded Generator; same seed →
+        # Same seed →
         # identical codes (exercises the rng-provided dither branch).
         floats = np.linspace(-0.9, 0.9, 64, dtype=np.float32)
         a = encode_floats_to_dac(floats, dither=True, rng=np.random.default_rng(7))
@@ -4612,7 +4612,7 @@ class LifecycleTest(unittest.TestCase):
         s = _make_worker_streamer()
         orphan = s._worker_generation
         s.stop()
-        s.running = True  # what start_listen / start_for_reu_staged do
+        s.running = True  # what start_listen / start_for_reu_stream do
         t = threading.Thread(target=s._worker, args=(orphan,), daemon=True)
         t.start()
         try:
@@ -4863,14 +4863,6 @@ class LifecycleTest(unittest.TestCase):
         s = _make()
         s.sample_rate = 0
         self.assertEqual(s.position_seconds(), 0.0)
-
-    def test_position_seconds_reu_pump_clamped(self):
-        s = _make()
-        s._reu_pump_armed = True
-        s._reu_pump_total_samples = 8000  # 1.0 s of source
-        s._reu_pump_start_time = time.monotonic() - 100.0  # long past
-        # Clamped to total source length, not the 100 s of wall clock.
-        self.assertAlmostEqual(s.position_seconds(), 1.0, places=2)
 
     def test_reset_position(self):
         s = _make()
@@ -5180,7 +5172,7 @@ class StopWorkerJoinTest(unittest.TestCase):
             ):
                 s.stop()
             self.assertTrue(any("did not exit within" in m for m in cm.output), cm.output)
-            s.running = True  # what start_for_reu_staged and start_listen do
+            s.running = True  # what start_for_reu_stream and start_listen do
             release.set()
             t.join(timeout=2.0)
             self.assertFalse(t.is_alive(), "orphan kept running under the next start")

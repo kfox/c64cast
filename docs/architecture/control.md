@@ -498,8 +498,6 @@ A **latching** button sends 127 on one press and 0 on the next, with nothing on 
 
 **Duplicated vocabulary, pinned by a test.** `config.py` keeps its own copy — `_MIDI_ACTION_CHOICES` / `_MIDI_CC_TYPE_CHOICES` / `_MIDI_MMC_COMMAND_CHOICES`, validated in `scene_factory.validate_midi_control_cfg`. The duplication is deliberate, on the same "config stays import-light" rationale as the existing `_parse_cc_map` split, and `tests/test_midi_control.py::MidiActionChoicesDriftTest` pins the two copies together.
 
-**Side effect.** Mapping any `transport.*` action in `[midi_control].cc_map` forces `[audio].use_reu_pump` off process-wide via `cli._coerce_reu_for_transport` — see the [`scenes.py` transport note](scenes.md#videoscenes-transport-surface-midi-live-tune-phase-2) for why.
-
 **No new defaults.** Neither `transport.record` nor `loop_slot` ships a MIDI default; both are fully opt-in via an explicit `cc_map`. `_DEFAULT_MIDI_CC_MAP` likewise carries zero MMC entries: a default that fires Record or Stop on an unmapped controller is a worse failure than one that does nothing.
 
 #### The `LIVE_PARAMS` registry

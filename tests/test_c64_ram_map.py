@@ -125,13 +125,9 @@ _REGIONS: tuple[Region, ...] = (
     ),
     Region(
         "reu_pump",
-        "IRQ entry (every variant)",
+        "IRQ entry",
         ah.REU_PUMP_HANDLER_ADDR,
-        _longest(
-            ah.REU_IRQ_HANDLER,
-            ah.REU_IRQ_HANDLER_GOVERNOR,
-            ah.REU_IRQ_HANDLER_TRACKED,
-        ),
+        len(ah.REU_IRQ_HANDLER_TRACKED),
         f"{_AH}:REU_PUMP_HANDLER_ADDR",
     ),
     Region(
@@ -146,8 +142,7 @@ _REGIONS: tuple[Region, ...] = (
         "pump-body subroutine (every variant)",
         ah.REU_PUMP_BODY_SUBROUTINE_ADDR,
         _longest(
-            ah.REU_PUMP_BODY_SUBROUTINE,
-            ah.REU_PUMP_BODY_SUBROUTINE_GOVERNOR,
+            ah.REU_STREAM_PUMP_BODY_SUBROUTINE,
             ah.REU_MIC_PUMP_BODY_SUBROUTINE,
             mi.PUMP_BODY_STUB,
         ),

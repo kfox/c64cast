@@ -286,7 +286,6 @@ class ScenePumpStartRecOwnershipTest(unittest.TestCase):
         from c64cast.scenes.scenes import VideoScene
 
         audio = self._audio(use_reu_pump=True)
-        # Local: a network input streams its sound and never starts the pump.
         fd, clip = tempfile.mkstemp(suffix=".mp4")
         os.close(fd)
         self.addCleanup(os.remove, clip)
@@ -300,11 +299,10 @@ class ScenePumpStartRecOwnershipTest(unittest.TestCase):
         with (
             mock.patch("c64cast.scenes.scenes.ensure_pyav", return_value=True),
             mock.patch("c64cast.scenes.scenes.AVFileSource"),
-            mock.patch.object(scene, "_preencode_audio_for_reu", return_value=b"\x07"),
             self.assertRaises(ValueError),
         ):
             scene.setup()
-        audio.start_for_reu_staged.assert_not_called()
+        audio.start_for_reu_stream.assert_not_called()
 
 
 class ValidateUseReuStagedTest(unittest.TestCase):
@@ -1946,47 +1944,6 @@ class BankSwapDispatcherExecutionTest(unittest.TestCase):
 
         self.assertTrue(TEENSYROM_PROFILE.reu_register_writes_unreliable)
         self.assertFalse(ULTIMATE_PROFILE.reu_register_writes_unreliable)
-
-
-class ReuPumpBodySubroutineTest(unittest.TestCase):
-    """The open-loop pump body at $C180 is the tracked pump's one copy:
-    REU_IRQ_HANDLER_TRACKED and the chunked bank-swap dispatchers
-    both JSR to it, so it ends with RTS. Caller is responsible for
-    saving A; subroutine doesn't preserve registers (X / Y aren't
-    touched anyway, A is dead at every call site)."""
-
-    def test_length_105(self):
-        # 104 body bytes + 1 RTS = 105.
-        from c64cast.audio.audio_handlers import REU_PUMP_BODY_SUBROUTINE
-
-        self.assertEqual(len(REU_PUMP_BODY_SUBROUTINE), 105)
-
-    def test_ends_with_rts(self):
-        from c64cast.audio.audio_handlers import REU_PUMP_BODY_SUBROUTINE
-
-        self.assertEqual(REU_PUMP_BODY_SUBROUTINE[-1], 0x60)
-
-    def test_address_is_c180(self):
-        from c64cast.audio.audio_handlers import REU_PUMP_BODY_SUBROUTINE_ADDR
-
-        self.assertEqual(REU_PUMP_BODY_SUBROUTINE_ADDR, 0xC180)
-
-    def test_no_pha_at_start(self):
-        # No PHA ($48): the caller saves A if it needs it. First byte is
-        # the LDA #<chunk_size that begins the length-reload sequence.
-        from c64cast.audio.audio_handlers import REU_PUMP_BODY_SUBROUTINE
-
-        self.assertEqual(REU_PUMP_BODY_SUBROUTINE[0], 0xA9)
-
-    def test_bcc_displacement_lands_on_rts(self):
-        # The dst-wrap BCC at offset 92 skips the 10-byte wrap block and
-        # must land on the RTS at offset 104.
-        from c64cast.audio.audio_handlers import REU_PUMP_BODY_SUBROUTINE
-
-        self.assertEqual(REU_PUMP_BODY_SUBROUTINE[92], 0x90)  # BCC
-        self.assertEqual(REU_PUMP_BODY_SUBROUTINE[93], 0x0A)  # +10
-        # Target after BCC = 92 + 2 + 10 = 104. Must be RTS.
-        self.assertEqual(REU_PUMP_BODY_SUBROUTINE[104], 0x60)
 
 
 if __name__ == "__main__":

@@ -228,16 +228,13 @@ class ValidateConfigsTest(unittest.TestCase):
         self.assertEqual(cm.exception.exit_code, 5)
         self.assertIn("force_palette_colors", logged.output[0])
 
-    def test_transport_coercion_runs_before_any_stack_is_built(self):
-        # [audio].use_reu_pump has no seek/splice support, so a transport.* MIDI
-        # mapping must force it off here — build_stack bakes the flag into the
-        # AudioStreamer constructor.
+    def test_mapping_a_transport_action_leaves_the_reu_pump_on(self):
         loaded = _loaded(["a"])
         loaded.cfgs[0].audio.use_reu_pump = True
         loaded.master_midi_control.enabled = True
         loaded.master_midi_control.cc_map = [{"cc": 1, "action": "transport.seek"}]
         session.validate_configs(loaded, loaded.cfgs)
-        self.assertFalse(loaded.cfgs[0].audio.use_reu_pump)
+        self.assertTrue(loaded.cfgs[0].audio.use_reu_pump)
 
 
 class PerSystemValidatorsTest(unittest.TestCase):
@@ -1079,8 +1076,8 @@ class UltimateReuDecisionTest(unittest.TestCase):
         self._built(cfg)
         self.assertIs(cfg.video.use_reu_staged, True)
 
-    def test_the_audio_pump_falls_back_on_a_reu_its_region_overruns(self):
-        for size, kept in (("512 KB", False), ("16 MB", True)):
+    def test_the_audio_pump_falls_back_on_a_reu_its_ring_overruns(self):
+        for size, kept in (("1 MB", False), ("2 MB", True)):
             with self.subTest(size=size):
                 cfg = self._cfg(staged=False, auto_reu=False)
                 cfg.audio.use_reu_pump = True
@@ -1128,14 +1125,6 @@ class SaveKeepsTheConfiguredSettingsTest(unittest.TestCase):
                 self.assertIs(saved.video.setup_progress_bar, False)
                 self.assertEqual(cfg.video.use_reu_staged, runs_staged)
                 self.assertIs(cfg.audio.use_reu_pump, False)
-
-    def test_a_transport_fallback_is_not_saved(self):
-        cfg = cfgmod.Config()
-        cfg.audio.use_reu_pump = True
-        midi = cfgmod.MidiControlCfg(enabled=True, cc_map=[{"action": "transport.pause"}])
-        with self.assertLogs("c64cast", level="INFO"):
-            session._coerce_reu_for_transport(cfg, midi)
-        self.assertIs(self._saved(cfg).audio.use_reu_pump, True)
 
     def test_the_timing_auto_resolves_to_is_not_saved(self):
         cfg = cfgmod.Config()

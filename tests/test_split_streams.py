@@ -287,7 +287,6 @@ class PlaysAsOneTest(SplitStreamTest):
             mock.patch.object(scenes, "_scene_hardware_palette", return_value=None),
             mock.patch.object(scenes, "AVFileSource", open_source),
             mock.patch.object(scenes, "prescan_source_color", prescan),
-            mock.patch.object(VideoScene, "preloads_to_reu", False),
         ):
             scene.setup()
         self.assertEqual(moved.keys(), {"open", "opened", "prescan"})
@@ -311,7 +310,6 @@ class PlaysAsOneTest(SplitStreamTest):
         with (
             mock.patch.object(scenes, "make_setup_bar", return_value=mock.Mock(show=shown.append)),
             mock.patch.object(scenes, "_scene_hardware_palette", return_value=None),
-            mock.patch.object(VideoScene, "preloads_to_reu", False),
             mock.patch.object(AVFileSource, "start"),
         ):
             scene.setup()

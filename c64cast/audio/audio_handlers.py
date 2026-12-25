@@ -205,7 +205,7 @@ def encode_floats_to_dac(
 ) -> np.ndarray:
     """Quantize float audio samples in [-1, 1] to SID ``$D418`` DAC bytes, as a
     uint8 array. Single source of truth for the DAC encoding shared by every
-    input path (host-DMA mic, REU mic, offline video pre-encode) — the
+    input path (host-DMA mic, REU mic, video) — the
     quantization math must stay identical across them or REU-mode and host-mode
     levels would silently diverge.
 
@@ -298,9 +298,9 @@ PAUSE_PARK_TIMEOUT_S = 1.0  # the same bound, for a pause
 SAMPLE_TAP_SIZE = 2048
 
 
-# REU-staged audio pump ([audio].use_reu_pump). The whole track is preloaded
-# into REU SDRAM (socket DMA opcode 0xFF07 REUWRITE), and a 6502 IRQ handler at
-# $C100 triggers REU→ring DMAs at the CIA #1 rate to refill the ring at $4000,
+# REU audio pump ([audio].use_reu_pump). The host keeps a ring in REU SDRAM
+# filled (socket DMA opcode 0xFF07 REUWRITE), and a 6502 IRQ handler at $C100
+# triggers REU→ring DMAs at the CIA #1 rate to refill the ring at $4000,
 # replacing the host-side DMAWRITEs that audibly perturb SID output.
 # See docs/architecture/audio.md#audiouse_reu_pump--reu-staged-mic-streaming.
 
@@ -308,17 +308,8 @@ REU_PUMP_HANDLER_ADDR = 0xC100  # IRQ handler lives here; $C020 NMI handler stay
 # What a bank-swap dispatcher's installer leaves at $C100 until the pump entry
 # goes up, and what a failed tracked install puts back (JMP $EA31).
 REU_PUMP_HANDLER_STUB = bytes([0x4C, 0x31, 0xEA])
-REU_AUDIO_BASE = 0x000000  # REU offset where preloaded audio starts
 REU_PUMP_CHUNK_SIZE = 128  # bytes per IRQ-triggered REU DMA (default)
 REU_UPLOAD_SLICE = 32 * 1024  # bytes per socket REUWRITE (one per slice)
-
-# First REU offset the staged-audio upload must NOT reach: the video staging
-# area the bank-swap bitmap path owns (video/modes_irq.REU_VIDEO_SCREEN_BASE),
-# which is the only neighbor live in the same scene. Kept as a local number so
-# the audio layer takes no dependency on the video layer;
-# tests/test_reu_audio.py asserts the two against each other.
-REU_AUDIO_REGION_END = 0xE00000
-REU_AUDIO_MAX_BYTES = REU_AUDIO_REGION_END - REU_AUDIO_BASE
 
 # Write-behind-read margin for the pump's initial pointer placement.
 #
@@ -334,7 +325,7 @@ REU_AUDIO_MAX_BYTES = REU_AUDIO_REGION_END - REU_AUDIO_BASE
 # the symmetric optimum: half a ring of jitter headroom in both directions.
 # Continuity is unaffected because src offset ≡ dst position (mod ring) — the
 # pump re-writes the upper half of the prefill with identical bytes once at
-# startup. See AudioStreamer.start_for_reu_staged step 3.
+# startup.
 REU_PUMP_INITIAL_MARGIN = RING_BUFFER_SIZE // 2  # 4096 B = half the ring
 
 # Pump chunk for bitmap (heavy-bus) scenes; char/blank scenes keep 128. The
@@ -359,16 +350,10 @@ assert halt_quantum_bytes(NMI_SAFE_MIN_PERIOD_CYCLES) >= REU_PUMP_CHUNK_SIZE_HEA
 )
 
 
-def reu_pump_chunk_fits_ring(chunk: int) -> bool:
-    """True when ``chunk`` tiles the audio ring from the pump's seeded write
-    position: a positive divisor of both RING_BUFFER_SIZE and
-    REU_PUMP_INITIAL_MARGIN. Otherwise the chunk that crosses RING_BUFFER_END
-    DMAs past it, and the pump's end-of-ring wrap drops the overshoot."""
-    return chunk > 0 and RING_BUFFER_SIZE % chunk == 0 and REU_PUMP_INITIAL_MARGIN % chunk == 0
-
-
 for _chunk in (REU_PUMP_CHUNK_SIZE, REU_PUMP_CHUNK_SIZE_HEAVY_BUS):
-    assert reu_pump_chunk_fits_ring(_chunk), f"pump chunk {_chunk} does not tile the audio ring"
+    assert RING_BUFFER_SIZE % _chunk == 0 and REU_PUMP_INITIAL_MARGIN % _chunk == 0, (
+        f"pump chunk {_chunk} does not tile the audio ring"
+    )
 del _chunk
 
 # The matched pump latch AT 8 kHz ONLY — a reference value, never a default to
@@ -449,7 +434,7 @@ def _assert_chunk_offsets(handler: bytes, offsets: tuple[int, ...], name: str) -
     """Check that every ``*_CHUNK_OFFSETS`` entry really addresses a
     chunk-length operand in ``handler``, LO first then HI, alternating.
 
-    The offsets are what ``AudioStreamer.start_for_reu_staged`` patches a
+    The offsets are what ``AudioStreamer.start_for_reu_stream`` patches a
     per-scene chunk size into, and a wrong one writes a length into some
     other instruction's operand — which DMAs from or to a garbage address
     (bursts of static into the ring, writes into color RAM). The length
@@ -475,87 +460,6 @@ def patch_chunk_size(handler: bytes, offsets: tuple[int, ...], chunk: int) -> by
     for i, off in enumerate(offsets):
         patched[off] = (chunk >> (0 if i % 2 == 0 else 8)) & 0xFF
     return bytes(patched)
-
-
-# 6502 IRQ handler at $C100. PHA / re-set length (the U64's REU decrements
-# the length register during transfer; without re-setting, subsequent triggers
-# would transfer only 1 byte) / trigger DMA / wrap dest from RING_END → RING /
-# PLA / JMP $EA31 (chain to kernal IRQ for keyboard scan + jiffy clock).
-#
-# Byte-level layout (offsets relative to $C100). The two HI bytes that pin
-# the ring boundary (CMP #end_hi at offset 20, LDA #start_hi at offset 24)
-# come from RING_BUFFER_END_HI / RING_BUFFER_HI so a future ring relocation
-# is a one-line change to those constants:
-#   0  PHA                       1 byte   ; save A
-#   1  LDA #$80                  2 bytes  ┐ re-set length = REU_PUMP_CHUNK_SIZE
-#   3  STA $DF07                 3 bytes  │  (U64 REU decrements during transfer;
-#   6  LDA #$00                  2 bytes  │   without this, 2nd+ triggers do 1 byte)
-#   8  STA $DF08                 3 bytes  ┘
-#  11  LDA #$91                  2 bytes  ; REU exec + no autoload + REU→C64
-#  13  STA $DF01                 3 bytes  ; trigger DMA (CPU halts ~128 cyc)
-#  16  LDA $DF03                 3 bytes  ; read dest_hi after auto-inc
-#  19  CMP #end_hi               2 bytes  ; one past ring end? (= RING_BUFFER_END_HI)
-#  21  BCC +10 → PLA at offset 33  2 bytes
-#  23  LDA #start_hi             2 bytes  ┐ wrap dest = RING_BUFFER_ADDR
-#  25  STA $DF03                 3 bytes  │
-#  28  LDA #$00                  2 bytes  │
-#  30  STA $DF02                 3 bytes  ┘
-#  33  PLA                       1 byte   ← BCC target
-#  34  JMP $EA31                 3 bytes  ; chain to kernal IRQ
-#
-# Total = 37 bytes. The BCC offset MUST be exactly +10 to reach PLA at offset
-# 33 — a +8 displacement lands on the `$02` of STA $DF02, opcode $02, and the
-# CPU JAMs. The assertion below catches length mismatches only; if you edit the
-# bytes, verify the branch targets by hand.
-REU_IRQ_HANDLER = bytes(
-    [
-        0x48,  # PHA
-        0xA9,
-        REU_PUMP_CHUNK_SIZE & 0xFF,  # LDA #<chunk_size
-        0x8D,
-        0x07,
-        0xDF,  # STA $DF07
-        0xA9,
-        (REU_PUMP_CHUNK_SIZE >> 8) & 0xFF,  # LDA #>chunk_size
-        0x8D,
-        0x08,
-        0xDF,  # STA $DF08
-        0xA9,
-        REU_CMD_FETCH_EXEC,  # LDA #$91
-        0x8D,
-        0x01,
-        0xDF,  # STA $DF01
-        0xAD,
-        0x03,
-        0xDF,  # LDA $DF03
-        0xC9,
-        RING_BUFFER_END_HI,  # CMP #end_hi
-        0x90,
-        0x0A,  # BCC +10 → PLA at offset 33
-        0xA9,
-        RING_BUFFER_HI,  # LDA #start_hi
-        0x8D,
-        0x03,
-        0xDF,  # STA $DF03
-        0xA9,
-        0x00,  # LDA #$00
-        0x8D,
-        0x02,
-        0xDF,  # STA $DF02
-        0x68,  # PLA
-        0x4C,
-        0x31,
-        0xEA,  # JMP $EA31
-    ]
-)
-assert len(REU_IRQ_HANDLER) == 37, (
-    "REU_IRQ_HANDLER length changed — BCC offset (currently +10) may need "
-    "to be recomputed to reach the PLA byte after the wrap block."
-)
-# Where a per-scene chunk size is patched in: LDA #<chunk operand at 2,
-# LDA #>chunk at 7.
-REU_IRQ_HANDLER_CHUNK_OFFSETS = (2, 7)
-_assert_chunk_offsets(REU_IRQ_HANDLER, REU_IRQ_HANDLER_CHUNK_OFFSETS, "REU_IRQ_HANDLER")
 
 
 _BCC = 0x90
@@ -616,59 +520,6 @@ def _governor_test(w_hi_addr: int, skip: bytes) -> bytes:
     )
 
 
-# REU_IRQ_HANDLER behind a 22-byte governor prefix. Before pumping, read the
-# write head (dst HI, $DF03) and the NMI read pointer (R HI, $C026), compute
-# the ring gap in 256-byte units, and if the write head is already half a ring
-# ahead (the skip window of _governor_test), SKIP this chunk (don't trigger,
-# don't advance) so the reader catches up. Otherwise run the unmodified pump
-# body: the gap self-regulates near half a ring with no CIA reprogramming and
-# no host writes.
-#
-# Byte layout (offsets relative to $C100):
-#   0   PHA
-#   1   LDA $DF03            ; dst_hi (write head, pre-trigger)
-#   4   SEC
-#   5   SBC $C026            ; - R_hi (NMI read pointer HI)
-#   8   AND #$1F             ; gap_hi mod 32 (also masks REU read-back garbage)
-#  10   CMP #threshold_hi    ; >= half ring ahead?
-#  12   BCC +8 → offset 22   ; gap small → pump normally
-#  14   CMP #overtake_hi     ; reader overtook the write head?
-#  16   BCS +4 → offset 22   ; yes → pump
-#  18   PLA                  ; skip: too far ahead, let reader catch up
-#  19   JMP $EA31            ; chain to kernal IRQ (keyboard/jiffy still serviced)
-#  22   <REU_IRQ_HANDLER body without its leading PHA: pump + dst wrap + PLA + JMP>
-#
-# The skipped PLA balances the offset-0 PHA on both paths. The body's internal
-# BCC (+10 to its PLA) is relative and unchanged by the prefix shift.
-REU_IRQ_HANDLER_GOVERNOR_PREFIX_LEN = 22
-REU_IRQ_HANDLER_GOVERNOR = (
-    bytes([0x48])  # PHA
-    + _governor_test(
-        0xDF03,  # dst_hi (write head) vs R_hi
-        bytes([0x68, 0x4C, 0x31, 0xEA]),  # skip: PLA / JMP $EA31
-    )
-    + REU_IRQ_HANDLER[1:]
-)  # pump body, sans leading PHA
-assert len(REU_IRQ_HANDLER_GOVERNOR) == REU_IRQ_HANDLER_GOVERNOR_PREFIX_LEN + 36, (
-    "REU_IRQ_HANDLER_GOVERNOR length changed — the governor prefix is 22 bytes "
-    "(17-byte test + the 4-byte skip block) followed by REU_IRQ_HANDLER[1:]."
-)
-# Pump body must start exactly at offset 22 (both branch targets).
-assert REU_IRQ_HANDLER_GOVERNOR[REU_IRQ_HANDLER_GOVERNOR_PREFIX_LEN] == REU_IRQ_HANDLER[1], (
-    "governor pump-body offset drifted from the branch target (22)"
-)
-# The body is REU_IRQ_HANDLER[1:] behind the prefix, so every plain offset
-# shifts by (prefix - 1): 2 → 23, 7 → 28. Derived rather than re-typed.
-REU_IRQ_HANDLER_GOVERNOR_CHUNK_OFFSETS = tuple(
-    off + REU_IRQ_HANDLER_GOVERNOR_PREFIX_LEN - 1 for off in REU_IRQ_HANDLER_CHUNK_OFFSETS
-)
-_assert_chunk_offsets(
-    REU_IRQ_HANDLER_GOVERNOR,
-    REU_IRQ_HANDLER_GOVERNOR_CHUNK_OFFSETS,
-    "REU_IRQ_HANDLER_GOVERNOR",
-)
-
-
 # $C200 slot, just past the audio handler region ($C100-$C1FF). Both the mic
 # pump and the tracked video pump load $DF02-$DF06 from this 5-byte tracker
 # every IRQ; a scene runs at most one of them, so sharing is safe.
@@ -698,29 +549,23 @@ _TCTR_HI_BYTE = (REU_PUMP_TICK_COUNTER_ADDR >> 8) & 0xFF
 REU_PUMP_TICK_DIVIDER = 3
 
 
-# The plain REU_IRQ_HANDLER above relies on REU source ($DF04-$DF06) AND
-# C64 dest ($DF02-$DF03) auto-incrementing across triggers — works in
-# isolation, FAILS when the REU bank-swap video pipeline ALSO uses the
-# REC controller. After a raster IRQ triggers bitmap+screen+(color) DMAs,
-# BOTH src and dst point into the video regions; the next audio IRQ
-# would then read from video staging and write into color RAM (audible
-# as sparse bursts / "thuds", visible as garbage on screen).
-#
-# Fix: read+write BOTH src AND dst from main-RAM trackers on every audio
-# IRQ. The host seeds them at audio bring-up.
+# The pump reads and writes BOTH src AND dst through main-RAM trackers on every
+# audio IRQ, rather than letting the REC's own registers auto-increment across
+# triggers: the REU bank-swap video pipeline drives the same controller, and its
+# bitmap+screen+(color) DMAs leave src ($DF04-$DF06) and dst ($DF02-$DF03)
+# pointing into the video regions. An auto-incrementing pump then reads video
+# staging and writes into color RAM (audible as sparse bursts / "thuds",
+# visible as garbage on screen). The host seeds the trackers at bring-up:
 #   $C200-$C202  src LO/MI/HI (24-bit REU offset)
 #   $C203-$C204  dst LO/HI    (16-bit main RAM addr inside the audio ring)
 #
 # This tracked pump body is the one copy of that work. It runs as a
 # subroutine at $C180 (REU_PUMP_BODY_SUBROUTINE_ADDR), reached two ways:
-# the $C100 entry REU_IRQ_HANDLER_TRACKED JSRs it on every CIA #1 IRQ the
-# merged bank-swap dispatcher hands over (its JMP $C100 fall-through), and
+# the $C100 entry REU_IRQ_HANDLER_TRACKED JSRs it on every CIA #1 IRQ, and
 # the chunked bank-swap dispatchers JSR it directly between per-frame REC
 # families to catch CIA #1 ticks that latched during the bank-swap halt.
-# Used INSTEAD OF the plain handler when AudioStreamer.start_for_reu_staged
-# is called with skip_irq_vector_hook=True; the solo video path keeps the
-# plain one. The REU mic pump always runs this body, with its src wrap
-# appended (REU_MIC_PUMP_BODY_SUBROUTINE).
+# A soundtrack's pump (REU_STREAM_PUMP_BODY_SUBROUTINE) and the mic's
+# (REU_MIC_PUMP_BODY_SUBROUTINE) are both built from it.
 #
 # Byte layout of the body (offsets relative to the body's first byte):
 #   0    LDA #<chunk_size / STA $DF07              ┐ re-set length
@@ -872,20 +717,17 @@ _assert_chunk_offsets(_TRACKED_PUMP_BODY, _TRACKED_PUMP_BODY_CHUNK_OFFSETS, "_TR
 
 RTS_OPCODE = 0x60
 
-# The tracked pump as an RTS-ending subroutine at $C180. Two variants, one
-# body; AudioStreamer.start_for_reu_staged uploads the one
-# AudioStreamer.reu_pump_governor selects, with the scene's chunk size patched
-# into it, BEFORE the $C100 entry that calls it.
-#
-# The open-loop variant is the body plus RTS. The governed one puts the
-# governor's skip-when-ahead test in front, reading the write head from the
+# The tracked pump runs as an RTS-ending subroutine at $C180, uploaded with
+# the scene's chunk size patched in BEFORE the $C100 entry that calls it. A
+# soundtrack's (REU_STREAM_PUMP_BODY_SUBROUTINE) puts the governor's
+# skip-when-ahead test in front of the body, reading the write head from the
 # dst_hi tracker ($C204) rather than from $DF03, which the bank-swap DMAs
 # leave pointing into video memory, and loops back to it after each chunk:
 #
 #   0    <_governor_test($C204)>      17 bytes; pump → offset 18
 #  17    RTS                          ; gap in the skip window: return
-#  18    <_TRACKED_PUMP_BODY>         104 bytes
-# 122    JMP $C180                    ; test again
+#  18    <the pump body>
+#   …    JMP $C180                    ; test again
 #
 # So one call pumps until the write head is half a ring ahead, however many
 # CIA #1 ticks went unserviced before it. The bank-swap dispatchers hold the I
@@ -900,16 +742,13 @@ RTS_OPCODE = 0x60
 # is the longest, at most a ring's worth of chunks.
 #
 # A skipped chunk triggers no DMA and advances neither tracker, so the same
-# audio is pumped on a later tick once the reader has caught up — the plain
-# governor's behavior (REU_IRQ_HANDLER_GOVERNOR). A pumping pass costs 17
-# cycles more than the open-loop body (21 once the reader has overtaken) plus
-# the JMP; the final skip runs the test and the RTS, and no DMA.
+# audio is pumped on a later tick once the reader has caught up. A pumping
+# pass costs 17 cycles more than the body alone (21 once the reader has
+# overtaken) plus the JMP; the final skip runs the test and the RTS, no DMA.
 #
 # $C180 is the address the chunked dispatcher in modes_irq.py JSRs, so the
 # subroutine cannot move, and it must end below the $C200 tracker.
 REU_PUMP_BODY_SUBROUTINE_ADDR = 0xC180
-REU_PUMP_BODY_SUBROUTINE = _TRACKED_PUMP_BODY + bytes([RTS_OPCODE])
-REU_PUMP_BODY_SUBROUTINE_CHUNK_OFFSETS = _TRACKED_PUMP_BODY_CHUNK_OFFSETS
 
 _TRACKED_GOVERNOR_PREFIX = _governor_test(
     _TRK_DST_HI_ADDR,  # write head vs R_hi
@@ -918,23 +757,6 @@ _TRACKED_GOVERNOR_PREFIX = _governor_test(
 _JMP_GOVERNOR_TEST = bytes(
     [0x4C, REU_PUMP_BODY_SUBROUTINE_ADDR & 0xFF, (REU_PUMP_BODY_SUBROUTINE_ADDR >> 8) & 0xFF]
 )
-REU_PUMP_BODY_SUBROUTINE_GOVERNOR = (
-    _TRACKED_GOVERNOR_PREFIX + _TRACKED_PUMP_BODY + _JMP_GOVERNOR_TEST
-)
-REU_PUMP_BODY_SUBROUTINE_GOVERNOR_CHUNK_OFFSETS = tuple(
-    off + len(_TRACKED_GOVERNOR_PREFIX) for off in _TRACKED_PUMP_BODY_CHUNK_OFFSETS
-)
-_assert_chunk_offsets(
-    REU_PUMP_BODY_SUBROUTINE_GOVERNOR,
-    REU_PUMP_BODY_SUBROUTINE_GOVERNOR_CHUNK_OFFSETS,
-    "REU_PUMP_BODY_SUBROUTINE_GOVERNOR",
-)
-assert REU_PUMP_BODY_SUBROUTINE[-1] == RTS_OPCODE, "subroutine must end with RTS"
-for _sub in (REU_PUMP_BODY_SUBROUTINE, REU_PUMP_BODY_SUBROUTINE_GOVERNOR):
-    assert REU_PUMP_BODY_SUBROUTINE_ADDR + len(_sub) <= REU_AUDIO_SRC_TRACKER_ADDR, (
-        "pump-body subroutine overruns the $C200 tracker"
-    )
-del _sub
 
 # 6502 IRQ entry at $C100 for the tracked pump: JSR the $C180 body, then
 # the tick divider. It holds no pump code of its own, so the governor (or
@@ -1013,9 +835,8 @@ assert REU_PUMP_HANDLER_ADDR + len(REU_IRQ_HANDLER_TRACKED) <= REU_PUMP_BODY_SUB
 # write head once that lead is spent. mic_lead.MicLeadServo closes the loop on
 # it; the ring size only bounds how far the lead can wander before it reads as
 # a lap.
-# 1 MB into REU. A scene runs at most one pump, so this never coexists with
-# the staged-audio upload at REU_AUDIO_BASE — REU_AUDIO_MAX_BYTES is bounded
-# by the video staging region instead, which does coexist with it.
+# 1 MB into REU, below the video staging region (video/modes_irq.
+# REU_VIDEO_SCREEN_BASE), which is live in the same scene.
 REU_MIC_BASE = 0x100000
 REU_MIC_SIZE = 0x10000  # 64 KB (~5.4 s at 12 kHz)
 REU_MIC_END = REU_MIC_BASE + REU_MIC_SIZE

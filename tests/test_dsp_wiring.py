@@ -2,8 +2,8 @@
 
 These check the *wiring* (the pure DSP math is covered in test_dsp.py): that the
 encode paths actually run the chain when enabled, that disabled is a true no-op,
-that the mic hard gate is bypassed when DSP is active (the expander takes over),
-and that the offline (REU pre-encode) path applies the same DSP. No hardware —
+and that the mic hard gate is bypassed when DSP is active (the expander takes
+over). No hardware —
 FakeAPI stands in for the U64.
 """
 
@@ -64,20 +64,6 @@ class EncodePathTest(unittest.TestCase):
         proc = encode_floats_to_dac(s._apply_dsp(x), dither=False)
         # Spread around the 7/8 midpoint = how much DAC range is used.
         self.assertGreater(int(np.ptp(proc)), int(np.ptp(raw)))
-
-    def test_offline_dsp_matches_realtime_chain(self):
-        # process_offline_dsp must apply the same (line) chain the realtime
-        # encode path uses, so REU-staged and host video audio agree.
-        params = DSPParams(enabled=True, compress=True, expander=True, limiter=True)
-        x = _quiet_sine(-18.0, secs=0.3)
-        realtime = _streamer(params)._apply_dsp(x)
-        offline = _streamer(params).process_offline_dsp(x)
-        np.testing.assert_allclose(realtime, offline, atol=1e-5)
-
-    def test_offline_dsp_disabled_is_noop(self):
-        s = _streamer(DSPParams(enabled=False))
-        x = _quiet_sine(-18.0, secs=0.2)
-        np.testing.assert_array_equal(s.process_offline_dsp(x), x)
 
 
 class MicChainTest(unittest.TestCase):

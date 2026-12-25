@@ -27,11 +27,10 @@ from c64cast.audio.audio import AudioStreamer
 from c64cast.audio.audio_handlers import (
     PREBUFFER_CHUNKS,
     REU_PUMP_BODY_SUBROUTINE_ADDR,
-    REU_PUMP_HANDLER_ADDR,
     RTS_OPCODE,
 )
 from c64cast.audio.audio_source import AudioFileSource, MicAudioSource
-from c64cast.hw.c64 import CIA1, CIA2, KERNAL, VECTORS, kernal_cia1_latch
+from c64cast.hw.c64 import CIA2
 from c64cast.scenes import scenes
 from c64cast.scenes.interstitial import InterstitialScene
 from c64cast.scenes.overlays.big_text import BigTextOverlay
@@ -267,12 +266,19 @@ class HeldStartPauseTest(HeardAssertions):
 
 
 class PumpPauseTest(HeardAssertions):
-    def _staged(self, *, skip_hook: bool) -> AudioStreamer:
+    """The microphone's pump; a streamed soundtrack's pause is
+    test_reu_stream's."""
+
+    def _on_pump(self, *, skip_hook: bool) -> AudioStreamer:
         self.clock = FrozenClock(100.0, "monotonic", sleep=lambda _s: None)
         self.enterContext(mock.patch.object(audio_mod, "time", self.clock))
         st = _streamer(use_reu_pump=True)
-        with quiet_logging():
-            st.start_for_reu_staged(bytes([HIGH]) * 60 * CHUNK, skip_irq_vector_hook=skip_hook)
+        with (
+            quiet_logging(),
+            mock.patch.object(st, "_open_input_stream"),
+            mock.patch.object(st, "_start_mic_lead_servo"),
+        ):
+            st._start_mic_for_reu_pump(device=-1, skip_irq_vector_hook=skip_hook)
         self.addCleanup(self._stop, st)
         return st
 
@@ -281,14 +287,10 @@ class PumpPauseTest(HeardAssertions):
         with quiet_logging():
             st.stop()
 
-    def _vector(self, st: AudioStreamer) -> tuple[int, ...]:
-        regs = cast(FakeAPI, st.api).regs
-        return regs[f"{VECTORS.IRQ:04X}"]
-
     def test_the_clock_stops_and_carries_on(self):
         for skip_hook in (False, True):
             with self.subTest(skip_hook=skip_hook):
-                st = self._staged(skip_hook=skip_hook)
+                st = self._on_pump(skip_hook=skip_hook)
                 self.clock.advance(1.0)
                 at = st.position_seconds()
                 st.pause_output()
@@ -298,27 +300,8 @@ class PumpPauseTest(HeardAssertions):
                 self.clock.advance(0.25)
                 self.assertAlmostEqual(st.position_seconds(), at + 0.25, places=6)
 
-    def test_a_pump_on_the_irq_vector_gives_it_back_to_the_kernal(self):
-        st = self._staged(skip_hook=False)
-        st.pause_output()
-        self.assertEqual(self._vector(st), tuple(KERNAL.IRQ_HANDLER.to_bytes(2, "little")))
-        st.resume_output()
-        self.assertEqual(self._vector(st), tuple(REU_PUMP_HANDLER_ADDR.to_bytes(2, "little")))
-
-    def test_the_kernal_gets_its_own_irq_rate_while_the_pump_is_off(self):
-        st = self._staged(skip_hook=False)
-        memories = cast(FakeAPI, st.api).memories
-        latch = f"{CIA1.TIMER_A_LO:04X}"
-        pumping = memories[latch]
-        st.pause_output()
-        kernal = kernal_cia1_latch(st.system).to_bytes(2, "little").hex().upper()
-        self.assertEqual(memories[latch], kernal)
-        self.assertNotEqual(pumping, kernal)
-        st.resume_output()
-        self.assertEqual(memories[latch], pumping)
-
     def test_a_microphone_on_the_pump_waits_with_its_servo(self):
-        st = self._staged(skip_hook=False)
+        st = self._on_pump(skip_hook=False)
         servo = mock.Mock(paused=False)
         st._mic_lead = servo
         block = np.full((CHUNK, 1), 0.5, dtype=np.float32)
@@ -333,14 +316,14 @@ class PumpPauseTest(HeardAssertions):
             reu_write.assert_called()
         st._mic_lead = None
 
-    def test_a_pump_behind_a_dispatcher_returns_at_once(self):
-        st = self._staged(skip_hook=True)
+    def test_the_pump_returns_at_once(self):
+        st = self._on_pump(skip_hook=True)
         memories = cast(FakeAPI, st.api).memories
         entry = f"{REU_PUMP_BODY_SUBROUTINE_ADDR:04X}"
         st.pause_output()
         self.assertEqual(memories[entry], f"{RTS_OPCODE:02X}")
         st.resume_output()
-        self.assertEqual(memories[entry], f"{cast(int, st._pump_body_opcode):02X}")
+        self.assertEqual(memories[entry], f"{st._pump_body_opcode:02X}")
         self.assertNotEqual(memories[entry], f"{RTS_OPCODE:02X}")
 
 

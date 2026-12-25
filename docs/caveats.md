@@ -132,9 +132,8 @@ tone reads ≈993 Hz → pitch correct), so it's a **pitch-preserving time stret
 the ring under-fills and the NMI re-reads/duplicates samples at the right
 per-sample rate. No host-side servo tuning fixes both speed *and* smoothness
 (servo on = smooth but slow; open-loop = correct tempo but skips — both
-confirmed by ear). With `[audio].use_reu_pump` on, a network video's sound goes
-through the REU pump instead, which c64cast keeps at the right speed and pitch;
-a local file's plays about 2–3% slow and flat there.
+confirmed by ear). With `[audio].use_reu_pump` on, a video's sound goes
+through the REU pump instead, which c64cast keeps at the right speed and pitch.
 
 Fix: because the stretch is pitch-preserving, **pre-compress the content in the
 time domain by the inverse factor** so it nets to real time. `[audio].

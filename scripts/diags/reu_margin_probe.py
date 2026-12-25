@@ -1,15 +1,13 @@
 #!/usr/bin/env python3
 """Probe the REU audio-pump pointer margin on a live U64.
 
-The REU-staged audio path (``[audio].use_reu_pump = true``) free-runs two
+The REU audio path (``[audio].use_reu_pump = true``) free-runs two
 pointers around the 8 KB ring at $4000-$5FFF at the same average rate:
 
 * **R** — the NMI DAC *read* pointer, the self-modifying operand at
   $C025 (LO) / $C026 (HI) inside ``NMI_ROUTINE`` (audio.py). Reliable RAM read.
-* **W** — the pump *write* pointer (REU->main DMA destination). In the
-  bank-swap *tracked* path it's mirrored in the $C200 tracker (dst at
-  $C203/$C204); in the plain path it lives only in the REU register
-  $DF02/$DF03.
+* **W** — the pump *write* pointer (REU->main DMA destination), the dst half
+  of the $C200 tracker ($C203/$C204).
 
 Correctness is purely about the *phase* between W and R: both modes lap the
 ring once per period, so what matters is the gap. Seeding W half a ring behind
@@ -50,46 +48,23 @@ from c64cast.audio.audio_handlers import (
 
 # Read-pointer operand: NMI_ROUTINE offset 5/6 -> LDA $00?? operand = $C025/$C026.
 READ_PTR_ADDR = NMI_ROUTINE_ADDR + 5  # $C025 (LO), $C026 (HI)
-# REU register block: dst pointer is $DF02 (LO) / $DF03 (HI).
-REU_DST_REG_ADDR = 0xDF02
+WRITE_PTR_ADDR = REU_AUDIO_SRC_TRACKER_ADDR + 3  # $C203 (LO), $C204 (HI)
 
 
 def _in_ring(addr: int) -> bool:
     return RING_BUFFER_ADDR <= addr < RING_BUFFER_END
 
 
-def _read_pointers(url: str, w_pref: str = "auto") -> tuple[int | None, int | None, str]:
-    """Return (R, W, w_source). Any pointer that can't be read sanely is None.
+def _read_pointer(addr: int, url: str) -> int | None:
+    raw = d.rest_readmem(addr, 2, url)
+    return raw[0] | (raw[1] << 8) if raw and len(raw) == 2 else None
 
-    ``w_pref``: which W (pump write pointer) source to read —
-      "reg"     → REU dst register $DF02/$DF03 (the PLAIN-path source; the
-                  $C200 tracker is NOT maintained there and reads static
-                  garbage — see reu_w_source_probe.py).
-      "tracker" → $C203/$C204 RAM tracker (the bank-swap TRACKED path).
-      "auto"    → tracker if in-ring else reg (legacy; unsafe on plain).
-    """
-    r_bytes = d.rest_readmem(READ_PTR_ADDR, 2, url)
-    r = (r_bytes[0] | (r_bytes[1] << 8)) if r_bytes and len(r_bytes) == 2 else None
 
-    def _reg() -> int | None:
-        reg = d.rest_readmem(REU_DST_REG_ADDR, 2, url)
-        cand = (reg[0] | (reg[1] << 8)) if reg and len(reg) == 2 else None
-        return cand if _in_ring(cand) else None
-
-    def _tracker() -> int | None:
-        trk = d.rest_readmem(REU_AUDIO_SRC_TRACKER_ADDR, 5, url)  # src LO/MI/HI, dst LO/HI
-        cand = (trk[3] | (trk[4] << 8)) if trk and len(trk) == 5 else None
-        return cand if _in_ring(cand) else None
-
-    if w_pref == "reg":
-        return r, _reg(), "reu_reg"
-    if w_pref == "tracker":
-        return r, _tracker(), "tracker"
-    # auto (legacy)
-    w = _tracker()
-    if w is not None:
-        return r, w, "tracker"
-    return r, _reg(), "reu_reg"
+def _read_pointers(url: str) -> tuple[int | None, int | None]:
+    """(R, W); W is None until the pump's tracker points into the ring."""
+    r = _read_pointer(READ_PTR_ADDR, url)
+    w = _read_pointer(WRITE_PTR_ADDR, url)
+    return r, w if w is not None and _in_ring(w) else None
 
 
 def main() -> int:
@@ -97,7 +72,7 @@ def main() -> int:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     g = ap.add_mutually_exclusive_group(required=True)
-    g.add_argument("--config", help="c64cast TOML (REU-staged audio) to launch")
+    g.add_argument("--config", help="c64cast TOML (REU audio pump) to launch")
     g.add_argument(
         "--attach",
         action="store_true",
@@ -114,13 +89,6 @@ def main() -> int:
         help="seconds to wait for c64cast boot+first-PLAY (default 7)",
     )
     ap.add_argument("--label", default="reu_margin")
-    ap.add_argument(
-        "--w",
-        choices=["auto", "reg", "tracker"],
-        default="auto",
-        help="W (pump write ptr) source: reg=$DF02 (PLAIN path), "
-        "tracker=$C203 (bank-swap TRACKED path), auto=legacy",
-    )
     ap.add_argument("--url", default=d.U64_URL)
     ap.add_argument(
         "--no-reset", action="store_true", help="leave the machine running (implied by --attach)"
@@ -140,7 +108,6 @@ def main() -> int:
     period = 1.0 / args.hz
     csv_path = d.stamped(args.label, "csv")
     rows: list[tuple[float, int, int, int, int]] = []  # t, R, W, phase, nearest_lap
-    sources: set[str] = set()
     missed = 0
 
     print(f"[probe] polling R($C025/26) vs W for {args.seconds:g}s @ {args.hz:g}Hz")
@@ -156,11 +123,10 @@ def main() -> int:
             if now < next_t:
                 time.sleep(next_t - now)
             next_t += period
-            r, w, src = _read_pointers(args.url, args.w)
+            r, w = _read_pointers(args.url)
             if r is None or w is None:
                 missed += 1
                 continue
-            sources.add(src)
             phase = (w - r) % RING_BUFFER_SIZE  # how far W leads R, forward
             nearest = min(phase, RING_BUFFER_SIZE - phase)
             rows.append((round(now - t0, 3), r, w, phase, nearest))
@@ -178,7 +144,7 @@ def main() -> int:
     if not rows:
         print(
             f"[FAIL] no valid pointer samples ({missed} missed reads). "
-            "Is REU-staged audio actually playing? Is the REU enabled?"
+            "Is REU-pump audio actually playing? Is the REU enabled?"
         )
         return 1
 
@@ -189,7 +155,7 @@ def main() -> int:
 
     phases = [r[3] for r in rows]
     nearest = [r[4] for r in rows]
-    print(f"\n[probe] {len(rows)} samples, {missed} missed, W source(s)={sorted(sources)}")
+    print(f"\n[probe] {len(rows)} samples, {missed} missed")
     print(
         f"  phase (W-R mod ring): min={min(phases)} "
         f"median={int(statistics.median(phases))} max={max(phases)} "

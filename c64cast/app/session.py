@@ -33,7 +33,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from c64cast.audio import dac_curve_resolve
 from c64cast.audio.audio import AUDIO_AVAILABLE, AudioStreamer
-from c64cast.audio.audio_handlers import REU_AUDIO_BASE, REU_AUDIO_REGION_END
+from c64cast.audio.audio_handlers import REU_MIC_BASE, REU_MIC_END
 from c64cast.control.keyboard import CommodoreKeyPoller
 from c64cast.control.vision import MediaPipeHandRecognizer, VisionController
 from c64cast.hw import char_rom, hardware_palette, hw_provision
@@ -272,9 +272,9 @@ def _coerce_reu_pump_for_backend(cfg: cfgmod.Config, api: C64Backend) -> None:
     mutable) where the pump cannot run, for the host-DMA NMI DAC path instead:
     a REU whose registers the host cannot program (the pump's bring-up sets its
     first transfer up over host DMA, which the TeensyROM's REU emulation never
-    sees), or one that is off or smaller than the region a track is preloaded
-    into. Runs before the audio streamer is built, so it reads capabilities
-    that do not wait on the bring-up."""
+    sees), or one that is off or too small for the ring the pump reads. Runs before the audio
+    streamer is built, so it reads capabilities that do not wait on the
+    bring-up."""
     if not cfg.audio.use_reu_pump:
         return
     if not api.profile.reu_host_rec:
@@ -284,11 +284,11 @@ def _coerce_reu_pump_for_backend(cfg: cfgmod.Config, api: C64Backend) -> None:
             "path instead",
             cfg.hardware.backend,
         )
-    elif not api.profile.reu_holds(REU_AUDIO_BASE, REU_AUDIO_REGION_END):
+    elif not api.profile.reu_holds(REU_MIC_BASE, REU_MIC_END):
         log.warning(
             "[audio].use_reu_pump needs %d KiB of REU; the %s backend's REU %s — "
             "using the host-DMA NMI DAC path instead",
-            api.profile.reu_bytes_needed(REU_AUDIO_BASE, REU_AUDIO_REGION_END) >> 10,
+            api.profile.reu_bytes_needed(REU_MIC_BASE, REU_MIC_END) >> 10,
             cfg.hardware.backend,
             _describe_reu(api.profile),
         )
@@ -325,54 +325,6 @@ def _coerce_reu_staged_for_backend(cfg: cfgmod.Config, api: C64Backend) -> None:
             cfg.hardware.backend,
         )
         cfg.override_for_run("video", "use_reu_staged", "auto")
-
-
-def _coerce_reu_for_transport(cfg: cfgmod.Config, midi_cfg: cfgmod.MidiControlCfg) -> None:
-    """Disable [audio].use_reu_pump on `cfg` when `midi_cfg` has any
-    transport.* action mapped (MIDI live-tune Phase 2 — DJ-style seek/pause/
-    loop control of a playing video).
-
-    `midi_cfg` is passed explicitly rather than read off `cfg.midi_control`
-    because [midi_control] is process-wide, not per-system-cascaded (like
-    [control] — see validate_midi_control_cfg's docstring): in ensemble mode
-    the config that actually drives the listener is `loaded.master_midi_control`,
-    not any per-system `cfg.midi_control`. The caller resolves the right one
-    (mirrors the `loaded.master_midi_control if loaded.is_ensemble else
-    cfgs[0].midi_control` pattern used to build the real listener).
-
-    The REU-pump audio path pre-decodes a video's entire soundtrack up front
-    and streams it from a C64-side ring on its own clock, independent of
-    which video frame is currently displayed — it has no notion of "splice
-    to a new position." The transport escape valve (VideoScene._touch_transport
-    -> AVFileSource.set_muted) only reaches the host-DMA audio path (it drops
-    packets AVFileSource would otherwise emit), so a REU-pumped soundtrack
-    would keep playing on its own untouched timeline while the video jumps
-    around on a seek/loop/pause. Coerce it off (in place) so the host-DMA NMI
-    DAC path is used instead — same "force off + log" shape as
-    _coerce_reu_for_backend, but for an incompatible *feature combination*
-    rather than a missing capability.
-
-    Must run before the shared AudioStreamer is constructed (see
-    build_stack) — use_reu_pump is a constructor arg baked into that instance,
-    not something a later per-scene build_scene call can retroactively
-    change. [video].use_reu_staged (the REU bank-swap BITMAP push) is a
-    separate, orthogonal mechanism — it only affects how the current frame
-    reaches C64 memory, not which frame is current, so it's unaffected by
-    transport and left as configured."""
-    if not midi_cfg.enabled:
-        return
-    if not any(
-        isinstance(entry, dict) and str(entry.get("action", "")).startswith("transport.")
-        for entry in midi_cfg.cc_map
-    ):
-        return
-    if cfg.audio.use_reu_pump:
-        log.info(
-            "[audio].use_reu_pump is incompatible with [midi_control] transport.* "
-            "actions (no seek/splice support) — using the host-DMA NMI DAC "
-            "path instead"
-        )
-        cfg.override_for_run("audio", "use_reu_pump", False)
 
 
 def _open_backend(cfg: cfgmod.Config, name: str) -> C64Backend:
@@ -1401,10 +1353,7 @@ def validate_configs(loaded: cfgmod.LoadResult, cfgs: list[cfgmod.Config]) -> No
     Pure and hardware-free by construction: a caller that owns a running
     session can reject a bad config without disturbing it. Raises
     SessionConfigError after logging the user-facing diagnostic."""
-    # [midi_control] is process-wide, so the one MidiControlCfg that drives the
-    # listener resolves once, before the per-cfg loop applies it to each system.
-    midi_cfg = loaded.master_midi_control if loaded.is_ensemble else cfgs[0].midi_control
-    # [control] is process-wide too, and `loaded.master_control` is the section
+    # [control] is process-wide, and `loaded.master_control` is the section
     # `start_services` binds — checked before hardware, not once a show is up.
     try:
         scene_factory.validate_control_cfg(loaded.master_control)
@@ -1412,9 +1361,6 @@ def validate_configs(loaded: cfgmod.LoadResult, cfgs: list[cfgmod.Config]) -> No
         log.error("%s", e)
         raise SessionConfigError(5, str(e)) from e
     for cfg in cfgs:
-        # Must run before build_stack constructs this system's AudioStreamer
-        # (see _coerce_reu_for_transport).
-        _coerce_reu_for_transport(cfg, midi_cfg)
         if cfg.audio.enabled and not AUDIO_AVAILABLE:
             detail = (
                 "audio enabled but sounddevice is not installed. Install the "

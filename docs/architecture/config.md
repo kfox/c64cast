@@ -272,7 +272,7 @@ The module exists because a session's lifecycle has to be callable independently
 
 | Step | Does |
 |---|---|
-| `validate_configs(loaded, cfgs)` | Every per-system check and every scene in it (`scene_factory.validate_scene_cfg`), plus the coercions a feature combination forces (`_coerce_reu_for_transport`). Raises `SessionConfigError(exit_code)`. |
+| `validate_configs(loaded, cfgs)` | Every per-system check and every scene in it (`scene_factory.validate_scene_cfg`). Raises `SessionConfigError(exit_code)`. |
 | `build_session(args, loaded, cfgs)` | Profiler install, `Ensemble` allocation, the open-every-system then provision-every-system passes (`_open_stack`, `_provision_stack`), ensemble binding. Returns a `Session`. |
 | `start_services(sess)` | Control plane, MIDI listener, WLED device — each independently guarded. |
 | `run_foreground(sess)` | Start the playlist threads and block until they finish. |

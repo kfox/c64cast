@@ -530,17 +530,15 @@ sid_filter_cutoff = 0               # SID LP filter for PWM carrier rejection.
                                     # Attenuates PWM carrier; may saturate on
                                     # some 6581 variants (reduce if distorted).
 use_reu_pump = false                # **EXPERIMENTAL** — REU-staged audio path
-                                    # for VideoScene. Preloads a local file's
-                                    # entire audio track into the U64's REU
-                                    # FPGA SRAM at scene start (a network
-                                    # video's is streamed there as it plays),
-                                    # then a C64-side IRQ
-                                    # handler streams it from REU into the ring
-                                    # buffer at the kernal IRQ rate. Eliminates
+                                    # for VideoScene. The soundtrack is streamed
+                                    # into the U64's REU as it plays, and a
+                                    # C64-side IRQ handler moves it from there
+                                    # into the ring buffer. Eliminates
                                     # the audible "gurgling" from the default
                                     # host-DMAWRITE pump on real hardware
                                     # (each host DMA write perturbs the U64
-                                    # bus and the SID output).
+                                    # bus and the SID output). Rides out a
+                                    # network stall of about two seconds.
                                     #
                                     # **Best paired with light display modes**
                                     # (display = "petscii" or "mcm") OR with
@@ -568,27 +566,18 @@ use_reu_pump = false                # **EXPERIMENTAL** — REU-staged audio path
                                     # ~200 ms bootstrap buffer. Same SID-perf
                                     # win as the video path, applied to
                                     # live audio.
-reu_pump_governor = true            # C64-side rate governor for the REU audio
-                                    # pump (only matters with use_reu_pump).
-                                    # The pump (CIA #1 rate) and the NMI DAC
-                                    # reader free-run open-loop, and video DMA
-                                    # bus-halts throttle both by different
-                                    # amounts, so one laps the other around the
-                                    # 8 KB ring — an audible echo/overlap. With
-                                    # the governor the pump runs 1.5x faster
-                                    # than matched, and its own IRQ handler
-                                    # reads the NMI read pointer and SKIPS a
-                                    # chunk whenever its write head is half a
-                                    # ring ahead, self-throttling to the
-                                    # consumer with zero host bus writes.
-                                    # Covers char-mode and bitmap
-                                    # (REU bank-swap) video. The mic pump has
-                                    # no room for that test, so there the host
-                                    # reads both pointers about once a second
-                                    # and trims the pump's CIA #1 rate to the
-                                    # reader instead. On by default; set false
-                                    # to A/B the open-loop (drift/echo)
-                                    # behavior.
+reu_pump_governor = true            # Rate governor for the REU **mic** pump
+                                    # (only matters with use_reu_pump). The pump
+                                    # (CIA #1 rate) and the NMI DAC reader run
+                                    # open-loop, and video DMA bus-halts throttle
+                                    # both by different amounts, so one laps the
+                                    # other around the 8 KB ring — an audible
+                                    # echo/overlap. The host reads both pointers
+                                    # about once a second and trims the pump's
+                                    # rate to the reader. On by default; set
+                                    # false to A/B the open-loop (drift/echo)
+                                    # behavior. A video's sound is always
+                                    # governed, by the pump's own IRQ handler.
 host_dma_servo = true               # Closed-loop pacing for the *host-DMA*
                                     # audio worker (mic + videos, i.e.
                                     # use_reu_pump = false). That worker paces
@@ -619,7 +608,7 @@ nmi_rate_adaptive = false           # Adaptive NMI-rate compensation. Built to
                                     # estimator bias would need fixing first.
 source_alignment_marker = false     # **DEBUG/CAPTURE ONLY** — prepend a
                                     # 100 ms 200→3500 Hz linear chirp to the
-                                    # pre-encoded REU audio so Cam Link
+                                    # streamed REU audio so Cam Link
                                     # captures have a deterministic source-
                                     # timeline anchor. Find it post-capture
                                     # with c64cast.audio_marker.find_marker

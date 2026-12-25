@@ -3374,24 +3374,14 @@ class BuildSceneTempoScaleTest(unittest.TestCase):
         scene = self._scene(self._dac_cfg(), display="mhires", audio=None)
         self.assertEqual(scene.tempo_scale, 1.0)
 
-    def test_reu_pump_bitmap_is_off_for_a_local_file(self):
+    def test_a_pump_the_link_cannot_read_back_leaves_the_dac_compensation(self):
         cfg = self._dac_cfg()
         cfg.audio.use_reu_pump = True
         scene = self._scene(cfg, display="mhires", audio=SimpleNamespace(use_reu_pump=True))
-        scene._take_tempo()
-        self.assertEqual(scene.tempo_scale, 1.0)
-
-    def test_reu_pump_bitmap_compensates_a_network_input(self):
-        # A link the pump's clock cannot be read back over streams it over the
-        # DAC as with the pump off, so it stretches.
-        cfg = self._dac_cfg()
-        cfg.audio.use_reu_pump = True
-        scene = self._scene(cfg, display="mhires", audio=SimpleNamespace(use_reu_pump=True))
-        scene.filepath = "https://stub.invalid/clip.mp4"
         scene._take_tempo()
         self.assertEqual(scene.tempo_scale, 0.80)
 
-    def test_a_network_input_streamed_to_the_reu_follows_the_measured_drain(self):
+    def test_sound_streamed_to_the_reu_follows_the_measured_drain(self):
         from c64cast.scenes import scenes
 
         cfg = self._dac_cfg()
@@ -3400,8 +3390,6 @@ class BuildSceneTempoScaleTest(unittest.TestCase):
         for display in ("petscii", "mhires"):
             with self.subTest(display=display):
                 scene = self._scene(cfg, display=display, audio=audio)
-                self.assertFalse(scene.streams_to_reu, "a local file is preloaded")
-                scene.filepath = "https://stub.invalid/clip.mp4"
                 scene._take_tempo()
                 self.assertTrue(scene.streams_to_reu)
                 self.assertEqual(scene.tempo_scale, scenes.REU_STREAM_DRAIN)

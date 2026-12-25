@@ -62,7 +62,6 @@ from .session import (  # noqa: F401 — re-exports; see the module docstring
     _build_input_controls,
     _build_preview_and_recording,
     _coerce_reu_for_backend,
-    _coerce_reu_for_transport,
     _log_dma_setup_error,
     _maybe_save_live_tune,
     _open_backend,
