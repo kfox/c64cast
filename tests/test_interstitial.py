@@ -163,6 +163,17 @@ class InterstitialCia1RearmTest(unittest.TestCase):
             ],
         )
 
+    def test_the_last_scene_is_cleared_away_before_the_card_turns_text_on(self):
+        # A scope leaves its colors in $0400, which text mode draws as glyphs.
+        scene, fake = self._scene()
+        scene.setup()
+        order = [op[1] for op in fake.ops]
+        text_on = order.index("D011")
+        for cleared in ("0400", "D800", "D020"):
+            self.assertLess(order.index(cleared), text_on, f"${cleared}")
+        self.assertEqual(fake.mem_files["0400"], bytes(1000), "black in a bitmap still on screen")
+        self.assertEqual(fake.mem_files["D800"], bytes(1000))
+
     def test_a_leaked_copy_is_waited_out_before_the_card_writes(self):
         # A leaked REU dispatcher mid-copy writes bank 0's screen and color RAM,
         # which the dirty cache would never repaint over.
@@ -176,9 +187,7 @@ class InterstitialCia1RearmTest(unittest.TestCase):
         masks = [i for i, op in enumerate(ops) if op[1:3] in (("DC0D", "7F"), ("D01A", "00"))]
         restore = next(i for i, op in enumerate(ops) if op[:2] == ("write_regs", "0314"))
         first_card_write = next(
-            i
-            for i, op in enumerate(ops)
-            if op[:2] in (("write_memory", "D018"),) or op[0] == "write_region"
+            i for i, op in enumerate(ops) if op[0] in ("write_memory_file", "write_region")
         )
         self.assertLess(max(masks), drain)
         self.assertLess(drain, restore)

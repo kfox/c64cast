@@ -55,5 +55,5 @@ def clear_char_screen(api: C64Backend, screen_code: int = 0x20) -> None:
     ``$0400``/``$D800`` content as garbled characters. ``screen_code`` defaults
     to PETSCII space (invisible regardless of color); MCM passes 0x00, whose
     2-bit sub-cell code selects bg slot 0 for every pixel."""
-    api.write_memory_file(f"{SCREEN.RAM:04X}", bytes([screen_code]) * SCREEN.N_CELLS)
     api.write_memory_file(f"{SCREEN.COLOR_RAM:04X}", bytes(SCREEN.N_CELLS))
+    api.write_memory_file(f"{SCREEN.RAM:04X}", bytes([screen_code]) * SCREEN.N_CELLS)

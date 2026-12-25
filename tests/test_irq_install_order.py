@@ -99,7 +99,7 @@ class InstallOrderTest(unittest.TestCase):
                 pin = _first(ops, "write_memory", f"{CIA2.PORT_A:04X}")
                 clear = _first(ops, "write_memory_file", f"{VIC_BANK_2.BITMAP:04X}")
                 engage = [_first(ops, "write_memory", reg) for reg in ("D018", "D016", "D011")] + [
-                    _first(ops, "write_regs", reg) for reg in ("D020", "D021")
+                    _first(ops, "write_regs", "D020")
                 ]
                 self.assertLess(max(mask, disable), drain)
                 self.assertLess(drain, min(pin, clear, *engage))

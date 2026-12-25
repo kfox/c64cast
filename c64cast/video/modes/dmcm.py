@@ -14,7 +14,6 @@ from c64cast.hw.c64 import (
     SCREEN,
     VIC,
     VIC_BANK_0,
-    VIC_BANK_2,
     RegionID,
 )
 from c64cast.video.modes_irq import (
@@ -239,9 +238,7 @@ class DMCMDisplayMode(ShapedPixelDisplayMode, BitmapDisplayMode):
             d011="1b",
             d018=f"{D018_HIRES_PAGE_A:02X}",
             d016="18",
-            border=0x00,
-            bg0=0x00,
-            clear=not flips,
+            dd00=DD00_BANK_0 if flips else None,
         )
         if self.double_buffer:
             self._setup_hostdma_doublebuffer(
@@ -264,9 +261,7 @@ class DMCMDisplayMode(ShapedPixelDisplayMode, BitmapDisplayMode):
         )
 
     def _setup_reu_staging(self, api: C64Backend) -> None:
-        for bank in (VIC_BANK_0, VIC_BANK_2):
-            api.write_memory_file(f"{bank.BITMAP:04X}", bytes(DMCM_CHARSET_FAMILY_LEN))
-            api.write_memory_file(f"{bank.SCREEN:04X}", bytes(SCREEN.N_CELLS))
+        self._clear_bank_2(api)
         api.write_memory(f"{CIA2.PORT_A:04X}", f"{DD00_BANK_0:02X}")
         self._install_bank_swap_irq(
             api,

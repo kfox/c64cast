@@ -33,7 +33,12 @@ from _fakes import FakeAPI  # noqa: E402
 
 from c64cast.hw.c64 import VIC_BANK_0, VIC_BANK_2  # noqa: E402
 from c64cast.scenes.scenes import Scene, _render_with_overlays  # noqa: E402
-from c64cast.video.modes import HiresDisplayMode, MultiHiresDisplayMode, base  # noqa: E402
+from c64cast.video.modes import (  # noqa: E402
+    DMCMDisplayMode,
+    HiresDisplayMode,
+    MultiHiresDisplayMode,
+    base,
+)
 from c64cast.video.modes_irq import (  # noqa: E402
     BANK_SWAP_IRQ_HANDLER_ADDR,
     FRAME_TRACKER_ADDR,
@@ -203,6 +208,31 @@ class BitmapEngageFlashTest(unittest.TestCase):
 
         self.assertLess(idx("D018"), idx("D011"), "$D018 set after the bitmap flip")
         self.assertLess(idx("D016"), idx("D011"), "$D016 set after the bitmap flip")
+
+    def test_double_buffered_modes_clear_what_the_flip_shows(self):
+        for name, cls, options in (
+            ("hires", HiresDisplayMode, {"use_reu_staged": True}),
+            ("hires", HiresDisplayMode, {"double_buffer": True}),
+            ("mhires", MultiHiresDisplayMode, {"use_reu_staged": True}),
+            ("mhires", MultiHiresDisplayMode, {"double_buffer": True}),
+            ("dmcm", DMCMDisplayMode, {"use_reu_staged": True}),
+            ("dmcm", DMCMDisplayMode, {"double_buffer": True}),
+        ):
+            with self.subTest(mode=name, **options):
+                order = [op[1] for op in self._ops_through_d011(cls(**options))]
+                flip = order.index("D011")
+                for before in ("2000", "0400", "DD00"):
+                    self.assertLess(order.index(before), flip, f"${before} after the flip")
+
+    def test_the_screen_is_black_before_its_cells_are_zeroed(self):
+        # A scene still in text mode draws a zeroed $0400 as a field of "@".
+        api = FakeAPI()
+        MultiHiresDisplayMode("percell").setup(api)
+        order = [op[1] for op in api.ops]
+        self.assertEqual(api.regs["D020"], (0, 0))
+        self.assertEqual(api.mem_files["D800"], bytes(1000))
+        self.assertLess(order.index("D020"), order.index("D800"))
+        self.assertLess(order.index("D800"), order.index("0400"))
 
     def test_a_relocated_bank_is_cleared_before_the_vic_looks_at_it(self):
         from c64cast.sid.midi_scene import MidiScene

@@ -61,27 +61,25 @@ def engage_bitmap_mode(
     bitmap_base: int = VIC_BANK_0.BITMAP,
     screen_base: int = SCREEN.RAM,
     dd00: int | None = None,
-    border: int | None = None,
-    bg0: int | None = None,
-    clear: bool = True,
     clear_region_ids: tuple[int, int] | None = None,
 ) -> None:
-    """Canonical hires/mhires VIC bitmap-mode bring-up — the single place the
-    "clear-then-flip" engage invariant lives. Used by both ``BitmapDisplayMode``
-    (Hires/MultiHires single-buffer ``setup``) and ``VoiceScopeRenderer``
-    (waveform/midi scope ``_apply_vic_hires_bank``) so the ordering and the VIC
-    register set can't drift between them.
+    """Canonical VIC bitmap-mode bring-up — the single place the "clear-then-flip"
+    engage invariant lives. Used by every ``BitmapDisplayMode`` ``setup`` and by
+    ``VoiceScopeRenderer`` (waveform/midi scope ``_apply_vic_hires_bank``) so the
+    ordering and the VIC register set can't drift between them.
 
     **The invariant:** zero the bitmap (``$2000``) AND screen RAM (``$0400``)
     BEFORE writing ``$D011`` bitmap-on, so the window between the mode flip and
     the first composed frame shows a clean black field — not uninitialized-RAM
-    garbage and not a color ghost of the prior scene. A zeroed hires bitmap
+    garbage and not a color ghost of the prior scene. ``$D020``, ``$D021`` and
+    color RAM go black before that, because a prior scene still in text mode
+    draws the zeroed screen RAM as a field of ``@``. A zeroed hires bitmap
     makes every pixel select its cell's BACKGROUND color, and in HIRES that
     background is the LOW nibble of the cell's screen-RAM byte (NOT ``$D021``) —
     so leaving stale ``$0400`` (e.g. the previous scene's PETSCII codes / color
     grid) paints a 40×25 color ghost on engage. Zeroing ``$0400`` too forces
     every cell's background to black. (In mhires/MCBM ``%00`` reads ``$D021``,
-    set here via ``bg0``, so the screen clear is belt-and-braces there.) ``$D011``
+    so the screen clear is belt-and-braces there.) ``$D011``
     is written LAST so the configured sub-bank pointers + colors are already in
     place when bitmap mode reveals them.
 
@@ -94,39 +92,26 @@ def engage_bitmap_mode(
       Default to VIC bank 0 ($2000/$0400); the scope relocates these to bank 2.
     * ``dd00`` — CIA2 ``$DD00`` VIC-bank select, written after the clear: until
       then the new bank holds whatever RAM was there. ``None`` leaves the bank
-      as-is (kernal default bank 0 — the display modes never relocate).
-    * ``border`` / ``bg0`` — ``$D020`` / ``$D021``; written as separate pokes
-      (callers that read back ``$D021`` independently rely on the standalone
-      register). ``None`` leaves that register untouched. Hires and MultiHires
-      both pass ``0x00`` for both on every path (including REU-staged) so the
-      engage is unconditionally black — per-frame code (``push()`` for hires,
-      the swap-tracker IRQ for REU-staged mhires) takes over from the first
-      real frame onward; this call only covers the window before that.
-    * ``clear`` — do the ``$2000`` + ``$0400`` zeroing. ``True`` for every
-      single-buffer path (the engage clean-field). The REU / host-DMA
-      double-buffer paths pass ``False`` because they zero both VIC *banks*
-      themselves; they still want the register pokes from here.
+      as-is. The double-buffered modes pass bank 0, which a leaked bank-swap
+      handler may have left.
     * ``clear_region_ids`` — ``(bitmap_region_id, screen_region_id)`` ⇒ clear via
       the delta-cached ``write_region`` path (the scope, which relocates the VIC
       bank and reuses the IDs as its spacer-row baseline). ``None`` ⇒ clear via
       ``write_memory_file`` (the display modes' one-time bulk clear, which
       bypasses the delta cache the first ``push`` rebuilds)."""
-    if clear:
-        if clear_region_ids is None:
-            api.write_memory_file(f"{bitmap_base:04X}", bytes(SCREEN.BITMAP_BYTES))
-            api.write_memory_file(f"{screen_base:04X}", bytes(SCREEN.N_CELLS))
-        else:
-            bitmap_region_id, screen_region_id = clear_region_ids
-            api.write_region(bitmap_base, bytes(SCREEN.BITMAP_BYTES), region_id=bitmap_region_id)
-            api.write_region(screen_base, bytes(SCREEN.N_CELLS), region_id=screen_region_id)
+    api.write_regs("d020", 0x00, 0x00)
+    api.write_memory_file(f"{SCREEN.COLOR_RAM:04X}", bytes(SCREEN.N_CELLS))
+    if clear_region_ids is None:
+        api.write_memory_file(f"{screen_base:04X}", bytes(SCREEN.N_CELLS))
+        api.write_memory_file(f"{bitmap_base:04X}", bytes(SCREEN.BITMAP_BYTES))
+    else:
+        bitmap_region_id, screen_region_id = clear_region_ids
+        api.write_region(screen_base, bytes(SCREEN.N_CELLS), region_id=screen_region_id)
+        api.write_region(bitmap_base, bytes(SCREEN.BITMAP_BYTES), region_id=bitmap_region_id)
     if dd00 is not None:
         api.write_memory(f"{CIA2.PORT_A:04X}", f"{dd00:02X}")
     api.write_memory("d018", d018)
     api.write_memory("d016", d016)
-    if border is not None:
-        api.write_regs("d020", border)
-    if bg0 is not None:
-        api.write_regs("d021", bg0)
     api.write_memory("d011", d011)
 
 
@@ -306,16 +291,19 @@ class BitmapDisplayMode(DisplayMode):
         arm_frame(api, tracker, cue=self._take_palette_cue())
         self._note_armed(dd00_value)
 
+    def _clear_bank_2(self, api: C64Backend) -> None:
+        api.write_memory_file(f"{VIC_BANK_2.BITMAP:04X}", bytes(REU_VIDEO_BITMAP_LEN))
+        api.write_memory_file(f"{VIC_BANK_2.SCREEN:04X}", bytes(REU_VIDEO_BITMAP_SCREEN_LEN))
+
     def _setup_reu_doublebuffer(
         self, api: C64Backend, handler: bytes, tracker_len: int = FRAME_TRACKER_LEN
     ) -> None:
-        """Zero both banks' bitmap and screen pages, so the off-screen bank
-        shows no garbage on the first swap, pin bank 0, and install the REU
-        dispatcher `handler`."""
-        for bank in (VIC_BANK_0, VIC_BANK_2):
-            api.write_memory_file(f"{bank.BITMAP:04X}", bytes(REU_VIDEO_BITMAP_LEN))
-            api.write_memory_file(f"{bank.SCREEN:04X}", bytes(REU_VIDEO_BITMAP_SCREEN_LEN))
-            if self._blend_table is not None:
+        """Zero what engage_bitmap_mode has not, so the off-screen bank shows
+        no garbage on the first swap, pin bank 0, and install the REU dispatcher
+        `handler`."""
+        self._clear_bank_2(api)
+        if self._blend_table is not None:
+            for bank in (VIC_BANK_0, VIC_BANK_2):
                 api.write_memory_file(f"{bank.SCREEN_ALT:04X}", bytes(REU_VIDEO_BITMAP_SCREEN_LEN))
         api.write_memory(f"{CIA2.PORT_A:04X}", f"{DD00_BANK_0:02X}")
         self._displayed_bank = 0
@@ -404,17 +392,12 @@ class BitmapDisplayMode(DisplayMode):
         reporting_handler: bytes = HOSTDMA_SWAP_REPORTING_IRQ_HANDLER,
         tracker_len: int = HOSTDMA_TRACKER_LEN,
     ) -> None:
-        """Zero both VIC banks' bitmap+screen, pin bank 0, and install the
-        minimal vblank swap IRQ. Mirrors the REU setup minus the REU staging —
-        the caller has already set $D011/$D018/$D016 and the initial bg0/border.
+        """Zero bank 2's bitmap+screen, pin bank 0, and install the minimal
+        vblank swap IRQ. Mirrors the REU setup minus the REU staging — the
+        caller has already run engage_bitmap_mode, which clears bank 0.
         audio_pump_active is always False: NMI audio is on the $FFFA vector,
         independent of this $0314 raster IRQ."""
-        zeros_bitmap = bytes(REU_VIDEO_BITMAP_LEN)
-        zeros_screen = bytes(REU_VIDEO_BITMAP_SCREEN_LEN)
-        api.write_memory_file(f"{VIC_BANK_0.BITMAP:04X}", zeros_bitmap)
-        api.write_memory_file(f"{VIC_BANK_0.SCREEN:04X}", zeros_screen)
-        api.write_memory_file(f"{VIC_BANK_2.BITMAP:04X}", zeros_bitmap)
-        api.write_memory_file(f"{VIC_BANK_2.SCREEN:04X}", zeros_screen)
+        self._clear_bank_2(api)
         api.write_memory(f"{CIA2.PORT_A:04X}", f"{DD00_BANK_0:02X}")
         self._displayed_bank = 0
         self._install_bank_swap_irq(
