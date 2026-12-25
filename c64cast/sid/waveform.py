@@ -113,7 +113,7 @@ from .voice_scope import (
     VoiceScopeRenderer,
     _layout_lr,
     _mirror_glyph_h,
-    restore_char_mode_display,
+    restore_vic_bank_0,
 )
 
 if TYPE_CHECKING:
@@ -1228,7 +1228,7 @@ class WaveformScene(VoiceScopeRenderer, Scene):
         ]
         steps += [
             ("primary SID silence", self.api.silence_sid),
-            ("char-mode display restore", partial(restore_char_mode_display, self.api)),
+            ("VIC bank restore", partial(restore_vic_bank_0, self.api)),
             ("flush silence", self.api.flush),
             ("SID hardware config restore", self._restore_sid_hw_config),
         ]

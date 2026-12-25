@@ -1304,11 +1304,11 @@ class LifecycleTests(_MidiTestCase):
 
         scene, api = _make_scene()
         scene._apply_vic_hires_bank()
-        self.assertEqual(api.memories.get("D018"), "18")
+        api.memories["DD00"] = "95"
         api.silence_sid = link_down  # type: ignore[method-assign]
         with self.assertLogs("c64cast.sid.midi_scene", level="ERROR"):
             scene.teardown()
-        self.assertEqual(api.memories.get("D018"), "14")
+        self.assertEqual(api.memories["DD00"], "97")
 
     def test_the_midi_port_closes_before_the_sid_is_silenced(self):
         order: list[str] = []
@@ -1320,19 +1320,13 @@ class LifecycleTests(_MidiTestCase):
 
         self.assertEqual(order, ["port close", "SID silence"])
 
-    def test_teardown_leaves_d018_on_the_char_mode_default(self):
-        # The scope ran in hires ($18). Teardown hands the next scene the
-        # char-mode matrix pointer, not the bitmap layout it was using.
+    def test_teardown_leaves_the_bitmap_pointer_on_the_bitmap(self):
+        # The VIC draws the bitmap until the next scene writes $D011.
         scene, api = _make_scene()
         scene._apply_vic_hires_bank()
         self.assertEqual(api.memories.get("D018"), "18")
         scene.teardown()
-        # The literal is the point: comparing against VIC.D018_CHAR_DEFAULT
-        # compares teardown's write to the constant it wrote it from, which
-        # stayed green with that constant set to the hires $18. $14 = matrix at
-        # bank+$0400, chargen at +$1000, bitmap bit clear; test_voice_scope pins
-        # the constant to it.
-        self.assertEqual(api.memories.get("D018"), "14")
+        self.assertEqual(api.memories.get("D018"), "18")
 
     def test_the_scene_ends_at_duration_s(self):
         scene, _ = _make_scene()

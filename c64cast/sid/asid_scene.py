@@ -52,7 +52,7 @@ from .voice_scope import (
     IDLE_VOICE_COLOR,
     VoiceScopeRenderer,
     _layout_lr,
-    restore_char_mode_display,
+    restore_vic_bank_0,
 )
 
 log = logging.getLogger(__name__)
@@ -916,7 +916,7 @@ class AsidScene(VoiceScopeRenderer, Scene):
         steps += [
             ("primary SID silence", self.api.silence_sid),
             ("SID address config restore", self._restore_config),
-            ("char-mode display restore", partial(restore_char_mode_display, self.api)),
+            ("VIC bank restore", partial(restore_vic_bank_0, self.api)),
             ("flush", self.api.flush),
         ]
         run_teardown_steps(log, type(self).__name__, steps)

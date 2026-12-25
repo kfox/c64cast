@@ -10,6 +10,7 @@ from typing import cast
 from c64cast.hw.backend import C64Backend
 from c64cast.hw.c64 import (
     CIA2,
+    D018_HIRES_PAGE_A,
     SCREEN,
     VIC,
     VIC_BANK_0,
@@ -215,10 +216,11 @@ class BitmapDisplayMode(DisplayMode):
         uninstall_bank_swap_irq(api, drain_reu_copy=self.use_reu_staged)
         if self._blend_table is not None:
             # uninstall restores $DD00 but not $D018, which the flicker
-            # handler may have left on the $0C00 page — a char scene would
-            # then read its matrix from the wrong offset. Only safe after
-            # uninstall: before it, the next field's IRQ restores the page.
-            api.write_memory(f"{VIC.D018_MEMORY:04X}", f"{VIC.D018_CHAR_DEFAULT:02X}")
+            # handler may have left on the $0C00 page. The bitmap stays up until
+            # the next scene writes $D011, so the value has to be a bitmap one.
+            # Only safe after uninstall: before it, the next field's IRQ
+            # restores the page.
+            api.write_memory(f"{VIC.D018_MEMORY:04X}", f"{D018_HIRES_PAGE_A:02X}")
         api.invalidate_cache()
 
     def _hostdma_swap_target(self) -> tuple[int, int, int, int, int, int]:

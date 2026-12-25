@@ -266,27 +266,19 @@ class AsidSceneTest(unittest.TestCase):
 
         scene, api = self._make()
         self._bring_up(scene)
-        self.assertEqual(api.memories["D018"], "18")
+        api.memories["DD00"] = "95"
         api.silence_sid = link_down  # type: ignore[method-assign]
         with self.assertLogs("c64cast.sid.asid_scene", level="ERROR"):
             scene.teardown()
-        # $14 is the char-mode byte; the scope left the bitmap layout ($18).
-        self.assertEqual(api.memories["D018"], "14")
+        self.assertEqual(api.memories["DD00"], "97")
 
-    def test_teardown_leaves_d018_on_the_char_mode_default(self):
-        # The scope ran in hires ($18 = bitmap at bank+$2000). Teardown claims
-        # to hand the next scene the char-mode default, so it must write
-        # VIC.D018_CHAR_DEFAULT, not its own.
+    def test_teardown_leaves_the_bitmap_pointer_on_the_bitmap(self):
+        # The VIC draws the bitmap until the next scene writes $D011.
         scene, api = self._make()
         self._bring_up(scene)
         self.assertEqual(api.memories["D018"], "18")
         scene.teardown()
-        # The literal is the point: comparing against VIC.D018_CHAR_DEFAULT
-        # compares teardown's write to the constant it wrote it from, and stayed
-        # green with that constant set to the hires $18. $14 = matrix at
-        # bank+$0400, char gen at +$1000, bitmap bit clear; test_voice_scope
-        # pins the constant to it.
-        self.assertEqual(api.memories["D018"], "14")
+        self.assertEqual(api.memories["D018"], "18")
 
     def _make_multi(self, sockets=None, **kwargs):
         """A scene on a config-capable (Ultimate-like) backend. `sockets` seeds

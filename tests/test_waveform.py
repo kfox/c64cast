@@ -1264,9 +1264,8 @@ class WaveformSceneTest(unittest.TestCase):
         self.assertIn("SILENCE", api.regs)
         self.assertIn("RESTORE_IRQ", api.regs)
 
-    def test_teardown_leaves_d018_on_the_char_mode_default(self):
-        # The scope ran in hires ($18). Teardown hands the next scene the
-        # char-mode matrix pointer, not the bitmap layout it was using.
+    def test_teardown_leaves_the_bitmap_pointer_on_the_bitmap(self):
+        # The VIC draws the bitmap until the next scene writes $D011.
         from c64cast.sid.waveform import WaveformScene
 
         api = FakeAPI()
@@ -1275,10 +1274,7 @@ class WaveformSceneTest(unittest.TestCase):
         self.addCleanup(scene.teardown)  # setup() starts the register poll thread
         self.assertEqual(api.memories.get("D018"), "18")
         scene.teardown()
-        # The literal is the point: comparing against VIC.D018_CHAR_DEFAULT
-        # compares teardown's write to the constant it wrote it from. $14 =
-        # matrix at bank+$0400, char gen at +$1000, bitmap bit clear.
-        self.assertEqual(api.memories.get("D018"), "14")
+        self.assertEqual(api.memories.get("D018"), "18")
 
     def test_a_failing_irq_restore_does_not_starve_the_silence_and_display(self):
         # Every restore in this teardown once shared a single try, so the first
@@ -1292,10 +1288,11 @@ class WaveformSceneTest(unittest.TestCase):
         scene = WaveformScene(api, audio=None, file=self.sid_path)
         scene.setup()
         api.restore_kernal_irq_vector = link_down  # type: ignore[method-assign]
+        api.memories["DD00"] = "95"
         with self.assertLogs("c64cast.sid.waveform", level="ERROR"):
             scene.teardown()
         self.assertIn("SILENCE", api.regs)
-        self.assertEqual(api.memories.get("D018"), "14")
+        self.assertEqual(api.memories["DD00"], "97")
 
     def test_a_failing_irq_restore_does_not_starve_the_cycle_pre_silence(self):
         # _cycle_silence_current's two halves also shared one try: a failed

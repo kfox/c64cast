@@ -737,15 +737,14 @@ class FlickerPushTest(unittest.TestCase):
                 page_b = cast(FlickerComposeBuffers, buffers)["screen_b"]
                 np.testing.assert_array_equal(page_b, buffers["screen"])
 
-    def test_teardown_restores_d018(self):
-        """Nothing else re-asserts it, so a following char scene would read its
-        matrix from the $0C00 offset."""
+    def test_teardown_leaves_the_first_bitmap_page_on_screen(self):
+        """The VIC draws the bitmap until the next scene writes $D011."""
         for mode in self._modes():
             api = FakeAPI()
             mode.setup(api)
             api.memories.clear()
             mode.teardown(api)
-            self.assertEqual(api.memories.get("D018"), "14")
+            self.assertEqual(api.memories.get("D018"), "18")
 
 
 class FlickerResolveTest(unittest.TestCase):
