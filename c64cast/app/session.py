@@ -441,8 +441,9 @@ _STARTUP_FADE_STEP_S = 0.04
 
 def _fade_to_black(api: C64Backend) -> None:
     """Fade whatever the machine is showing to black, from its own colors. Only
-    the border, background and color RAM fade, which is all of a text screen; a
-    link that can't read them back goes straight to black."""
+    the border, background and color RAM fade, which is all of a text screen; on a
+    link that can't read them back, the border and background go straight to
+    black and the text keeps its colors."""
     border_and_background = text = None
     if api.profile.supports_read:
         border_and_background = api.read_memory(VIC.D020_BORDER, 2)

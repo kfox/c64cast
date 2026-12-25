@@ -1691,6 +1691,7 @@ class RefineCapabilitiesTest(unittest.TestCase):
     def test_run_basic_clear_loop_runs_the_prg_over_dmarun_and_swallows_failure(self):
         patch.object(self.api, "flush").start()
         patch.object(self.api, "invalidate_cache").start()
+        patch.object(self.api, "_emit").start()
         dmarun = patch.object(self.api.socket_dma, "dmarun").start()
         post = patch.object(self.api.session, "post").start()
         self.api.run_basic_clear_loop()
@@ -1703,6 +1704,7 @@ class RefineCapabilitiesTest(unittest.TestCase):
 
     def test_the_screen_goes_black_once_the_clear_loop_runs(self):
         calls: list[object] = []
+        patch.object(self.api, "flush").start()
         patch.object(
             self.api.socket_dma, "dmarun", side_effect=lambda *_a, **_k: calls.append("run")
         ).start()
