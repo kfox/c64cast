@@ -55,6 +55,14 @@ class PhaseConfigTest(unittest.TestCase):
             tool.write_config(cfg_path, "ab.mkv", flicker=False, staged=staged)
             self.assertIs(cfgmod.load(str(cfg_path)).video.use_reu_staged, staged)
 
+    def test_every_phase_keeps_the_palette_the_scorer_matches(self) -> None:
+        tool = _load("flicker_tear_ab")
+        cfg_path = Path(tempfile.mkdtemp()) / "phase.toml"
+        for flicker in (True, False):
+            with self.subTest(flicker=flicker):
+                tool.write_config(cfg_path, "ab.mkv", flicker=flicker)
+                self.assertEqual(cfgmod.load(str(cfg_path)).color.hardware_palette, "off")
+
     def test_a_windows_clip_path_is_written_as_itself(self) -> None:
         tool = _load("flicker_tear_ab")
         cfg_path = Path(tempfile.mkdtemp()) / "phase.toml"
