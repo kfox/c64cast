@@ -989,6 +989,30 @@ class WaveformSceneTest(unittest.TestCase):
         finally:
             os.unlink(overlap_sid)
 
+    def test_a_relocated_display_is_off_before_bank_0_shows_the_tune(self):
+        from c64cast.sid.waveform import WaveformScene
+
+        with tempfile.NamedTemporaryFile("wb", suffix=".sid", delete=False) as f:
+            f.write(_make_sid_header(load_addr=0x2700, data_offset=124))
+            f.write(bytes(2048))
+            overlap_sid = f.name
+        self.addCleanup(os.unlink, overlap_sid)
+        api = FakeAPI()
+        scene = WaveformScene(api, audio=None, file=overlap_sid, song=1, duration_s=10.0)
+        scene.setup()
+        self.addCleanup(scene.teardown)  # setup() starts the register poll thread
+        self.assertEqual(api.memories["DD00"], "95")
+        api.ops.clear()
+        with patch("c64cast.sid.voice_scope.time.sleep") as settle:
+            settle.side_effect = lambda _s: api.ops.append(("settle",))
+            scene.teardown()
+        # $2B is bitmap mode with the display enable (bit 4) clear.
+        off = api.ops.index(("write_memory", "D011", "2b"))
+        settled = api.ops.index(("settle",))
+        bank_0 = api.ops.index(("write_memory", "DD00", "97"))
+        self.assertLess(off, settled)
+        self.assertLess(settled, bank_0)
+
     def test_rejects_sid_spanning_both_banks_display(self):
         """A SID whose payload overlaps the display regions of BOTH bank 0
         and bank 2 (e.g. $2700 through past $A000) leaves no free VIC bank

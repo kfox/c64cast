@@ -113,6 +113,7 @@ from .voice_scope import (
     VoiceScopeRenderer,
     _layout_lr,
     _mirror_glyph_h,
+    blank_bitmap_display,
     restore_vic_bank_0,
 )
 
@@ -1226,8 +1227,11 @@ class WaveformScene(VoiceScopeRenderer, Scene):
             for base in self._sid_addresses
             if base != SID.BASE
         ]
+        steps.append(("primary SID silence", self.api.silence_sid))
+        if self._dd00 != CIA2.PORT_A_BANK_0:
+            # The tune is what sits where bank 0's bitmap would be.
+            steps.append(("relocated display off", partial(blank_bitmap_display, self.api)))
         steps += [
-            ("primary SID silence", self.api.silence_sid),
             ("VIC bank restore", partial(restore_vic_bank_0, self.api)),
             ("flush silence", self.api.flush),
             ("SID hardware config restore", self._restore_sid_hw_config),

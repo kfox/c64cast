@@ -197,6 +197,24 @@ class SetupTest(unittest.TestCase):
         _set_up(machine)
         self.assertEqual(machine.ram[0xD011] & 0x80, 0)
 
+    def test_the_text_screen_is_blank_before_it_shows(self):
+        # What a SID scope leaves: bitmap mode, its pointer and its cell colors.
+        machine = _Machine()
+        machine.ram[0xD018] = 0x18
+        machine.ram[0xD011] = 0x3B
+        machine.ram[0x0400 : 0x0400 + 1000] = b"\x51" * 1000
+        shown: list[tuple[int, bytes]] = []
+        write = machine.write_memory
+
+        def record(address: str, data_hex: str) -> None:
+            if int(address, 16) == 0xD011:
+                shown.append((machine.ram[0xD018], bytes(machine.ram[0x0400:0x07E8])))
+            write(address, data_hex)
+
+        with mock.patch.object(machine, "write_memory", record):
+            _set_up(machine)
+        self.assertEqual(shown, [(0x14, b"\x20" * 1000)])
+
     def test_shows_a_black_160x200_picture(self):
         machine = _Machine()
         machine.vram[:] = b"\x55" * len(machine.vram)

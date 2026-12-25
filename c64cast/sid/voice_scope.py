@@ -47,12 +47,13 @@ from __future__ import annotations
 
 import logging
 import random
+import time
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 import numpy as np
 
-from c64cast.hw.c64 import CIA2, SCREEN, RegionID
+from c64cast.hw.c64 import CIA2, SCREEN, VIC, RegionID
 from c64cast.scenes.bitmap_text import ascii_to_screen_code as _ascii_to_screen_code
 from c64cast.scenes.bitmap_text import load_glyphs as _load_glyphs
 from c64cast.video.modes import engage_bitmap_mode
@@ -112,6 +113,11 @@ META_ROW = 23
 # every scene and bank except waveform.py's bank-1 fallback, whose matrix
 # offset has to clear the SID payload (waveform.D018_BANK1).
 D011_HIRES_ON = "3b"  # bitmap mode + display enable, raster MSB clear
+# Still a bitmap mode: the VIC reads the display enable once a frame, so the
+# rest of the current one is drawn in whatever mode this names.
+D011_HIRES_OFF = "2b"
+# Two PAL frames: the one the write lands in, and one for link jitter.
+DISPLAY_OFF_SETTLE_S = 0.04
 D016_STANDARD = "08"  # 40-col, no multicolor
 
 COLOR_NIBBLE_MASK = 0x0F
@@ -171,9 +177,16 @@ def restore_vic_bank_0(api: C64Backend) -> None:
     """Put VIC bank 0 back for the next scene, and leave $D018 on the bitmap.
 
     The VIC stays in bitmap mode until the next scene writes $D011, so a
-    char-mode $D018 here draws $0000-$1FFF as a picture until then. Every
-    display mode and the title card set $D018 for themselves."""
+    char-mode $D018 here draws $0000-$1FFF as a picture until then."""
     api.write_memory(f"{CIA2.PORT_A:04X}", f"{CIA2.PORT_A_BANK_0:02X}")
+
+
+def blank_bitmap_display(api: C64Backend) -> None:
+    """Turn the display off, and return once the VIC has stopped drawing. The
+    next scene's $D011 write turns it back on."""
+    api.write_memory(f"{VIC.D011_CONTROL_1:04X}", D011_HIRES_OFF)
+    api.flush()
+    time.sleep(DISPLAY_OFF_SETTLE_S)
 
 
 def _mirror_glyph_h(glyph: bytes) -> bytes:
