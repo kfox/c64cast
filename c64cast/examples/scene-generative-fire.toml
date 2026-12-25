@@ -7,14 +7,14 @@
 # entirely host-side, so it adds no U64 traffic.
 #
 # `fire` color-maps black→red→yellow→white, a near-perfect fit for the C64
-# palette. It renders through ANY display mode; a CHAR display (mcm here, or
-# petscii) is the robust pairing with a SID audio source (it reserves only
-# screen RAM at $0400, so the typical $1000-load HVSC tune fits — see the
-# scene-generative-sid.toml notes on the bitmap/$2000 constraint).
+# palette. It renders through ANY display mode; petscii is the robust pairing
+# with a SID audio source, as it reserves only screen RAM at $0400. mcm (here)
+# also reserves $3000-$37FF, which a $1000-load tune under 8 KB clears — see the
+# scene-generative-sid.toml notes on what each display reserves.
 #
 # Fire looks markedly better on a BITMAP display — set `display = "mhires"` if
 # your .sid loads high enough to clear the $2000 bitmap (above ~$3F40; e.g. a
-# Rob Hubbard tune). mcm (below) works with any tune but renders the flames as
+# Rob Hubbard tune). mcm (below) works with more tunes but renders the flames as
 # coarser character cells.
 #
 # `audio_source = "sid"` ignores [audio].enabled (the chip plays on its own)

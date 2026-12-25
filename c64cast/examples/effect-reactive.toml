@@ -22,10 +22,10 @@
 # inert (the identity transform). trails always works, reactive or not.
 #
 # Display note (same as scene-generative-sid.toml): a SID audio source can't
-# relocate the C64 display, so a CHAR display (mcm here, or petscii) is the
-# robust pairing — it reserves only screen RAM at $0400, fitting the typical
-# $1000-load HVSC tune. A bitmap display (mhires/hires) also reserves $2000 and
-# is refused for most tunes.
+# relocate the C64 display. petscii is the robust pairing, as it reserves only
+# screen RAM at $0400; mcm (here) also reserves $3000-$37FF, which a $1000-load
+# tune under 8 KB clears. A bitmap display (mhires/hires) reserves $2000-$3F3F
+# and is refused for most tunes.
 #
 # Supply your own .sid — HVSC (https://hvsc.c64.org) is the canonical archive.
 # Drop a tune into assets/sids/ and set `file =`, or omit it to scan assets/sids/.

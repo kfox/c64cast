@@ -18,9 +18,9 @@
 #
 # SID + mhires caveat: a SID audio source cannot relocate the display, so the
 # tune's payload must clear BOTH $0400 and the $2000 bitmap. Most HVSC tunes
-# load at $1000 and are refused with an actionable error — use a char display
-# (mcm/petscii) with `spectrum_petscii` for those, or a tune loading above
-# $3F40 for this one.
+# load at $1000 and are refused with an actionable error — use
+# `display = "petscii"` with `spectrum_petscii` for those, or a tune loading
+# above $3F40 for this one.
 #
 # Requires the `mic` extra: `uv tool install 'c64cast[mic]'`.
 #

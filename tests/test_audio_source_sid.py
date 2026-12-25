@@ -142,6 +142,12 @@ class SidFileAudioSourceTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "hires bitmap"):
                 self._src(path, is_bitmapped=True)
 
+    def test_a_screen_ram_conflict_advises_loading_above_the_bitmap(self):
+        path = self._write(make_psid(load=0x0400, init=0x0400, play=0x0401, payload=(0x60, 0x60)))
+        with self.assertLogs("c64cast.audio.audio_source", level="WARNING"):
+            with self.assertRaisesRegex(ValueError, r"screen RAM.*loads above \$3F40"):
+                self._src(path, is_bitmapped=True)
+
     def test_setup_runs_player_with_avoid_and_play_bank(self):
         path = self._write(make_psid(load=0x1000, payload=(0x60,) * 0x40))
         api = FakeAPI()
