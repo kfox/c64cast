@@ -555,6 +555,7 @@ class Scene:
         streamer = self.audio if isinstance(self.audio, AudioStreamer) else None
         mode.nmi_audio = streamer is not None
         if not move_display(self.api, streamer, old, mode):
+            self.redraw()
             return False
         self.display_mode = mode
         if self.audio is not None:
@@ -2093,8 +2094,18 @@ class VideoScene(MediaFileMixin, Scene):
         if source is None:
             return
         source.retarget(self.decode_target(self._aspect))
+        self._take_mode_tempo()
         self._move_tempo(source)
         self._last_rendered_img = None
+
+    def _take_mode_tempo(self) -> None:
+        """Start from the new mode's drain, in this pass and the next laps."""
+        self._followed_tempo = None
+        if self.tempo_for_mode is not None:
+            assert self.display_mode is not None
+            configured = self.tempo_for_mode(self.display_mode)
+            self.tempo_from_link = configured is None
+            self._fixed_tempo = 1.0 if configured is None else configured
 
     def _move_tempo(self, source: AVFileSource) -> None:
         """Compensate for the new mode's drain instead of the old one's. Not
@@ -2103,11 +2114,6 @@ class VideoScene(MediaFileMixin, Scene):
         tr = self.transport
         if not isinstance(self.audio, AudioStreamer) or (tr.touched and not tr.resync):
             return
-        if self.tempo_for_mode is not None:
-            assert self.display_mode is not None
-            configured = self.tempo_for_mode(self.display_mode)
-            self.tempo_from_link = configured is None
-            self._fixed_tempo = 1.0 if configured is None else configured
         self._take_tempo()
         source.move_tempo(
             self.tempo_scale,

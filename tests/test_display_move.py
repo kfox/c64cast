@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import itertools
 import unittest
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import Any, cast
 from unittest import mock
 
@@ -78,6 +78,26 @@ def writes(api: FakeAPI, since: int = 0) -> list[tuple[int, bytes]]:
             addr = rest[0] if isinstance(rest[0], int) else int(rest[0], 16)
             out.append((addr, rest[1]))
     return out
+
+
+def lose_writes_between(api: FakeAPI, first: int, end: int) -> Iterator[int]:
+    """Lose the writes to C64 memory numbered ``first`` up to ``end`` from
+    here, whatever their address. The iterator's next value is how many have
+    been sent."""
+    sent = itertools.count()
+
+    def losing(write: Callable[..., None]) -> Callable[..., None]:
+        def lossy(*args: Any) -> None:
+            if first <= next(sent) < end:
+                api.delivery_epoch += 1
+            else:
+                write(*args)
+
+        return lossy
+
+    for name in ("write_memory", "write_memory_file", "write_regs"):
+        setattr(api, name, losing(getattr(api, name)))
+    return sent
 
 
 def ram(api: FakeAPI) -> dict[int, int]:
@@ -376,6 +396,22 @@ class PumpMoveTest(unittest.TestCase):
                             unparked=body(st) if addr == REU_PUMP_BODY_SUBROUTINE_ADDR else b"",
                             unrestored=addr == VECTORS.IRQ,
                         )
+        self.assertGreater(silenced, 0)
+
+    def test_a_link_that_drops_briefly_never_costs_the_keyboard(self):
+        """Lost writes in a row, which can take the pump entry and the CIA #1
+        unmask behind it while the mask ahead of them landed."""
+        silenced = 0
+        for start, lost in itertools.product((self._with_mic, self._with_stream), (3, 6)):
+            for first in itertools.count():
+                st, api, old = start("petscii")
+                sent = lose_writes_between(api, first, first + lost)
+                with self.subTest(start=start.__name__, lost=lost, first=first):
+                    self._move(st, api, old, "mcm")
+                    self.assertEqual(ram(api)[CIA1.ICR], CIA1.ICR_ENABLE_TIMER_A)
+                    silenced += not st.running
+                if next(sent) <= first + lost:
+                    break
         self.assertGreater(silenced, 0)
 
     def test_a_soundtrack_that_falls_silent_keeps_its_clock(self):

@@ -405,6 +405,25 @@ class VideoSceneMoveTest(unittest.TestCase):
         self.assertIs(self.scene.display_mode, old)
         cast(Any, self.source).retarget.assert_not_called()
 
+    def test_a_held_picture_is_drawn_again_when_the_old_mode_comes_back(self):
+        # Setting the old mode up again cleared the screen under it.
+        self.scene._last_render_epoch = 0
+        self._move(MultiHiresDisplayMode(), moved=False)
+        self.assertIsNone(self.scene._last_render_epoch)
+
+    def test_the_next_lap_starts_at_the_new_modes_tempo(self):
+        for name, prepare in (("playing", lambda: None), ("mute path", self._mute)):
+            with self.subTest(name):
+                self.setUp()
+                self.scene.tempo_for_mode = lambda mode: 0.7
+                self.scene._followed_tempo = 0.95
+                self.scene._followed_file = self.scene.filepath
+                self.scene._followed_from = 0.7
+                prepare()
+                self._move(MultiHiresDisplayMode())
+                self.scene._take_tempo()
+                self.assertEqual(self.scene._starting_tempo(), 0.7)
+
     def test_only_a_streamer_shares_the_machine_with_the_mode(self):
         mode = MultiHiresDisplayMode()
         self._move(mode)

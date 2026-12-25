@@ -2990,6 +2990,7 @@ class AudioStreamer:
         )
         # Masked with or without a dispatcher: between two character modes
         # $0314 still names the entry being written.
+        self._cia1_unmask_owed = True
         self._require_confirmed(
             "entry",
             lambda: self._write_pump_entry(REU_IRQ_HANDLER_TRACKED, dispatcher_owns_irq=True),
@@ -3017,9 +3018,16 @@ class AudioStreamer:
         with self._pump_trim_lock:
             self._pump_trim_token += 1
         self._stop_mic_lead_servo()
+        # Kept from the unwind, which leaves a mask it finds owed in place when
+        # its $0314 restore fails. A rehook masks only over a confirmed setup,
+        # so whatever $0314 names here is whole.
+        rehook_masked, self._cia1_unmask_owed = self._cia1_unmask_owed, False
         self._unwind_pump_install(
             restore_irq_vector=not dispatcher_owns_irq, dispatcher_owns_irq=dispatcher_owns_irq
         )
+        if rehook_masked:
+            self._cia1_unmask_owed = True
+            run_teardown_steps(log, type(self).__name__, [self._cia1_unmask_step()])
         self._pump_paused_at = None
         if self._reu_stream is not None:
             self._reu_stream.fall_silent()
