@@ -92,6 +92,9 @@ TICK_COUNTER_ADDR = 0xC803  # kernal-chain tick divider counter
 NOPS_COUNTER_ADDR = 0xC804  # per-IRQ op-loop counter
 # Timer B's low byte as it reads once every slot due so far has been played.
 PLAYED_TICKS_ADDR = 0xC805
+# Frames too long for their tick always leave another slot due, and the kernal's
+# keyboard scan and jiffy clock wait for as long as the handler keeps going.
+MAX_SLOTS_PER_IRQ = 8
 # $FB-$FE is the documented free-for-user zero page; neither the BASIC
 # clear-loop nor the kernal IRQ tail touches it.
 ZP_PTR = 0xFB
@@ -124,7 +127,7 @@ WAITED_OP_EXTRA_CYCLES = 13
 # kernal IRQ entry/exit, the $EA31 chain every Nth tick). The wait column is
 # wire-supplied, so the bound matters: 28 ops each carrying the maximum 255-cycle
 # wait cost 9324 cycles for one chip, over half a 60 Hz NTSC frame, and the read
-# head is open-loop with no way to resynchronize.
+# head is open-loop, so the C64 only catches up once the frames get shorter.
 FRAME_BUDGET_FRACTION = 0.8
 
 # 22 non-control registers + 3 voices x 2 control writes (hard restart).
@@ -350,9 +353,9 @@ def fit_frame_to_budget(
 ) -> list[tuple[int, int, int]]:
     """Scale a frame's inter-write waits down until it fits ``budget_cycles``.
 
-    A frame longer than the consume period does not queue politely: the CIA
-    fires again before the handler returns, so the 6510 never leaves it — the
-    jiffy clock, ``SCNKEY`` and the whole kernal tail stop, and the open-loop
+    A frame longer than the consume period does not queue politely: another
+    is due before the handler finishes it, so the 6510 has little time for
+    anything else — the jiffy clock and ``SCNKEY`` slow down, and the open-loop
     read head keeps advancing against slots nobody applied. The ``0x30`` recipe
     supplies the waits from the wire, so they are the part that must give.
 
@@ -446,7 +449,7 @@ def build_player_symbols(
 ) -> tuple[bytes, dict[str, int]]:
     """Assemble the CIA #1 Timer A IRQ player for a given slot size.
 
-    An IRQ plays every slot due, not one: CIA #1 holds a single pending Timer A
+    An IRQ plays every slot due, up to ``MAX_SLOTS_PER_IRQ``, not one: CIA #1 holds a single pending Timer A
     interrupt, so a tick that falls while the CPU is halted or still busy with
     the one before is lost, and at one slot per IRQ each lost tick would leave
     the C64 a slot further behind its stream for good. Timer B counts the
@@ -458,7 +461,7 @@ def build_player_symbols(
     the REU read-back, exactly like the tracked audio pump), then execute the
     slot's ops (self-modify a ``STA`` target, write value, busy-wait ``wait``
     units). Then chain ``$EA31`` every ``tick_divider``-th IRQ (keeping SCNKEY /
-    jiffy ~60 Hz) and lean-exit the rest. A/X/Y are freely clobbered — the kernal
+    jiffy ~60 Hz), and any that hit the slot limit, and lean-exit the rest. A/X/Y are freely clobbered — the kernal
     ROM IRQ entry ($FF48) already saved them and the tail restores them.
 
     ``tick_divider`` must be 1..255 — it becomes an ``LDA #N`` immediate, and
@@ -498,16 +501,20 @@ def build_player_symbols(
             a.emit(0xCD, register, 0xDF)  # CMP $DF<register>
             a.branch(0xD0, f"reu{register:02x}")
 
+    a.emit(0xA2, MAX_SLOTS_PER_IRQ)  # LDX #max
     # --- a slot due? -------------------------------------------------------
     a.label("due")
+    a.branch(0xF0, "chain")  # BEQ chain (X = 0: the slot limit)
     played = (PLAYED_TICKS_ADDR & 0xFF, (PLAYED_TICKS_ADDR >> 8) & 0xFF)
     a.emit(0xAD, *played)  # LDA played
     a.emit(0xCD, CIA1.TIMER_B_LO & 0xFF, (CIA1.TIMER_B_LO >> 8) & 0xFF)  # CMP $DC06
     a.branch(0xD0, "play")
+    a.label("play_branch_end")
 
     # --- tick divider: chain $EA31 every Nth IRQ, lean-exit the rest -------
     a.emit(0xCE, TICK_COUNTER_ADDR & 0xFF, (TICK_COUNTER_ADDR >> 8) & 0xFF)  # DEC tick
     a.branch(0xD0, "lean")  # BNE lean
+    a.label("chain")
     a.emit(0xA9, tick_divider)  # LDA #N
     a.emit(0x8D, TICK_COUNTER_ADDR & 0xFF, (TICK_COUNTER_ADDR >> 8) & 0xFF)  # STA tick
     a.emit(0x4C, KERNAL.IRQ_HANDLER & 0xFF, (KERNAL.IRQ_HANDLER >> 8) & 0xFF)  # JMP $EA31
@@ -567,10 +574,7 @@ def build_player_symbols(
     a.branch(0xF0, "tail")  # BEQ tail (0 ops → hold tick)
     a.emit(0x8D, NOPS_COUNTER_ADDR & 0xFF, (NOPS_COUNTER_ADDR >> 8) & 0xFF)  # STA nops
     # ptr += 1 (skip n_ops byte)
-    a.emit(0xE6, ZP_PTR)  # INC $FB
-    a.branch(0xD0, "op0")  # BNE +2
-    a.emit(0xE6, ZP_PTR + 1)  # INC $FC
-    a.label("op0")
+    a.emit(0xE6, ZP_PTR)  # INC $FB  (never carries: the buffer is page-aligned)
 
     a.label("oploop")
     a.emit(0xA0, 0x00, 0xB1, ZP_PTR)  # LDY #0 ; LDA ($FB),Y   (addr_lo)
@@ -593,6 +597,7 @@ def build_player_symbols(
     a.branch(0xD0, "oploop")  # BNE oploop
 
     a.label("tail")
+    a.emit(0xCA)  # DEX
     a.jmp("due")
 
     # --- delay subroutine: A = units, ~5 cyc each --------------------------
@@ -619,6 +624,23 @@ def build_player(
     return build_player_symbols(
         slot_size, tick_divider, ring_base=ring_base, verify_registers=verify_registers
     )[0]
+
+
+def _play_branch() -> tuple[int, int]:
+    """Where the operand of the handler's ``BNE play`` is, and its value. Every
+    variant of the handler has the same bytes up to there."""
+    _, symbols = build_player_symbols(slot_size_for_chips(1), 1)
+    end = symbols["play_branch_end"]
+    return end - 1, symbols["play"] - end
+
+
+def _stop_playing(api: C64Backend) -> None:
+    """Make the handler return after the slot under way, however many are due.
+
+    Unhooking ``$0314`` alone does not reach a handler that is catching up. One
+    byte, so a handler that is running reads the old branch or the new one."""
+    addr, _ = _play_branch()
+    api.write_memory(f"{addr:04X}", "00")
 
 
 def clamp_frame_rate(frame_rate_hz: float) -> float:
@@ -656,9 +678,10 @@ def tick_divider_for_rate(rate_hz: float) -> int:
 
 def restore_kernal_irq(api: C64Backend, system: str) -> None:
     """Hand the C64's IRQ back to the kernal: ``$0314/$0315`` → ``$EA31`` and
-    CIA #1 Timer A → this system's kernal latch, with Timer B stopped.
+    CIA #1 Timer A → this system's kernal latch, with the ring player and Timer B
+    stopped.
 
-    Idempotent, best-effort (never raises), and the first two matter on their own,
+    Idempotent, best-effort (never raises), and the vector and the latch each matter on their own,
     which is why they live in one function rather than at each caller's
     discretion. Restoring only the vector leaves the jiffy clock, SCNKEY and
     every kernal timing service running at whatever cadence the ASID stream
@@ -680,6 +703,7 @@ def restore_kernal_irq(api: C64Backend, system: str) -> None:
         api.write_memory(f"{CIA1.TIMER_A_LO:04X}", f"{latch & 0xFF:02X}{(latch >> 8) & 0xFF:02X}")
 
     steps: tuple[tuple[str, Callable[[], object]], ...] = (
+        ("ring player halt", lambda: _stop_playing(api)),
         (
             "kernal IRQ vector",
             lambda: api.write_regs(
@@ -952,6 +976,8 @@ class AsidRingPlayer:
         return True
 
     def _count_ticks_from_now(self) -> None:
+        addr, displacement = _play_branch()
+        self.api.write_memory(f"{addr:04X}", f"{displacement:02X}")
         self.api.write_memory(f"{PLAYED_TICKS_ADDR:04X}", "FF")
         self.api.write_memory(f"{CIA1.TIMER_B_LO:04X}", "FFFF")
         self.api.write_memory(f"{CIA1.CRB:04X}", f"{CIA1.CRB_COUNT_TIMER_A:02X}")
@@ -1058,6 +1084,7 @@ class AsidRingPlayer:
         return True
 
     def _unhook(self) -> None:
+        _stop_playing(self.api)
         self.api.write_regs(
             f"{VECTORS.IRQ:04X}", KERNAL.IRQ_HANDLER & 0xFF, (KERNAL.IRQ_HANDLER >> 8) & 0xFF
         )

@@ -550,9 +550,9 @@ class AsidScene(VoiceScopeRenderer, Scene):
         their *cost* is not: a `0x30` recipe supplies a wait per write straight
         off the wire, and 28 maximum waits are already over half a 60 Hz NTSC
         frame for a single chip. An overrunning frame is not a dropped frame —
-        the CIA fires again before the handler returns, so the 6510 stays inside
-        it and the kernal tail (jiffy clock, SCNKEY) stops for as long as the
-        stream keeps it up."""
+        another is due before the handler finishes it, so the sound falls behind
+        and the kernal tail (jiffy clock, SCNKEY) slows for as long as the stream
+        keeps it up."""
         budget = player.frame_cycle_budget()
         cost = frame_cycle_cost(ops)
         if cost <= budget:
