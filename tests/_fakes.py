@@ -382,6 +382,7 @@ class FakeAPI:
 
     def cue_song_reinit(self, song, *, play_bank=None):
         self.cue_song_reinits.append(song)
+        self._sid_audio_start = time.time()
         self.cue_song_reinit_play_banks.append(play_bank)
 
     def put_config_item(self, category, item, value, *, timeout=3.0):
@@ -396,6 +397,9 @@ class FakeAPI:
         if self.device_info is None:
             raise RuntimeError("no device info (fake)")
         return dict(self.device_info)
+
+    def set_sid_play_enabled(self, enabled):
+        self.ops.append(("set_sid_play_enabled", enabled))
 
     def silence_sid(self):
         self.regs["SILENCE"] = ()
@@ -919,6 +923,8 @@ def fake_host_emu(**attrs):
     emu.any_routine_capped = False
     emu.saw_undecodable_opcode = False
     emu.init_truncation = None
+    emu.silent_without_play = True
+    emu.sid_bases = (0xD400,)
     emu.play_rate_hz.return_value = 60.0
     for name, value in attrs.items():
         setattr(emu, name, value)

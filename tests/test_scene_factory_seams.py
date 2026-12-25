@@ -153,9 +153,8 @@ class SlideshowRebuildWiringTest(unittest.TestCase):
         self.assertEqual(mode._cell_strategy, "error-min")
 
     def test_the_rebuild_withholds_double_buffer_under_the_reu_audio_pump(self):
-        # The rebuild handed audio_reu_pump_active to resolve_flicker_tolerance and
-        # withheld it from resolve_double_buffer, so a slideshow running the REU mic
-        # pump could get the $0314 raster IRQ the pump already owns.
+        # Without audio_reu_pump_active, a slideshow running the REU mic pump could
+        # get the $0314 raster IRQ the pump already owns.
         cfg = Config()
         cfg.audio.use_reu_pump = True
         cfg.video.double_buffer = True

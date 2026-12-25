@@ -561,7 +561,9 @@ each cell's pair of hardware colors into a shade the sixteen-color palette
 does not contain — the trick behind Dragon Breed's sky and Mayhem in
 Monsterland's water. The alternation is owned by a C64-side raster IRQ that
 free-runs at the VIC's field rate no matter how fast the host pushes frames,
-so it costs nothing on the link beyond a second screen page.
+so it costs nothing on the link beyond a second screen page. It runs on frames
+staged through a RAM Expansion Unit; without one, or with
+`[video].use_reu_staged = false`, the scene plays unblended and the log says so.
 
 ![Figure 3-3. Two hardware colors, one per field, fused by the eye into a shade the VIC-II has no register for.](img/fig-3-3-flicker.png)
 

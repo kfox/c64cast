@@ -8,6 +8,7 @@ import os
 import random
 import shutil
 import tempfile
+import time
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -989,6 +990,30 @@ class WaveformSceneTest(unittest.TestCase):
         finally:
             os.unlink(overlap_sid)
 
+    def test_a_relocated_display_is_off_before_bank_0_shows_the_tune(self):
+        from c64cast.sid.waveform import WaveformScene
+
+        with tempfile.NamedTemporaryFile("wb", suffix=".sid", delete=False) as f:
+            f.write(_make_sid_header(load_addr=0x2700, data_offset=124))
+            f.write(bytes(2048))
+            overlap_sid = f.name
+        self.addCleanup(os.unlink, overlap_sid)
+        api = FakeAPI()
+        scene = WaveformScene(api, audio=None, file=overlap_sid, song=1, duration_s=10.0)
+        scene.setup()
+        self.addCleanup(scene.teardown)  # setup() starts the register poll thread
+        self.assertEqual(api.memories["DD00"], "95")
+        api.ops.clear()
+        with patch("c64cast.sid.voice_scope.time.sleep") as settle:
+            settle.side_effect = lambda _s: api.ops.append(("settle",))
+            scene.teardown()
+        # $2B is bitmap mode with the display enable (bit 4) clear.
+        off = api.ops.index(("write_memory", "D011", "2b"))
+        settled = api.ops.index(("settle",))
+        bank_0 = api.ops.index(("write_memory", "DD00", "97"))
+        self.assertLess(off, settled)
+        self.assertLess(settled, bank_0)
+
     def test_rejects_sid_spanning_both_banks_display(self):
         """A SID whose payload overlaps the display regions of BOTH bank 0
         and bank 2 (e.g. $2700 through past $A000) leaves no free VIC bank
@@ -1263,10 +1288,10 @@ class WaveformSceneTest(unittest.TestCase):
         scene.teardown()
         self.assertIn("SILENCE", api.regs)
         self.assertIn("RESTORE_IRQ", api.regs)
+        self.assertIn("RESTORE_PLAY_RATE", api.regs)
 
-    def test_teardown_leaves_d018_on_the_char_mode_default(self):
-        # The scope ran in hires ($18). Teardown hands the next scene the
-        # char-mode matrix pointer, not the bitmap layout it was using.
+    def test_teardown_leaves_the_bitmap_pointer_on_the_bitmap(self):
+        # The VIC draws the bitmap until the next scene writes $D011.
         from c64cast.sid.waveform import WaveformScene
 
         api = FakeAPI()
@@ -1275,10 +1300,7 @@ class WaveformSceneTest(unittest.TestCase):
         self.addCleanup(scene.teardown)  # setup() starts the register poll thread
         self.assertEqual(api.memories.get("D018"), "18")
         scene.teardown()
-        # The literal is the point: comparing against VIC.D018_CHAR_DEFAULT
-        # compares teardown's write to the constant it wrote it from. $14 =
-        # matrix at bank+$0400, char gen at +$1000, bitmap bit clear.
-        self.assertEqual(api.memories.get("D018"), "14")
+        self.assertEqual(api.memories.get("D018"), "18")
 
     def test_a_failing_irq_restore_does_not_starve_the_silence_and_display(self):
         # Every restore in this teardown once shared a single try, so the first
@@ -1292,10 +1314,11 @@ class WaveformSceneTest(unittest.TestCase):
         scene = WaveformScene(api, audio=None, file=self.sid_path)
         scene.setup()
         api.restore_kernal_irq_vector = link_down  # type: ignore[method-assign]
+        api.memories["DD00"] = "95"
         with self.assertLogs("c64cast.sid.waveform", level="ERROR"):
             scene.teardown()
         self.assertIn("SILENCE", api.regs)
-        self.assertEqual(api.memories.get("D018"), "14")
+        self.assertEqual(api.memories["DD00"], "97")
 
     def test_a_failing_irq_restore_does_not_starve_the_cycle_pre_silence(self):
         # _cycle_silence_current's two halves also shared one try: a failed
@@ -2027,6 +2050,18 @@ class WaveformSceneTest(unittest.TestCase):
         finally:
             scene.teardown()
 
+    def test_cycle_style_starts_the_scope_when_the_backend_cued_the_subtune(self):
+        api = FakeAPI()
+        scene = waveform.WaveformScene(api, None, file=self.sid_path, song=1, duration_s=10.0)
+        scene.setup()
+        try:
+            cued_at = time.time() - 0.5
+            with patch.object(api, "sid_audio_start_time", return_value=cued_at):
+                scene.cycle_style(api)
+            self.assertEqual(scene._sid_start_time, cued_at)
+        finally:
+            scene.teardown()
+
     def test_cycle_style_relookups_songlengths(self):
         # When duration_s wasn't explicit and a SongLengths DB is present,
         # the new song's duration must be re-resolved from the DB.
@@ -2414,6 +2449,35 @@ class WaveformPollCatchupTest(unittest.TestCase):
             scene._poll_regs()
         self.assertEqual(scene._host_emu.tick_play.call_count, 1)
         self.assertEqual(scene._ticks_done, 1, "the batch ran every pass it was asked for")
+        self.assertIn("can't keep up", "\n".join(logs.output))
+
+    def test_a_backlog_that_clears_at_once_is_not_reported_as_lag(self):
+        # The scope starts a third of a second behind the chip.
+        scene = self._scene()
+        scene._reg_poll_hz = 208.0
+        scene._poll_dt = scene._poll_period = 1 / 208.0
+        scene._sid_start_time = 1000.0
+        with (
+            patch.object(waveform, "time", FrozenClock(1000.33)),
+            patch.object(sid_host_emu, "time", FrozenClock(0.0, "monotonic", 0.00019)),
+            self.assertNoLogs("c64cast.sid.waveform", level="WARNING"),
+        ):
+            scene._poll_regs()
+        self.assertEqual(scene._ticks_done, 13)
+
+    def test_a_batch_that_loses_ground_to_its_own_run_time_is_reported_as_lag(self):
+        # 4 ticks are 10 ms of song, and the thread sleeps 8 ms after the 4 ms
+        # they take to run.
+        scene = self._scene()
+        scene._reg_poll_hz, scene._poll_dt, scene._poll_period = 400.0, 0.0025, 0.008
+        scene._sid_start_time = 1000.0
+        with (
+            patch.object(waveform, "time", FrozenClock(1000.025)),
+            patch.object(sid_host_emu, "time", FrozenClock(0.0, "monotonic", 0.0011)),
+            self.assertLogs("c64cast.sid.waveform", level="WARNING") as logs,
+        ):
+            scene._poll_regs()
+        self.assertEqual(scene._ticks_done, 4)
         self.assertIn("can't keep up", "\n".join(logs.output))
 
     def test_the_catchup_warning_is_reached_again_for_the_next_subtune(self):

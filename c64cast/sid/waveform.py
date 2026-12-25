@@ -58,6 +58,7 @@ from c64cast.video.palette import C64_COLORS
 
 from .emusid_mixer import apply_emusid_model, apply_emusid_routing
 from .sid_autoconfig import plan_model_config_for_header, required_models_for
+from .sid_hold import SidHold
 
 # Several of these are re-exported for back-compat: tests/test_waveform.py
 # imports parse_sid_header / _play_bank_for_footprints from this module.
@@ -71,6 +72,7 @@ from .sid_host_emu import (
     _play_bank_for_footprints,
     _sid_payload_extent,
     analyze_placement,
+    backlog_outlasts_grace,
     describe_pass_cost,
     detect_play_rate_hz,
     detect_sid_addresses,
@@ -113,7 +115,8 @@ from .voice_scope import (
     VoiceScopeRenderer,
     _layout_lr,
     _mirror_glyph_h,
-    restore_char_mode_display,
+    blank_bitmap_display,
+    restore_vic_bank_0,
 )
 
 if TYPE_CHECKING:
@@ -447,6 +450,7 @@ class WaveformScene(VoiceScopeRenderer, Scene):
         self._rebuild_scope_for_sids()
         # Snapshotted before the address map changes, restored on teardown.
         self._sid_session = SidHwSession(self.api)
+        self._hold = SidHold(self.api)
         # The host emulator must advance the song at the SAME rate the real
         # machine calls PLAY or the scope drifts out of sync with the audio: the
         # video rate for a vsync tune, its own faster rate for a CIA-timed
@@ -1201,6 +1205,21 @@ class WaveformScene(VoiceScopeRenderer, Scene):
         """Restore the SID address config snapshotted by _apply_sid_hw_config."""
         self._sid_session.restore()
 
+    def freeze(self) -> bool:
+        return self._hold.freeze(self._host_emu, self._poll)
+
+    def unfreeze(self, held_s: float) -> None:
+        stood_still = self._hold.unfreeze()
+        self.start_time += held_s
+        if self._silence_since is not None:
+            self._silence_since += held_s
+        self._sid_start_time += stood_still
+        # The chips' envelopes ran on, muted, through the pause.
+        with self._reg_lock:
+            for emu in self._emulators:
+                emu.advance_envelopes_through_pause(stood_still)
+        self._poll.start()
+
     def teardown(self):
         # Order: vector first, then silence, then the SID-config restore.
         # Silencing before the vector restore lets the IRQ fire between the
@@ -1213,7 +1232,7 @@ class WaveformScene(VoiceScopeRenderer, Scene):
         #
         # The PLAY-rate restore puts CIA #1 Timer A back to the kernal default so
         # the jiffy clock / SCNKEY / cursor blink resume at ~60 Hz for the next
-        # scene. No-op when never retuned.
+        # scene.
         steps: list[tuple[str, Callable[[], object]]] = [
             ("base teardown", super().teardown),
             ("poll stop", self._poll.stop),
@@ -1226,9 +1245,12 @@ class WaveformScene(VoiceScopeRenderer, Scene):
             for base in self._sid_addresses
             if base != SID.BASE
         ]
+        steps.append(("primary SID silence", self.api.silence_sid))
+        if self._dd00 != CIA2.PORT_A_BANK_0:
+            # The tune is what sits where bank 0's bitmap would be.
+            steps.append(("relocated display off", partial(blank_bitmap_display, self.api)))
         steps += [
-            ("primary SID silence", self.api.silence_sid),
-            ("char-mode display restore", partial(restore_char_mode_display, self.api)),
+            ("VIC bank restore", partial(restore_vic_bank_0, self.api)),
             ("flush silence", self.api.flush),
             ("SID hardware config restore", self._restore_sid_hw_config),
         ]
@@ -1602,12 +1624,12 @@ class WaveformScene(VoiceScopeRenderer, Scene):
 
     def _cycle_cue(self, api: C64Backend, new_song: int, play_bank: int | None) -> bool:
         """Fast flicker-free path for normal subtunes: cue the C64-side re-INIT
-        stub. Patches the song operand at $C401, patches the player MC's
+        stub. Patches the stub's song operand, patches the player MC's
         playBank for the new subtune (cue_song_reinit doesn't rebuild the MC,
         so a $36-needing subtune would otherwise keep the prior song's $37 and
         play silent — though those go through the relaunch path), then
-        atomically swaps $0314/$0315 → $C400; the very next kernal IRQ tick
-        runs the stub (JSR init / restore $D418 / restore $0314 → $C31D /
+        atomically swaps $0314/$0315 to the stub; the very next kernal IRQ tick
+        runs it (JSR init / restore $D418 / restore $0314 to the PLAY handler /
         chain to $EA31). PLAY resumes on the new subtune. Returns False (with
         is_done set) when the cue write fails."""
         try:
@@ -1646,12 +1668,11 @@ class WaveformScene(VoiceScopeRenderer, Scene):
         persistent state so a scroll trail or echo history from the prior
         subtune doesn't ghost-merge into the new one (only the in-memory
         buffers — the U64 bitmap catches up on the next _render_hires());
-        re-anchor the host-emu clock (the re-INIT stub runs on the next
-        kernal IRQ, ~1 frame, so the new subtune's PLAY tick 0 lines up with
-        now; see _poll_regs); re-arm the one-shot catch-up warning, since the
-        new subtune's PLAY may be affordable where the old one's was not; and
-        rebuild + restart the poll thread at the
-        new subtune's PLAY rate (it may be vsync vs the old one's CIA
+        re-anchor the host-emu clock to when the backend cued the re-INIT (the
+        cue returns only once it has settled the PLAY rate, ~0.3 s later);
+        re-arm the one-shot catch-up warning, since the new subtune's PLAY may
+        be affordable where the old one's was not; and rebuild + restart the
+        poll thread at the new subtune's PLAY rate (it may be vsync vs the old one's CIA
         multispeed — _resolve_poll_rate builds a fresh PollThread; stop+start
         is the supported restart pattern)."""
         now = time.time()
@@ -1669,7 +1690,7 @@ class WaveformScene(VoiceScopeRenderer, Scene):
         if self._last_y is not None:
             for i in range(len(self._last_y)):
                 self._last_y[i] = None
-        self._sid_start_time = now
+        self._sid_start_time = self.api.sid_audio_start_time() or now
         self._ticks_done = 0
         self._catchup_warned = False
         # The new subtune may carry a different PSID speed flag, so the cue's
@@ -1853,15 +1874,22 @@ class WaveformScene(VoiceScopeRenderer, Scene):
             # Ahead of (or exactly on) schedule — let wall-clock catch up.
             return
         n = min(n, self._MAX_CATCHUP_TICKS)
+        batch_s = self._poll_period * self._MAX_CATCHUP_PERIOD_FRACTION
         batch = run_catchup_passes(
             self._host_emu,
             self._absorb_play_tick,
             ticks=n,
-            seconds=self._poll_period * self._MAX_CATCHUP_PERIOD_FRACTION,
+            seconds=batch_s,
         )
         self._ticks_done += batch.passes
-        if batch.passes < n or batch.overran:
-            self._warn_catchup_behind(target - self._ticks_done)
+        backlog = target - self._ticks_done
+        if batch.overran or (
+            batch.passes < n
+            and backlog_outlasts_grace(
+                batch, backlog, tick_dt_s=self._poll_dt, wakeup_s=self._poll_period + batch_s
+            )
+        ):
+            self._warn_catchup_behind(backlog)
 
     def _absorb_play_tick(self) -> None:
         """Fold the host emulator's post-PLAY state into every chip's scope
@@ -1885,7 +1913,7 @@ class WaveformScene(VoiceScopeRenderer, Scene):
         time. The scope falls behind the audio from here on; nothing else is
         wrong, so this is a one-shot warning rather than a per-wakeup log.
 
-        Fires on a short batch AND on a batch that overran its time bound while
+        Fires on a backlog too long to clear AND on a batch that overran its time bound while
         still running every pass it was asked for — with one pass requested,
         those look identical in the pass count, and only the second says a
         single indivisible PLAY outlasts the bound."""

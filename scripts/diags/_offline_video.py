@@ -13,10 +13,10 @@ video scene goes through, then repeats what `VideoScene.process_frame` does
 from the trimmed picture on: the online auto-fit warm-up on the picture,
 the letterbox or pillarbox padding, then `_render_with_overlays`. Its
 `picture_mask` marks the screen pixels the picture covers, so a metric can
-leave the bars out as the color statistics do. Its backend has no REU and
-double buffering is off, so frames are pushed in place over host DMA, the
-path whose writes the framebuffer sees and whose per-frame delta is exactly
-what changed on screen. Flicker blending brings its own bank swap regardless.
+leave the bars out as the color statistics do. Staging and double buffering
+are off, so frames are pushed in place over host DMA, the path whose per-frame
+delta is exactly what changed on screen. Flicker blending needs its frames
+staged, so its write counts are the staged frame's.
 
 `shot_palettes` finds the 16-color table each stretch of a clip would get from
 `[color].hardware_palette_shots`, with every frame decoded ahead of the screen
@@ -40,14 +40,12 @@ import numpy as np
 from c64cast.app.config import ColorCfg, Config, SceneCfg
 from c64cast.app.scene_factory import _display_mode_for_scene
 from c64cast.hw.backend import ULTIMATE_PROFILE
-from c64cast.hw.c64 import VIC
 from c64cast.hw.hardware_palette import CUED_ANSWER_WAIT_S, UltimatePaletteWriter
 from c64cast.scenes.scenes import ONLINE_FIT_WARMUP_FRAMES, _render_with_overlays
 from c64cast.video import video
 from c64cast.video.aspect import crop_for_mode, pad_for_mode, screen_aspect
 from c64cast.video.framebuffer import Framebuffer
 from c64cast.video.modes.mhires import MultiHiresDisplayMode
-from c64cast.video.modes_irq import FRAME_TRACKER_ADDR, HOSTDMA_TRACKER_OFF_BG0
 from c64cast.video.palette import (
     ColorFit,
     ColorFitAccumulator,
@@ -215,14 +213,18 @@ class OfflineVideo:
         cfg.color = self.color
         cfg.video.double_buffer = False
         self.mode = _display_mode_for_scene(
-            self.display, SceneCfg(type="video", file="offline"), cfg
+            self.display,
+            SceneCfg(type="video", file="offline"),
+            cfg,
+            reu_available=self.color.flicker_tolerance != "off",
         )
         self.api = RenderBackend()
         self.api.profile = ULTIMATE_PROFILE
         self.framebuffer = Framebuffer()
         self.api.add_write_listener(self.framebuffer.on_write)
-        self.api.add_write_listener(self._commit_staged_bg0)
+        self.api.add_reu_write_listener(self.framebuffer.on_reu_write)
         self.api.add_write_listener(lambda a, d: self.writes.append(Write(a, len(d))))
+        self.api.add_reu_write_listener(lambda a, d: self.writes.append(Write(a, len(d))))
         self.mode.setup(self.api)
         self._scene = SimpleNamespace(name="offline/video", effects=[], overlays=[])
         self._online: ColorFitAccumulator | None = None
@@ -233,14 +235,6 @@ class OfflineVideo:
         elif self.color.auto_fit and not self.color.force_palette:
             self.mode.set_color_fit(None)
             self._online = ColorFitAccumulator(strength=1.0)
-
-    def _commit_staged_bg0(self, address: int, data: bytes) -> None:
-        """A bank-swapping push stages bg0 in the swap tracker, and the C64's
-        swap IRQ copies it into $D021; the host never writes $D021 itself, so
-        the framebuffer would keep showing the bg0 from setup."""
-        offset = FRAME_TRACKER_ADDR + HOSTDMA_TRACKER_OFF_BG0 - address
-        if 0 <= offset < len(data):
-            self.framebuffer.on_write(VIC.D021_BG0, bytes([data[offset] & 0x0F]))
 
     def reset_pick_state(self) -> None:
         assert isinstance(self.mode, MultiHiresDisplayMode)

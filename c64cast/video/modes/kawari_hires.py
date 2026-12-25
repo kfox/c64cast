@@ -49,6 +49,7 @@ from c64cast.video.modes_irq import (
 )
 
 from .bitmap import COMMIT_POLL_INTERVAL_S, COMMIT_WAIT_TIMEOUT_S
+from .char import clear_char_screen
 from .packed import PackedComposeBuffers, PackedPixelDisplayMode
 
 log = logging.getLogger(__name__)
@@ -189,6 +190,9 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
         self._palette_cue = 0
         mask_irq_sources(api, drain_reu_copy=api.profile.supports_reu)
         api.write_memory(f"{VIC.D020_BORDER:04X}", "00")
+        # The text screen shows until the Kawari's own mode covers it.
+        clear_char_screen(api)
+        api.write_memory(f"{VIC.D018_MEMORY:04X}", f"{VIC.D018_CHAR_DEFAULT:02X}")
         # Bit 7 is bit 8 of the raster compare. The TeensyROM+ boot can leave
         # it set, which moves the flip IRQ's line off the bottom of the frame.
         api.write_memory(f"{VIC.D011_CONTROL_1:04X}", f"{_D011_TEXT:02X}")

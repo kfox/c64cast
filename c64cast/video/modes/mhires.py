@@ -10,7 +10,7 @@ import cv2
 import numpy as np
 
 from c64cast.hw.backend import C64Backend
-from c64cast.hw.c64 import CIA2, D018_HIRES_PAGE_A, VIC_BANK_0, VIC_BANK_2, RegionID
+from c64cast.hw.c64 import D018_HIRES_PAGE_A, RegionID
 from c64cast.scenes.text_surface import MHiresTextSurface
 from c64cast.video.dither import DITHER_METHODS, error_diffuse_cells
 from c64cast.video.flicker import (
@@ -23,11 +23,8 @@ from c64cast.video.flicker import (
 )
 from c64cast.video.modes_irq import (
     BANK_SWAP_IRQ_HANDLER_ADDR,
-    DD00_BANK_0,
     FRAME_TRACKER_ADDR,
     MHIRES_FRAME_TRACKER_LEN,
-    REU_VIDEO_BITMAP_LEN,
-    REU_VIDEO_BITMAP_SCREEN_LEN,
     bank_swap_chunk_size,
     bank_swap_irq_handler,
     push_mhires_via_reu,
@@ -446,7 +443,7 @@ class MultiHiresDisplayMode(BitmapDisplayMode):
         # on the first REAL swap (the ready flag starts zeroed — see
         # install_bank_swap_irq), so this closes the gap until then.
         single_buffer = not self.use_reu_staged and not self.double_buffer
-        if not single_buffer or self._blend_table is not None:
+        if not single_buffer:
             self._quiesce_irqs_for_double_buffer(api)
         engage_bitmap_mode(
             api,
@@ -458,22 +455,6 @@ class MultiHiresDisplayMode(BitmapDisplayMode):
             clear=single_buffer,
         )
         self._reset_pick_state()
-        if self._blend_table is not None:
-            # self.double_buffer stays False: the plain host-DMA path installs a
-            # swap handler with no $D018 phase toggle, and the two cannot both
-            # own $0314. The handler is the hires one unmodified — it already
-            # writes bg0 to $D021, which hires ignores and mhires needs.
-            self._setup_flicker_doublebuffer(api)
-            self._log_flicker_arming(
-                self._blend_table, blendable="c1 + c2 (c3 is $D800 and bg0 is $D021 — both solid)"
-            )
-            if self.palette_mode != "percell":
-                log.warning(
-                    "mhires: palette_mode=%r allocates 4 global slots and does not "
-                    "blend — the pages are held identical and the picture is the "
-                    "plain 16-color one. Blending needs the per-cell slot pick.",
-                    self.palette_mode,
-                )
         if self.double_buffer:
             self._setup_hostdma_doublebuffer(api)
             log.info(
@@ -484,23 +465,27 @@ class MultiHiresDisplayMode(BitmapDisplayMode):
                 FRAME_TRACKER_ADDR,
             )
         if self.use_reu_staged:
-            # So the off-screen bank shows no garbage on the first swap. $D800
-            # is not banked, so it keeps whatever the prior scene left there
-            # until the first IRQ overwrites it from REU.
-            zeros_bitmap = bytes(REU_VIDEO_BITMAP_LEN)
-            zeros_screen = bytes(REU_VIDEO_BITMAP_SCREEN_LEN)
-            api.write_memory_file(f"{VIC_BANK_0.BITMAP:04X}", zeros_bitmap)
-            api.write_memory_file(f"{VIC_BANK_0.SCREEN:04X}", zeros_screen)
-            api.write_memory_file(f"{VIC_BANK_2.BITMAP:04X}", zeros_bitmap)
-            api.write_memory_file(f"{VIC_BANK_2.SCREEN:04X}", zeros_screen)
-            api.write_memory(f"{CIA2.PORT_A:04X}", f"{DD00_BANK_0:02X}")
-            self._displayed_bank = 0
+            # $D800 is not banked, so it keeps whatever the prior scene left
+            # there until the first IRQ overwrites it from the REU.
             handler = bank_swap_irq_handler(
-                api.profile, mhires=True, pump=self.audio_reu_pump_active
+                api.profile,
+                mhires=True,
+                pump=self.audio_reu_pump_active,
+                flicker=self._blend_table is not None,
             )
-            self._install_bank_swap_irq(
-                api, handler, MHIRES_FRAME_TRACKER_LEN, audio_pump_active=self.audio_reu_pump_active
-            )
+            self._setup_reu_doublebuffer(api, handler, MHIRES_FRAME_TRACKER_LEN)
+            if self._blend_table is not None:
+                self._log_flicker_arming(
+                    self._blend_table,
+                    blendable="c1 + c2 (c3 is $D800 and bg0 is $D021 — both solid)",
+                )
+                if self.palette_mode != "percell":
+                    log.warning(
+                        "mhires: palette_mode=%r allocates 4 global slots and does not "
+                        "blend — the pages are held identical and the picture is the "
+                        "plain 16-color one. Blending needs the per-cell slot pick.",
+                        self.palette_mode,
+                    )
             log.info(
                 "mhires: REU bank-swap pipeline armed "
                 "(bank 0 ↔ bank 2, IRQ @ $%04X, tracker @ $%04X, "
@@ -640,30 +625,6 @@ class MultiHiresDisplayMode(BitmapDisplayMode):
         bitmap_bytes = buffers["bitmap"].tobytes()
         screen_bytes = buffers["screen"].tobytes()
         color_bytes = buffers["color"].tobytes()
-        if self._blend_table is not None:
-            # Both pages plus the shared bitmap into the off-screen bank, then
-            # color RAM into the shared $D800 (one copy serves both banks and
-            # both fields, hence the c3 tear), then arm. The alternation
-            # free-runs, so the next phase-0 vblank brings the pair set up whole.
-            self._await_page_flip(api)
-            (
-                target,
-                bm_addr,
-                page_a,
-                page_b,
-                bm_id,
-                page_a_id,
-                page_b_id,
-                dd00,
-            ) = self._flicker_swap_target()
-            page_b_bytes = cast(MHiresFlickerComposeBuffers, buffers)["screen_b"].tobytes()
-            api.write_region(bm_addr, bitmap_bytes, region_id=bm_id)
-            api.write_region(page_a, screen_bytes, region_id=page_a_id)
-            api.write_region(page_b, page_b_bytes, region_id=page_b_id)
-            api.write_region(0xD800, color_bytes, region_id=RegionID.COLOR)
-            self._arm_flicker_swap(api, bg0, dd00)
-            self._displayed_bank = target
-            return
         if self.use_reu_staged:
             push_mhires_via_reu(
                 api,
@@ -672,6 +633,7 @@ class MultiHiresDisplayMode(BitmapDisplayMode):
                 color_bytes,
                 bg0,
                 self._reu_slot,
+                screen_b=self._second_page(buffers),
                 cue=self._take_palette_cue(),
             )
             self._reu_slot += 1

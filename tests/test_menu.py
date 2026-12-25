@@ -35,7 +35,7 @@ class BitmapMode:
         return f"palette_mode={v}"
 
     def shown_pages(self):
-        return SCREEN.BITMAP, (SCREEN.RAM,)
+        return SCREEN.BITMAP, SCREEN.RAM
 
 
 class PetsciiMode:
@@ -323,11 +323,6 @@ class RenderTest(unittest.TestCase):
                 self.assertIn(screen, painted)
                 self.assertIn(bitmap, painted)
                 self.assertEqual({page & 0x8000 for page in painted}, {screen & 0x8000})
-
-    def test_flicker_blended_scene_gets_the_panel_on_both_screen_pages(self):
-        mode = MultiHiresDisplayMode(flicker_tolerance="subtle")
-        mode._displayed_bank = 1
-        self.assertLessEqual({0x8400, 0x8C00}, self._painted(mode))
 
     def test_staged_bitmap_skips_panel(self):
         mode = BitmapMode()

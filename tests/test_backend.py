@@ -212,6 +212,8 @@ class AbstractContractTest(unittest.TestCase):
             def invalidate_region(self, region_id): ...
             def add_write_listener(self, callback): ...
             def remove_write_listener(self, callback): ...
+            def add_reu_write_listener(self, callback): ...
+            def remove_reu_write_listener(self, callback): ...
             def format_write_latency(self):
                 return None
 
@@ -230,6 +232,7 @@ class AbstractContractTest(unittest.TestCase):
             lambda: b.launch_program("x.prg"),
             lambda: b.run_sid_player(b"PSID"),
             lambda: b.cue_song_reinit(1),
+            lambda: b.set_sid_play_enabled(False),
             lambda: b.reu_write(0, b"\x00"),
             lambda: b.silence_sid(),
             lambda: b.restore_kernal_irq_vector(),
@@ -547,6 +550,25 @@ class BufferedWriteBackendTest(unittest.TestCase):
     def test_region_accepts_bytearray(self):
         b = self._b()
         self.assertEqual(b.write_region(0x0400, bytearray(b"\x01\x02"), region_id=1), 2)
+
+    def test_reu_listeners_get_the_named_offset_once_the_link_took_the_write(self):
+        from c64cast.hw.api import SocketDMAError, Ultimate64API
+
+        with mock.patch("c64cast.hw.api.SocketDMAClient") as client:
+            api = Ultimate64API("http://example.invalid")
+        seen: list[tuple[int, bytes]] = []
+        cb = lambda a, d: seen.append((a, bytes(d)))  # noqa: E731
+        api.add_reu_write_listener(cb)
+        client.return_value.reuwrite.side_effect = SocketDMAError("gone")
+        with self.assertRaises(SocketDMAError):
+            api.reu_write(0xE10000, b"\x01")
+        self.assertEqual(seen, [])
+        client.return_value.reuwrite.side_effect = None
+        api.reu_write(0xE10000, b"\x01")
+        self.assertEqual(seen, [(0xE10000, b"\x01")])
+        api.remove_reu_write_listener(cb)
+        api.reu_write(0xE10000, b"\x02")
+        self.assertEqual(len(seen), 1)
 
     def test_listeners_receive_writes_and_can_be_removed(self):
         b = self._b()

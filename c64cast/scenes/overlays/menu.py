@@ -339,22 +339,21 @@ class MenuOverlay(Overlay):
         self, api: C64Backend, cell_row: int, idx: int, text: str, fg: int
     ) -> None:
         assert self._glyphs is not None
-        bitmap_base, screen_bases = cast("BitmapDisplayMode", self._mode).shown_pages()
-        for screen_base in screen_bases:
-            # Force the repaint over the scene's per-frame bitmap redraw, as in
-            # _paint_char_row.
-            api.invalidate_region(RegionID.MENU_ROW_BITMAP + idx)
-            api.invalidate_region(RegionID.MENU_ROW_SCREEN + idx)
-            bitmap_text.paint_text_row(
-                api,
-                self._glyphs,
-                cell_row=cell_row,
-                text=text,
-                fg=fg,
-                bg=_PANEL_BG,
-                col=_PANEL_COL,
-                bitmap_base=bitmap_base,
-                screen_base=screen_base,
-                bitmap_region_id=RegionID.MENU_ROW_BITMAP + idx,
-                screen_region_id=RegionID.MENU_ROW_SCREEN + idx,
-            )
+        bitmap_base, screen_base = cast("BitmapDisplayMode", self._mode).shown_pages()
+        # Force the repaint over the scene's per-frame bitmap redraw, as in
+        # _paint_char_row.
+        api.invalidate_region(RegionID.MENU_ROW_BITMAP + idx)
+        api.invalidate_region(RegionID.MENU_ROW_SCREEN + idx)
+        bitmap_text.paint_text_row(
+            api,
+            self._glyphs,
+            cell_row=cell_row,
+            text=text,
+            fg=fg,
+            bg=_PANEL_BG,
+            col=_PANEL_COL,
+            bitmap_base=bitmap_base,
+            screen_base=screen_base,
+            bitmap_region_id=RegionID.MENU_ROW_BITMAP + idx,
+            screen_region_id=RegionID.MENU_ROW_SCREEN + idx,
+        )

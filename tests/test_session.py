@@ -1360,6 +1360,9 @@ class BuildPreviewAndRecordingTest(unittest.TestCase):
         on_write = fb_cls.return_value.on_write
         api.add_write_listener.assert_called_once_with(on_write)
         api.remove_write_listener.assert_called_once_with(on_write)
+        on_reu_write = fb_cls.return_value.on_reu_write
+        api.add_reu_write_listener.assert_called_once_with(on_reu_write)
+        api.remove_reu_write_listener.assert_called_once_with(on_reu_write)
 
     def _record(self, path: str, recording_dir: Path | None = None, *, start_error=None):
         cfg = cfgmod.Config()

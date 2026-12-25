@@ -11,7 +11,6 @@ from c64cast.hw.backend import C64Backend
 from c64cast.hw.c64 import (
     CIA2,
     D018_HIRES_PAGE_A,
-    D018_HIRES_PAGE_B,
     SCREEN,
     VIC,
     VIC_BANK_0,
@@ -28,9 +27,6 @@ from c64cast.video.modes_irq import (
     COMMIT_REPORT_ADDR,
     DD00_BANK_0,
     DD00_BANK_2,
-    FLICKER_SWAP_IRQ_HANDLER,
-    FLICKER_SWAP_REPORTING_IRQ_HANDLER,
-    FLICKER_TRACKER_LEN,
     FRAME_TRACKER_LEN,
     HOSTDMA_SWAP_IRQ_HANDLER,
     HOSTDMA_SWAP_REPORTING_IRQ_HANDLER,
@@ -49,7 +45,7 @@ from .base import BitmapComposeBuffers, DisplayMode, FlickerComposeBuffers, fade
 log = logging.getLogger(__name__)
 
 # How long a push waits for the C64 to report the previous page flip. A flip
-# lands within two fields (flicker commits on phase 0 only), so this is about
+# lands within a field or two, so this is about
 # fifteen fields of a C64 that is not running its IRQ, such as one the
 # Ultimate menu has frozen.
 COMMIT_WAIT_TIMEOUT_S = 0.25
@@ -96,9 +92,9 @@ def engage_bitmap_mode(
       Hires uses ``d016="08"`` (no multicolor); mhires ``d016="18"``.
     * ``bitmap_base`` / ``screen_base`` — the bitmap + screen-matrix addresses.
       Default to VIC bank 0 ($2000/$0400); the scope relocates these to bank 2.
-    * ``dd00`` — CIA2 ``$DD00`` VIC-bank select, written FIRST so the clear lands
-      in the bank VIC will fetch from. ``None`` leaves the bank as-is (kernal
-      default bank 0 — the display modes never relocate).
+    * ``dd00`` — CIA2 ``$DD00`` VIC-bank select, written after the clear: until
+      then the new bank holds whatever RAM was there. ``None`` leaves the bank
+      as-is (kernal default bank 0 — the display modes never relocate).
     * ``border`` / ``bg0`` — ``$D020`` / ``$D021``; written as separate pokes
       (callers that read back ``$D021`` independently rely on the standalone
       register). ``None`` leaves that register untouched. Hires and MultiHires
@@ -115,8 +111,6 @@ def engage_bitmap_mode(
       bank and reuses the IDs as its spacer-row baseline). ``None`` ⇒ clear via
       ``write_memory_file`` (the display modes' one-time bulk clear, which
       bypasses the delta cache the first ``push`` rebuilds)."""
-    if dd00 is not None:
-        api.write_memory(f"{CIA2.PORT_A:04X}", f"{dd00:02X}")
     if clear:
         if clear_region_ids is None:
             api.write_memory_file(f"{bitmap_base:04X}", bytes(SCREEN.BITMAP_BYTES))
@@ -125,6 +119,8 @@ def engage_bitmap_mode(
             bitmap_region_id, screen_region_id = clear_region_ids
             api.write_region(bitmap_base, bytes(SCREEN.BITMAP_BYTES), region_id=bitmap_region_id)
             api.write_region(screen_base, bytes(SCREEN.N_CELLS), region_id=screen_region_id)
+    if dd00 is not None:
+        api.write_memory(f"{CIA2.PORT_A:04X}", f"{dd00:02X}")
     api.write_memory("d018", d018)
     api.write_memory("d016", d016)
     if border is not None:
@@ -153,8 +149,7 @@ class BitmapDisplayMode(DisplayMode):
     is_bitmapped = True
     supports_compose = True
     is_bitmap_text_compatible = True
-    # Which VIC bank is currently displayed under the host-DMA page flips
-    # (plain and flicker): 0 ⇒ bank 0 on screen / paint bank 2 next, 1 ⇒ bank 2
+    # Which VIC bank is currently displayed under the host-DMA page flip: 0 ⇒ bank 0 on screen / paint bank 2 next, 1 ⇒ bank 2
     # on screen / paint bank 0 next. Subclasses reset it in __init__/setup. The
     # REU path never moves it: the C64 owns that bank (BANK_SWAP_STATE_ADDR).
     _displayed_bank: int = 0
@@ -175,6 +170,7 @@ class BitmapDisplayMode(DisplayMode):
     _commit_timeout_logged: bool = False
     # Both set by the subclasses' __init__.
     use_reu_staged: bool
+    audio_reu_pump_active: bool
     _blend_table: BlendTable | None
 
     def _quiesce_irqs_for_double_buffer(self, api: C64Backend) -> None:
@@ -197,7 +193,6 @@ class BitmapDisplayMode(DisplayMode):
         tracker_len: int = FRAME_TRACKER_LEN,
         *,
         audio_pump_active: bool,
-        tracker_init: bytes | None = None,
     ) -> None:
         """install_bank_swap_irq, recorded for teardown(). Recorded first, so
         an install the link cuts short is still unhooked."""
@@ -208,7 +203,6 @@ class BitmapDisplayMode(DisplayMode):
             handler_bytes,
             tracker_len,
             audio_pump_active=audio_pump_active,
-            tracker_init=tracker_init,
         )
 
     @property
@@ -222,10 +216,11 @@ class BitmapDisplayMode(DisplayMode):
         uninstall_bank_swap_irq(api, drain_reu_copy=self.use_reu_staged)
         if self._blend_table is not None:
             # uninstall restores $DD00 but not $D018, which the flicker
-            # handler may have left on the $0C00 page — a char scene would
-            # then read its matrix from the wrong offset. Only safe after
-            # uninstall: before it, the next field's IRQ restores the page.
-            api.write_memory(f"{VIC.D018_MEMORY:04X}", f"{VIC.D018_CHAR_DEFAULT:02X}")
+            # handler may have left on the $0C00 page. The bitmap stays up until
+            # the next scene writes $D011, so the value has to be a bitmap one.
+            # Only safe after uninstall: before it, the next field's IRQ
+            # restores the page.
+            api.write_memory(f"{VIC.D018_MEMORY:04X}", f"{D018_HIRES_PAGE_A:02X}")
         api.invalidate_cache()
 
     def _hostdma_swap_target(self) -> tuple[int, int, int, int, int, int]:
@@ -250,14 +245,11 @@ class BitmapDisplayMode(DisplayMode):
             DD00_BANK_2,
         )
 
-    def shown_pages(self) -> tuple[int, tuple[int, ...]]:
-        """The bitmap address and screen-matrix addresses of the last frame the
-        host wrote straight to VIC memory: on screen, or on its way there. A
-        flicker blend shows two matrices in turn."""
+    def shown_pages(self) -> tuple[int, int]:
+        """The bitmap address and screen-matrix address of the last frame the
+        host wrote straight to VIC memory: on screen, or on its way there."""
         bank = VIC_BANK_2 if self._displayed_bank else VIC_BANK_0
-        if self._blend_table is None:
-            return bank.BITMAP, (bank.SCREEN,)
-        return bank.BITMAP, (bank.SCREEN, bank.SCREEN_ALT)
+        return bank.BITMAP, bank.SCREEN
 
     def _page_flip_handler(self, api: C64Backend, plain: bytes, reporting: bytes) -> bytes:
         """The page-flip handler to install: `reporting` where the host can
@@ -314,84 +306,27 @@ class BitmapDisplayMode(DisplayMode):
         arm_frame(api, tracker, cue=self._take_palette_cue())
         self._note_armed(dd00_value)
 
-    def _flicker_swap_target(self) -> tuple[int, int, int, int, int, int, int, int]:
-        """Resolve the current off-screen bank to (target_bank, bitmap_addr,
-        page_a_addr, page_b_addr, bitmap_region, page_a_region, page_b_region,
-        dd00_value). The caller toggles self._displayed_bank after the writes."""
-        if 1 - self._displayed_bank == 0:
-            return (
-                0,
-                VIC_BANK_0.BITMAP,
-                VIC_BANK_0.SCREEN,
-                VIC_BANK_0.SCREEN_ALT,
-                RegionID.BITMAP,
-                RegionID.SCREEN,
-                RegionID.SCREEN_ALT,
-                DD00_BANK_0,
-            )
-        return (
-            1,
-            VIC_BANK_2.BITMAP,
-            VIC_BANK_2.SCREEN,
-            VIC_BANK_2.SCREEN_ALT,
-            RegionID.BITMAP_BANK2,
-            RegionID.SCREEN_BANK2,
-            RegionID.SCREEN_ALT_BANK2,
-            DD00_BANK_2,
-        )
-
-    def _flicker_tracker(self, bg0: int, dd00_value: int, *, ready: bool) -> bytes:
-        """The 6-byte flicker tracker. `phase` is seeded 0 and thereafter owned
-        by the handler — re-arming must not reset it, or the field alternation
-        would restart from page A on every staged frame and stall the blend."""
-        return bytes(
-            [
-                bg0 & 0x0F,
-                dd00_value & 0xFF,
-                0x01 if ready else 0x00,
-                0x00,
-                D018_HIRES_PAGE_A,
-                D018_HIRES_PAGE_B,
-            ]
-        )
-
-    def _arm_flicker_swap(self, api: C64Backend, bg0: int, dd00_value: int) -> None:
-        """Arm a staged flicker frame. Only the first three tracker bytes are
-        written: the handler owns $C703 (phase) and the page pair at $C704 is
-        constant for the scene, so re-sending them would fight the alternation."""
-        tracker = self._flicker_tracker(bg0, dd00_value, ready=True)[:3]
-        arm_frame(api, tracker, cue=self._take_palette_cue())
-        self._note_armed(dd00_value)
-
-    def _setup_flicker_doublebuffer(self, api: C64Backend) -> None:
-        """Zero both banks' bitmap + both screen pages, pin bank 0, and install
-        the flicker swap IRQ with its page pair pre-seeded (see
-        install_bank_swap_irq's tracker_init)."""
-        zeros_bitmap = bytes(REU_VIDEO_BITMAP_LEN)
-        zeros_screen = bytes(REU_VIDEO_BITMAP_SCREEN_LEN)
-        for addr in (
-            VIC_BANK_0.BITMAP,
-            VIC_BANK_2.BITMAP,
-        ):
-            api.write_memory_file(f"{addr:04X}", zeros_bitmap)
-        for addr in (
-            VIC_BANK_0.SCREEN,
-            VIC_BANK_0.SCREEN_ALT,
-            VIC_BANK_2.SCREEN,
-            VIC_BANK_2.SCREEN_ALT,
-        ):
-            api.write_memory_file(f"{addr:04X}", zeros_screen)
+    def _setup_reu_doublebuffer(
+        self, api: C64Backend, handler: bytes, tracker_len: int = FRAME_TRACKER_LEN
+    ) -> None:
+        """Zero both banks' bitmap and screen pages, so the off-screen bank
+        shows no garbage on the first swap, pin bank 0, and install the REU
+        dispatcher `handler`."""
+        for bank in (VIC_BANK_0, VIC_BANK_2):
+            api.write_memory_file(f"{bank.BITMAP:04X}", bytes(REU_VIDEO_BITMAP_LEN))
+            api.write_memory_file(f"{bank.SCREEN:04X}", bytes(REU_VIDEO_BITMAP_SCREEN_LEN))
+            if self._blend_table is not None:
+                api.write_memory_file(f"{bank.SCREEN_ALT:04X}", bytes(REU_VIDEO_BITMAP_SCREEN_LEN))
         api.write_memory(f"{CIA2.PORT_A:04X}", f"{DD00_BANK_0:02X}")
         self._displayed_bank = 0
         self._install_bank_swap_irq(
-            api,
-            self._page_flip_handler(
-                api, FLICKER_SWAP_IRQ_HANDLER, FLICKER_SWAP_REPORTING_IRQ_HANDLER
-            ),
-            FLICKER_TRACKER_LEN,
-            audio_pump_active=False,
-            tracker_init=self._flicker_tracker(0, DD00_BANK_0, ready=False),
+            api, handler, tracker_len, audio_pump_active=self.audio_reu_pump_active
         )
+
+    def _second_page(self, buffers: BitmapComposeBuffers) -> bytes:
+        if self._blend_table is None:
+            return b""
+        return cast(FlickerComposeBuffers, buffers)["screen_b"].tobytes()
 
     def _log_flicker_arming(self, table: BlendTable, *, blendable: str) -> None:
         """The arming line for a blended scene, plus the warnings that go with

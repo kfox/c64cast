@@ -127,7 +127,8 @@ amber tones toward green.
 flicker, it puts it to work. Two screen pages alternate every video field, so
 the eye fuses a cell's pair of hardware colors into a shade the sixteen-color
 palette does not have — an old demo-scene technique, off by default because
-it is a deliberate look rather than a fidelity upgrade. Widening it past
+it is a deliberate look rather than a fidelity upgrade. It needs a RAM Expansion
+Unit, which an Ultimate has built in. Widening it past
 `"clean"` puts a flashing image on screen at a rate inside the recognized
 photosensitive-seizure band, so read
 [caveats.md](https://github.com/kfox/c64cast/blob/main/docs/caveats.md#flicker-blending-flashes-at-2530-hz-and-cameras-cant-see-it)

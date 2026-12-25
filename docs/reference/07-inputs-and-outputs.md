@@ -34,7 +34,8 @@ A pause, wherever it comes from, holds the scene in place: the picture stays up,
 the sound stops, and a resume carries on from the same moment. Skipping, jumping
 to a scene or reloading ends it. A `midi` or `asid` scene is silenced while
 its player or host carries on, and the resume joins in where they have got to.
-SID and `launcher` scenes cannot be held yet. A pause tears one of those down and idles the machine, and the resume
+A `launcher` scene cannot be held, nor can the rare SID tune that plays from an
+interrupt of its own. A pause tears one of those down and idles the machine, and the resume
 sets it up again from its start. On an Ultimate, only C= resumes one of those from
 the keyboard, not <kbd>SPACE</kbd>.
 
@@ -1131,9 +1132,8 @@ blind spots the method implies:
   running program does for itself are not modeled.
 - A `launcher` scene shows nothing at all — the program draws on the Commodore
   and c64cast writes no pixels.
-- REU-staged bitmap scenes show black, because those frames never pass through
-  the host-side write path the shadow watches. Setting
-  `[video].use_reu_staged = false` brings the picture back into the window.
+- A `kawari160` or `kawari320` scene shows nothing either: its picture is in the
+  VIC-II Kawari's own video memory.
 - Text needs a real character ROM; without one it is the fallback font.
 
 The window is pumped from the process's main thread, which is a hard requirement

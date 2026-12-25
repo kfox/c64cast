@@ -831,7 +831,9 @@ hires_cell_pick = "error-min"
 # so the eye fuses each cell's pair of hardware colors into a shade the VIC
 # cannot draw — the trick Dragon Breed and Mayhem in Monsterland used. The
 # alternation is driven by the C64 itself, so it does NOT need a fast link: the
-# host just uploads the pair, costing one extra 1000-byte page per frame.
+# host just uploads the pair, costing one extra 1000-byte page per frame. It does
+# need a RAM Expansion Unit, and [video].use_reu_staged at "auto" or true; without
+# them the scene plays unblended and the log says so.
 #
 # What it fixes in hires is GRADIENT BANDING, not the palette generally — spatial
 # dither already makes intermediate colors wherever there is texture to hide them

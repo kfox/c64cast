@@ -608,6 +608,12 @@ class C64Backend(ABC):
     @abstractmethod
     def remove_write_listener(self, callback: WriteListener) -> None: ...
 
+    @abstractmethod
+    def add_reu_write_listener(self, callback: WriteListener) -> None: ...
+
+    @abstractmethod
+    def remove_reu_write_listener(self, callback: WriteListener) -> None: ...
+
     @property
     @abstractmethod
     def stats(self) -> dict[str, int]: ...
@@ -736,9 +742,16 @@ class C64Backend(ABC):
         PLAY should be called at; None/"off" leaves the kernal jiffy rate."""
         raise BackendCapabilityError("run_sid_player")
 
+    def set_sid_play_enabled(self, enabled: bool) -> None:
+        """Have the running SID player call the tune's PLAY, or skip the call
+        while the rest of its IRQ (the KERNAL's keyboard scan) runs on. The
+        chips keep sounding what PLAY last wrote."""
+        raise BackendCapabilityError("set_sid_play_enabled")
+
     def restore_kernal_play_rate(self) -> None:
-        """Undo a `run_sid_player(play_rate=...)` retune of CIA #1 Timer A at
-        teardown. No-op on backends without a SID player."""
+        """Give CIA #1 Timer A back to the KERNAL at teardown, after
+        `run_sid_player(play_rate=...)` or the tune itself reprogrammed it.
+        No-op on backends without a SID player."""
         return
 
     def sid_vsync_play_rate_hz(self) -> float:
@@ -757,8 +770,10 @@ class C64Backend(ABC):
         return
 
     def sid_audio_start_time(self) -> float | None:
-        """Wall-clock (`time.time()`) instant the real SID actually began
-        playing the current tune, or None if no SID is playing. WaveformScene
+        """Wall-clock (`time.time()`) instant the current tune began, counted at
+        the rate its PLAY settled at, or None if no SID is playing. For a tune
+        retuned after its launch that is slightly before the first note, by the
+        extra PLAY calls made at the KERNAL's rate. WaveformScene
         anchors its host-emu scope clock to this so the trace stays locked to the
         audio across the bitmap-setup gap (which differs per backend)."""
         return None
@@ -921,6 +936,7 @@ class BufferedWriteBackend(C64Backend):
             "bytes": 0,
         }
         self._listeners: list[WriteListener] = []
+        self._reu_listeners: list[WriteListener] = []
         self._consecutive_errors = 0
         self._failure_lock = threading.Lock()
         # Failed `_emit`s per issuing thread; weak, so a finished thread's
@@ -1019,8 +1035,23 @@ class BufferedWriteBackend(C64Backend):
         with contextlib.suppress(ValueError):
             self._listeners.remove(callback)
 
+    def add_reu_write_listener(self, callback: WriteListener) -> None:
+        """`add_write_listener` for `reu_write`: the callback gets the REU
+        offset its caller named, and only once the link has taken the write."""
+        self._reu_listeners.append(callback)
+
+    def remove_reu_write_listener(self, callback: WriteListener) -> None:
+        with contextlib.suppress(ValueError):
+            self._reu_listeners.remove(callback)
+
+    def _notify_reu(self, reu_offset: int, data: bytes) -> None:
+        self._call_listeners(self._reu_listeners, reu_offset, data)
+
     def _notify(self, address: int, data: bytes) -> None:
-        for cb in self._listeners:
+        self._call_listeners(self._listeners, address, data)
+
+    def _call_listeners(self, listeners: list[WriteListener], address: int, data: bytes) -> None:
+        for cb in listeners:
             try:
                 cb(address, data)
             except Exception:

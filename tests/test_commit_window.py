@@ -33,8 +33,6 @@ from c64cast.hw.c64 import (
     CIA1,
     CIA2,
     CIA_TIMER_LATCH_MAX,
-    D018_HIRES_PAGE_A,
-    D018_HIRES_PAGE_B,
     KERNAL,
     NMI_CEILING_LATCH,
     NMI_SAFE_MIN_PERIOD_CYCLES,
@@ -56,8 +54,6 @@ from c64cast.video.modes_irq import (
     DD00_BANK_2,
     DMCM_HOSTDMA_SWAP_IRQ_HANDLER,
     DMCM_HOSTDMA_SWAP_REPORTING_IRQ_HANDLER,
-    FLICKER_SWAP_IRQ_HANDLER,
-    FLICKER_SWAP_REPORTING_IRQ_HANDLER,
     FRAME_TRACKER_ADDR,
     HOSTDMA_SWAP_IRQ_HANDLER,
     HOSTDMA_SWAP_REPORTING_IRQ_HANDLER,
@@ -104,6 +100,16 @@ DISPATCHERS = (
         for profile in (_LONG, _SHORT, _LOSSY)
         for pump in (False, True)
     ),
+    *(
+        (
+            f"{'mhires' if mhires else 'hires'}{'+pump' if pump else ''} flicker {profile.name}",
+            bank_swap_irq_handler(profile, mhires=mhires, pump=pump, flicker=True),
+            mhires,
+        )
+        for profile in (_LONG, _SHORT, _LOSSY)
+        for mhires in (False, True)
+        for pump in (False, True)
+    ),
 )
 
 
@@ -122,14 +128,10 @@ def prime_reu(mem, *, mhires: bool) -> None:
             mem[color + i] = b
 
 
-def prime_page_flip(mem, *, flicker: bool) -> None:
-    """A host-DMA or flicker page flip with a staged frame, cued to start a
-    palette copy; the flicker phase is set so this field's toggle lands on
-    phase 0, the one it commits on."""
+def prime_page_flip(mem) -> None:
+    """A host-DMA page flip with a staged frame, cued to start a palette copy."""
     mem[modes_irq.PALETTE_CUE_ADDR] = 1
     tracker = [0x05, DD00_BANK_2, 0x01]
-    if flicker:
-        tracker += [0x01, D018_HIRES_PAGE_A, D018_HIRES_PAGE_B]
     for i, b in enumerate(tracker):
         mem[FRAME_TRACKER_ADDR + i] = b
 
@@ -477,32 +479,25 @@ HANDLERS = (
     *(
         (name, handler, partial(prime_reu, mhires=mhires), "row0" if mhires else "d020")
         for name, handler, mhires in DISPATCHERS
-        if name.endswith("lossy") or name.startswith("dmcm")
+        if name.endswith("lossy") or name.startswith("dmcm") or "flicker" in name
     ),
     (
         "dmcm hostdma",
         DMCM_HOSTDMA_SWAP_IRQ_HANDLER,
-        partial(prime_page_flip, flicker=False),
+        prime_page_flip,
         "d023",
     ),
     (
         "dmcm hostdma reporting",
         DMCM_HOSTDMA_SWAP_REPORTING_IRQ_HANDLER,
-        partial(prime_page_flip, flicker=False),
+        prime_page_flip,
         "d023",
     ),
-    ("hostdma", HOSTDMA_SWAP_IRQ_HANDLER, partial(prime_page_flip, flicker=False), "dd00"),
-    ("flicker", FLICKER_SWAP_IRQ_HANDLER, partial(prime_page_flip, flicker=True), "dd00"),
+    ("hostdma", HOSTDMA_SWAP_IRQ_HANDLER, prime_page_flip, "dd00"),
     (
         "hostdma reporting",
         HOSTDMA_SWAP_REPORTING_IRQ_HANDLER,
-        partial(prime_page_flip, flicker=False),
-        "dd00",
-    ),
-    (
-        "flicker reporting",
-        FLICKER_SWAP_REPORTING_IRQ_HANDLER,
-        partial(prime_page_flip, flicker=True),
+        prime_page_flip,
         "dd00",
     ),
 )

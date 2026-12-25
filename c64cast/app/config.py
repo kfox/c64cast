@@ -1677,8 +1677,8 @@ class SceneCfg:
     midi_filter_cutoff: int = field(
         default=2047,
         metadata={
-            "help": "SID filter cutoff (0..2047); all voices are routed through "
-            "the filter. Default open (neutral lowpass); swept live by CC74.",
+            "help": "SID filter cutoff (0..2047), for all voices. Default open, "
+            "which bypasses a lowpass with no resonance; swept live by CC74.",
             "applies_to": ("midi",),
         },
     )
@@ -2223,7 +2223,9 @@ class ColorCfg:
         default=DEFAULT_TOLERANCE,
         metadata={
             "help": "Temporal color blending for the hires/mhires display modes, "
-            "and how much visible flicker you'll accept to get it: hold two "
+            "and how much visible flicker you'll accept to get it. Needs a RAM "
+            "Expansion Unit and [video].use_reu_staged at 'auto' or true; the "
+            "scene plays unblended without them. Hold two "
             "screen pages and "
             "alternate them at the VIC field rate, so the eye fuses each cell's "
             "pair of hardware colors into a shade the VIC cannot draw. Targets "

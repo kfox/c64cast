@@ -5,13 +5,12 @@ from __future__ import annotations
 import logging
 from collections.abc import Sequence
 from functools import partial
-from typing import cast
 
 import cv2
 import numpy as np
 
 from c64cast.hw.backend import C64Backend
-from c64cast.hw.c64 import CIA2, D018_HIRES_PAGE_A, VIC_BANK_0, VIC_BANK_2, RegionID
+from c64cast.hw.c64 import D018_HIRES_PAGE_A, RegionID
 from c64cast.scenes.text_surface import HiresTextSurface
 from c64cast.video.dither import DITHER_METHODS, error_diffuse_cells
 from c64cast.video.flicker import (
@@ -26,10 +25,7 @@ from c64cast.video.modes_irq import (
     BANK_SWAP_IRQ_HANDLER_ADDR,
     BORDER_SHOWN_ADDR,
     BORDER_STALE,
-    DD00_BANK_0,
     FRAME_TRACKER_ADDR,
-    REU_VIDEO_BITMAP_LEN,
-    REU_VIDEO_BITMAP_SCREEN_LEN,
     bank_swap_irq_handler,
     push_bitmap_via_reu,
 )
@@ -261,7 +257,7 @@ class HiresDisplayMode(BitmapDisplayMode):
         # here and the first push(); hires ignores $D021, so bg0=0x00 just keeps
         # the register off the previous scene's value.
         single_buffer = not self.use_reu_staged and not self.double_buffer
-        if not single_buffer or self._blend_table is not None:
+        if not single_buffer:
             self._quiesce_irqs_for_double_buffer(api)
         engage_bitmap_mode(
             api,
@@ -274,13 +270,7 @@ class HiresDisplayMode(BitmapDisplayMode):
         )
         self._last_fg = None
         self._last_bg_index = None
-        if self._blend_table is not None:
-            # self.double_buffer stays False: the plain host-DMA path installs a
-            # swap handler with no $D018 phase toggle, and the two cannot both
-            # own $0314.
-            self._setup_flicker_doublebuffer(api)
-            self._log_flicker_arming(self._blend_table, blendable="fg + bg (both screen nibbles)")
-        elif self.double_buffer:
+        if self.double_buffer:
             self._setup_hostdma_doublebuffer(api)
             log.info(
                 "hires: host-DMA double-buffer armed (bank 0 ↔ bank 2, "
@@ -289,21 +279,17 @@ class HiresDisplayMode(BitmapDisplayMode):
                 FRAME_TRACKER_ADDR,
             )
         if self.use_reu_staged:
-            # So the off-screen bank shows no garbage on the first swap.
-            zeros_bitmap = bytes(REU_VIDEO_BITMAP_LEN)
-            zeros_screen = bytes(REU_VIDEO_BITMAP_SCREEN_LEN)
-            api.write_memory_file(f"{VIC_BANK_0.BITMAP:04X}", zeros_bitmap)
-            api.write_memory_file(f"{VIC_BANK_0.SCREEN:04X}", zeros_screen)
-            api.write_memory_file(f"{VIC_BANK_2.BITMAP:04X}", zeros_bitmap)
-            api.write_memory_file(f"{VIC_BANK_2.SCREEN:04X}", zeros_screen)
-            # Pin VIC bank 0, so a transition in from a non-default bank still
-            # starts from a known state.
-            api.write_memory(f"{CIA2.PORT_A:04X}", f"{DD00_BANK_0:02X}")
-            self._displayed_bank = 0
             handler = bank_swap_irq_handler(
-                api.profile, mhires=False, pump=self.audio_reu_pump_active
+                api.profile,
+                mhires=False,
+                pump=self.audio_reu_pump_active,
+                flicker=self._blend_table is not None,
             )
-            self._install_bank_swap_irq(api, handler, audio_pump_active=self.audio_reu_pump_active)
+            self._setup_reu_doublebuffer(api, handler)
+            if self._blend_table is not None:
+                self._log_flicker_arming(
+                    self._blend_table, blendable="fg + bg (both screen nibbles)"
+                )
             log.info(
                 "hires: REU bank-swap pipeline armed "
                 "(bank 0 ↔ bank 2, IRQ @ $%04X, tracker @ $%04X, "
@@ -441,29 +427,6 @@ class HiresDisplayMode(BitmapDisplayMode):
         bg = buffers["bg"]
         bitmap_bytes = buffers["bitmap"].tobytes()
         screen_bytes = buffers["screen"].tobytes()
-        if self._blend_table is not None:
-            # The field alternation free-runs against the displayed bank, so
-            # staging both pages plus the bitmap lets the next phase-0 vblank
-            # bring the whole pair set up in one piece.
-            self._await_page_flip(api)
-            (
-                target,
-                bm_addr,
-                page_a,
-                page_b,
-                bm_id,
-                page_a_id,
-                page_b_id,
-                dd00,
-            ) = self._flicker_swap_target()
-            page_b_bytes = cast(FlickerComposeBuffers, buffers)["screen_b"].tobytes()
-            api.write_region(bm_addr, bitmap_bytes, region_id=bm_id)
-            api.write_region(page_a, screen_bytes, region_id=page_a_id)
-            api.write_region(page_b, page_b_bytes, region_id=page_b_id)
-            self._write_border(api, bg)
-            self._arm_flicker_swap(api, bg, dd00)
-            self._displayed_bank = target
-            return
         if self.use_reu_staged:
             # The dispatcher writes $D020 as it flips to this frame, so the
             # border cannot change ahead of the picture. The host sends only
@@ -473,7 +436,13 @@ class HiresDisplayMode(BitmapDisplayMode):
                 BORDER_SHOWN_ADDR, bytes([BORDER_STALE | (bg & 0x0F)]), region_id=RegionID.VIC_D020
             )
             push_bitmap_via_reu(
-                api, bitmap_bytes, screen_bytes, bg, self._reu_slot, cue=self._take_palette_cue()
+                api,
+                bitmap_bytes,
+                screen_bytes,
+                bg,
+                self._reu_slot,
+                screen_b=self._second_page(buffers),
+                cue=self._take_palette_cue(),
             )
             self._reu_slot += 1
             return
