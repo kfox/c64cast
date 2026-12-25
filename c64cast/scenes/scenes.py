@@ -555,17 +555,32 @@ class Scene:
         assert old is not None
         streamer = self.audio if isinstance(self.audio, AudioStreamer) else None
         mode.nmi_audio = streamer is not None
+        mode.user_dim = old.user_dim
+        mode.set_color_fit(old._color_fit)
+        mode.set_color_map(old._color_map)
+        self._hold_palette_changes()
         if not move_display(self.api, streamer, old, mode):
+            self._carry_on_palette_changes()
             self.redraw()
             return False
         self.display_mode = mode
         if self.audio is not None:
             self.dac_pacing = _dac_pacing_for(self.api, mode)
         self._display_changed()
+        self._carry_on_palette_changes()
         return True
 
     def _display_changed(self) -> None:
         """`display_mode` is another one, already on screen."""
+
+    def _hold_palette_changes(self) -> None:
+        """`display_mode` is about to be taken down. A scene whose machine
+        palette changes with the picture sends no change until
+        `_carry_on_palette_changes`: the C64 code that starts one, and the
+        memory it reads, belong to the display mode."""
+
+    def _carry_on_palette_changes(self) -> None:
+        """`display_mode`, the same one or another, is up."""
 
     def apply_smoothing(self, img: np.ndarray) -> np.ndarray:
         lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
@@ -641,6 +656,20 @@ def _maybe_start_rolling_palette(
     fp.start()
     log.info("%s: live rolling force_palette (adapts to the source over ~30s)", scene.name)
     return fp
+
+
+def _rolling_palette_for_new_display(
+    fp: RollingForcePalette | None,
+    scene: Scene,
+    color: ColorCfg | None,
+) -> RollingForcePalette | None:
+    """The rolling palette `scene` needs in the display mode it has moved to:
+    `fp` itself where both modes use one, so the colors found so far stay."""
+    if getattr(scene.display_mode, "_force_palette", False):
+        return fp or _maybe_start_rolling_palette(scene, color, scene.display_mode)
+    if fp is not None:
+        fp.stop()
+    return None
 
 
 def _scene_hardware_palette(
@@ -761,6 +790,9 @@ class WebcamScene(Scene):
         self._frame_count = 0
         self._rolling_fp = _maybe_start_rolling_palette(self, self._color, self.display_mode)
         _start_scene_mic(self, self.audio_cfg)
+
+    def _display_changed(self) -> None:
+        self._rolling_fp = _rolling_palette_for_new_display(self._rolling_fp, self, self._color)
 
     def _read_frame(self) -> np.ndarray | None:
         img = self.source.read()
@@ -993,6 +1025,7 @@ class SourceScene(Scene):
     def _display_changed(self) -> None:
         assert self.display_mode is not None
         self.audio_source.follow_display(self.display_mode)
+        self._rolling_fp = _rolling_palette_for_new_display(self._rolling_fp, self, self._color)
 
     def play_next_file(self) -> bool:
         if not getattr(self.audio_source, "has_other_files", False):
@@ -1444,7 +1477,11 @@ class SlideshowScene(MediaFileMixin, Scene):
 
     def _display_changed(self) -> None:
         """Take the slide on screen and the one after it at the size the new
-        mode shows. The slide keeps the time it has left."""
+        mode shows. The slide keeps the time it has left. The scene stays in
+        this mode on later laps too, a "random" display included."""
+        if self.display_spec == "random":
+            assert self.display_mode is not None
+            self.display_spec = self.display_mode.name
         self._stop_decoder()
         if self._current_path is not None:
             img = self._load_slide(self._current_path)
@@ -1567,6 +1604,14 @@ class SlideshowScene(MediaFileMixin, Scene):
         cue = partial(mode.cue_palette_change, control.frame_cue)
         self._slide_pusher = ShotPusher(control, cue)
         self._slide_pusher.start()
+
+    def _hold_palette_changes(self) -> None:
+        pusher, self._slide_pusher = self._slide_pusher, None
+        if pusher is not None:
+            pusher.hold()
+
+    def _carry_on_palette_changes(self) -> None:
+        self._start_cued_palettes()
 
     def _prepare_slide_palette(self) -> PaletteShot | None:
         """The new slide's colors, loaded for the render that shows it, or
@@ -2071,28 +2116,69 @@ class VideoScene(MediaFileMixin, Scene):
     def _start_shot_pushes(self, control: HardwarePalette) -> None:
         from c64cast.hw.hardware_palette import ShotPusher
 
-        assert self.source is not None and self.display_mode is not None
-        mode = self.display_mode
-        cue = None
-        if mode.cues_palette_changes:
-            cue = partial(mode.cue_palette_change, control.frame_cue)
-        elif not control.goes_from_host:
-            log.info(
-                "video: the Kawari follows shots only in kawari160, kawari320 or a "
-                "double-buffered bitmap mode; %s keeps one palette for the video",
-                mode.name,
-            )
+        assert self.source is not None
+        if not self._display_follows_shots(control):
             return
+        cue = self._palette_cue(control)
         pusher = ShotPusher(control, cue)
         self.source.shot_tracker = PaletteShotTracker(
-            partial(self.display_mode.quantizer_input, fitted=True),
+            self._shaped_for_palette,
             pusher.ready,
-            min_stretch_s=min_stretch_s(control.ack_delay_s(cue is not None) + control.load_time_s),
+            min_stretch_s=self._min_palette_stretch_s(control),
             ready_ahead_s=ready_ahead_s(control.load_time_s),
         )
         pusher.start()
         self._shot_pusher = pusher
         log.info("video: hardware palette follows the shots")
+
+    def _display_follows_shots(self, control: HardwarePalette) -> bool:
+        mode = self.display_mode
+        assert mode is not None
+        if mode.cues_palette_changes or control.goes_from_host:
+            return True
+        log.info(
+            "video: the Kawari follows shots only in kawari160, kawari320 or a "
+            "double-buffered bitmap mode; %s keeps one palette for the video",
+            mode.name,
+        )
+        return False
+
+    def _palette_cue(self, control: HardwarePalette) -> Callable[[], None] | None:
+        mode = self.display_mode
+        assert mode is not None
+        if not mode.cues_palette_changes:
+            return None
+        return partial(mode.cue_palette_change, control.frame_cue)
+
+    def _min_palette_stretch_s(self, control: HardwarePalette) -> float:
+        assert self.display_mode is not None
+        cued = self.display_mode.cues_palette_changes
+        return min_stretch_s(control.ack_delay_s(cued) + control.load_time_s)
+
+    def _shaped_for_palette(self, img: np.ndarray) -> np.ndarray:
+        assert self.display_mode is not None
+        return self.display_mode.quantizer_input(img, fitted=True)
+
+    def _hold_palette_changes(self) -> None:
+        if self._shot_pusher is not None:
+            self._shot_pusher.hold()
+
+    def _carry_on_palette_changes(self) -> None:
+        control, source, pusher = self._hw_palette, self.source, self._shot_pusher
+        if control is None or source is None:
+            return
+        if pusher is None:
+            if self._color.hardware_palette_shots and control.follows_shots:
+                self._start_shot_pushes(control)
+        elif self._display_follows_shots(control):
+            tracker = source.shot_tracker
+            assert isinstance(tracker, PaletteShotTracker)
+            tracker.min_stretch_s = self._min_palette_stretch_s(control)
+            pusher.carry_on(self._palette_cue(control))
+        else:
+            self._shot_pusher = source.shot_tracker = None
+            sampled = self._hw_prescan.frames if self._hw_prescan is not None else []
+            _push_source_palette(self, control, sampled)
 
     def _display_changed(self) -> None:
         source = self.source

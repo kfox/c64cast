@@ -1643,7 +1643,8 @@ class AVFileSource:
         # (timestamp in the file, stamp in the buffer) of the newest frames
         # queued, enough for a full buffer at its most grown.
         self._queued_stamps: deque[tuple[int, float]] = deque(maxlen=2 * max_video_buffer)
-        # Set by VideoScene before the demuxer starts; None skips the work.
+        # Set by VideoScene; None skips the work. A change of display mode sets
+        # another under a running demuxer, so read it once per use.
         self.shot_tracker: ShotTracker | PaletteShotTracker | None = None
         # Shot cuts among the buffered frames, by the cut frame's pts.
         self._shot_marks: dict[float, ShotFit | PaletteShot] = {}
@@ -2063,8 +2064,9 @@ class AVFileSource:
         self._dry_stall_level, self._dry_window = 0, None
         self._audio_shift_s = 0.0
         self._audio_jump_warned = False
-        if self.shot_tracker is not None:
-            self.shot_tracker.restart(shown)
+        tracker = self.shot_tracker
+        if tracker is not None:
+            tracker.restart(shown)
         log.info("av %s: transport seek to %.3fs", media_short_name(self.path), target)
         return True
 
@@ -2443,6 +2445,11 @@ class AVFileSource:
             return tracker.observe(pts, img)
         return None
 
+    def _end_shot_input(self) -> None:
+        tracker = self.shot_tracker
+        if isinstance(tracker, PaletteShotTracker):
+            tracker.input_ended()
+
     def _watch_dry_pace(
         self,
         now: float,
@@ -2723,8 +2730,7 @@ class AVFileSource:
             while (end := self._demux_pass()) != "closed":
                 if end == "eof":
                     # Ahead of the flushes, which can block on a full audio sink.
-                    if isinstance(self.shot_tracker, PaletteShotTracker):
-                        self.shot_tracker.input_ended()
+                    self._end_shot_input()
                     self._flush_resampler()
                     self._fill_to_last_picture()
                     self._flush_atempo()
@@ -2747,8 +2753,7 @@ class AVFileSource:
                 )
                 return
             log_media_failure(log, "demux %s crashed", self.path, e)
-            if isinstance(self.shot_tracker, PaletteShotTracker):
-                self.shot_tracker.input_ended()
+            self._end_shot_input()
             # The crash is this input's end too: a clip that pushed less than
             # the sink's prebuffer before it would otherwise never be played.
             self._end_audio_input()
@@ -2866,8 +2871,9 @@ class AVFileSource:
                     self._apply_pending_tempo()
                 if not self._release_held_picture(packet):
                     return "closed"
-                if isinstance(self.shot_tracker, PaletteShotTracker):
-                    self.shot_tracker.hand_over_if_due(self._shown_pts)
+                tracker = self.shot_tracker
+                if isinstance(tracker, PaletteShotTracker):
+                    tracker.hand_over_if_due(self._shown_pts)
                 if packet.stream.type == "video":
                     for frame in packet.decode():
                         if not self._admit_frame(frame):

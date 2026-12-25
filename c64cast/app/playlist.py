@@ -233,15 +233,17 @@ class Playlist:
         # `set_profiler()`, so `scenes._render_with_overlays`' sub-stages land in
         # this same instance.
         self.profiler: FrameProfiler | NullProfiler = profiler or NullProfiler()
-        # The poller sets `pause_event` on C=, or on SPACE where that does not
-        # open the menu, `resume_event` on either while paused,
-        # `skip_event` on CTRL (as does the control plane's POST /skip) and
-        # `cycle_event` on SHIFT. The run loop forces `is_done` on a skip and calls
-        # `display_mode.cycle_style()` on a cycle.
+        # The poller sets `pause_event` on SPACE where that does not open the
+        # menu, `resume_event` on SPACE or C= while paused, `skip_event` on
+        # CTRL (as does the control plane's POST /skip), `cycle_event` on SHIFT
+        # and `display_event` on C=. The run loop forces `is_done` on a skip,
+        # calls `display_mode.cycle_style()` on a cycle and moves the scene to
+        # its next display mode on a display event.
         self.pause_event = threading.Event()
         self.resume_event = threading.Event()
         self.skip_event = threading.Event()
         self.cycle_event = threading.Event()
+        self.display_event = threading.Event()
         # A jump reuses `skip_event` to force the current scene done at the next
         # clean frame boundary; `_advance()` then consumes `_jump_target` instead
         # of advancing. Locked because the requesting thread is not the run loop.
@@ -877,17 +879,10 @@ class Playlist:
         # The display mode starts black and ramps up over the opening live frames,
         # driven by `_advance_fade_in`.
         self.fades.begin_fade_in(scene)
-        # Restores pitch under the host-DMA servo by boosting the NMI consumer rate
-        # back toward 8000 Hz after video DMA bus-halts throttled it.
-        if (
-            self.audio is not None
-            and self.audio_calibration is not None
-            and hasattr(scene, "display_mode")
-            and scene.display_mode is not None
-        ):
-            mode_name = getattr(scene.display_mode, "name", None)
-            if mode_name:
-                self.audio.set_nmi_latch_for_mode(mode_name, self.audio_calibration)
+        self._set_nmi_rate_for(scene)
+        # A C= pressed while the last scene went or this one set up was not
+        # meant for this one.
+        self.display_event.clear()
         for ov in getattr(scene, "overlays", ()):
             # Cleared per activation: a raise that disabled the overlay on an
             # earlier lap (a link drop in its setup) would otherwise keep it
@@ -899,6 +894,16 @@ class Playlist:
                 self.log.exception("overlay %r setup failed on %r — disabling", ov.name, scene.name)
                 ov.disabled = True  # checked in process_frame loop
         self._log_scene_recording_metadata(scene)
+
+    def _set_nmi_rate_for(self, scene: Scene) -> None:
+        """Restore the pitch the scene's display mode costs under the host-DMA
+        servo: its DMA bus-halts take ticks from the NMI consumer, whose rate
+        goes up by as much."""
+        if self.audio is None or self.audio_calibration is None:
+            return
+        mode_name = getattr(getattr(scene, "display_mode", None), "name", None)
+        if mode_name:
+            self.audio.set_nmi_latch_for_mode(mode_name, self.audio_calibration)
 
     def setup_failed(self, scene: Scene) -> bool:
         """Whether `scene`'s last setup raised, leaving it not set up."""
@@ -932,18 +937,24 @@ class Playlist:
         scene = self.current
         if scene is None:
             return
-        # The card's slot is held for the scene it announces, which a link
-        # outage in this setup has to release.
-        announcing = self._announced_by(scene)
         # Before the teardown, whose own failures on the reset machine would
         # otherwise reach the log ahead of their cause.
         self.log.warning(
             "the machine restarted during %r, losing what its setup put there; setting it up again",
             scene.name,
         )
+        self._set_up_again(scene, claim_audio=claim_audio, after_restart=True)
+
+    def _set_up_again(self, scene: Scene, *, claim_audio: bool, after_restart: bool) -> None:
+        """Tear the current scene down and set it up from its start with the
+        file it had. Leaves no current scene when a stop comes first."""
+        # The card's slot is held for the scene it announces, which a link
+        # outage in this setup has to release.
+        announcing = self._announced_by(scene)
         scene.keep_pick_for_resetup()
         self.safe_teardown(scene)
-        self._restore_machine()
+        if after_restart:
+            self._restore_machine()
         # The scene is already torn down, so leaving it current would have the
         # run loop's exit tear it down a second time.
         if self.stop_event.is_set() or (
@@ -951,7 +962,7 @@ class Playlist:
         ):
             self.current = None
             return
-        self.safe_setup(scene, announcing=announcing, after_restart=True)
+        self.safe_setup(scene, announcing=announcing, after_restart=after_restart)
         scene.is_done = False
 
     def _end_scene_if_machine_crashed(self, scene: Scene) -> None:
@@ -1370,12 +1381,14 @@ class Playlist:
         return still_active, link_failure
 
     def _apply_frame_events(self, scene: Scene, still_active: bool) -> None:
-        """Resolve the scene's is_done for this frame, then honor the skip and
-        cycle events against it.
+        """Resolve the scene's is_done for this frame, then honor the skip,
+        display and cycle events against it. A failed display change can leave
+        no current scene (`_change_display`).
 
         is_done defers while any overlay reports busy (e.g. BigText with an
         unfinished scroll-off) — but a CTRL skip still wins, forcing is_done
-        regardless (see `_apply_skip` for a playlist of one scene). The skip apply is race-free because it runs *after* the
+        regardless (see `_apply_skip` for a playlist of one scene). The skip
+        apply is race-free because it runs *after* the
         is_done = not still_active assignment. Cycle is ignored during an
         interstitial transition — cycling the interstitial mid-flight would be
         confusing and it doesn't implement cycle_style anyway."""
@@ -1390,10 +1403,51 @@ class Playlist:
         if self.skip_event.is_set():
             self._apply_skip(scene)
             self.skip_event.clear()
+        if self.display_event.is_set():
+            self.display_event.clear()
+            if still_active and not scene.is_done:
+                self._change_display(scene)
         if self.cycle_event.is_set():
             if not self.on_card:
                 self._handle_cycle()
             self.cycle_event.clear()
+
+    def _change_display(self, scene: Scene) -> bool:
+        """Show the rest of `scene` in the next display mode it can use here,
+        with its sound playing on. False when it stays in the one it has.
+
+        A link that took both the new mode's setup and the old one's sets the
+        scene up from its start, once it answers. Any other error ends the
+        scene, as one from its `process_frame` does."""
+        try:
+            switch = scene.display_switch
+            mode = switch.next_mode(scene) if switch is not None else None
+            if switch is None or mode is None:
+                self.log.debug("display change ignored: %r has no other mode here", scene.name)
+                return False
+            self.menu.close_over(scene)
+            if not scene.move_to_display(mode):
+                return False
+        except LinkError as e:
+            self.log.warning(
+                "the link failed while %r changed display mode (%s); setting it up again",
+                scene.name,
+                e,
+            )
+            held_slot = scene.__dict__.get("_audio_lock_held", False)
+            self._set_up_again(scene, claim_audio=held_slot, after_restart=False)
+            return False
+        except Exception:
+            self.log.exception("changing the display mode of %r failed; ending it", scene.name)
+            scene.is_done = True
+            return False
+        self.fades.cancel_fade_in(scene)
+        scene.target_fps = switch.target_fps(mode)
+        self._set_nmi_rate_for(scene)
+        self.log.info("display: %r → %s", scene.name, mode.name)
+        self.post_osd(f"display {mode.name}")
+        self._log_scene_recording_metadata(scene)
+        return True
 
     def _apply_skip(self, scene: Scene) -> None:
         if not self.single_scene:
@@ -1493,6 +1547,7 @@ class Playlist:
                     self.resume_event,
                     skip_event=self.skip_event,
                     cycle_event=self.cycle_event,
+                    display_event=self.display_event,
                     # The extra buffer read only happens when the menu is enabled.
                     menu_event=self.menu_event if menu_enabled else None,
                     menu_active=self.menu_active if menu_enabled else None,
@@ -1547,6 +1602,8 @@ class Playlist:
                     continue
                 self.menu.repaint = False
                 next_deadline = self.run_one_frame(self.current, next_deadline)
+                if self.current is None:
+                    break
                 self._end_scene_if_machine_crashed(self.current)
                 # A restart on the frame the scene ends sets nothing up again,
                 # so it cannot loop and does not count toward the limit.
@@ -1648,8 +1705,8 @@ class Playlist:
     def _handle_pause(self) -> None:
         """Hold the current scene in place until the pause ends, or, for a
         scene that cannot be held, tear it down and idle the machine."""
-        # C= can pause while the menu's own pause still waits for a frame, and
-        # that one would then follow the resume.
+        # The web console can pause while the menu's own pause still waits for a
+        # frame, and that one would then follow the resume.
         self.menu.pause_due = False
         scene = self.current
         paused_at = time.time()

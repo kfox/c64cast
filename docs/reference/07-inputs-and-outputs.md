@@ -24,7 +24,7 @@ modifiers, plus <kbd>SPACE</kbd>:
 
 | Key | While running | While paused |
 |---|---|---|
-| <kbd>C=</kbd> | Pause | Resume |
+| <kbd>C=</kbd> | Show the scene in its next display mode | Resume |
 | <kbd>CTRL</kbd> | Skip to the next scene, or to another file of the only scene | Nothing |
 | <kbd>SHIFT</kbd> | Cycle the style of the scene, the display mode and every overlay | Nothing |
 | <kbd>SPACE</kbd> | Pause | Resume |
@@ -40,8 +40,9 @@ sets it up again from its start. On an Ultimate, only C= resumes one of those fr
 the keyboard, not <kbd>SPACE</kbd>.
 
 Chords are resolved rather than combined. C= and CTRL in the same tick means
-pause, with the skip dropped; SHIFT held alongside either is ignored, because a
-thumb resting on shift while reaching for pause should not also change the look.
+skip, with the display mode left alone; SHIFT held alongside either is ignored,
+because a thumb resting on shift while reaching for the other should not also
+change the look.
 
 A failed read is treated as "could not tell" rather than as "not pressed", so a
 dropped packet never looks like a key being let go and pressed again.
@@ -56,6 +57,38 @@ What SHIFT cycles is each surface's own business, and each returns a label that
 lands in one log line: the PETSCII styles rotate, a waveform scene advances to
 the next subtune, a `big_text` overlay rotates its color. A surface that does
 not opt in does nothing.
+
+### Changing the Display Mode
+
+<kbd>C=</kbd> goes on with the running scene in the next display mode of this
+round: `petscii`, `mcm`, `dmcm`, `hires`, `mhires`, `kawari160`, `kawari320`, and
+`petscii` again. The picture blanks for a moment, and the sound and the place in
+the scene carry on. It works on `video`, `slideshow`, `webcam`, `generative` and
+`wled` scenes. The others, and a scene with `display = "blank"`, have one picture
+only, and the key does nothing there.
+
+A mode is left out of the round where the scene could not use it:
+
+- The two Kawari modes are there only on a machine with a VIC-II Kawari, and
+  not beside a SID tune.
+- Beside sound on the 4-bit DAC, an Ultimate II+ keeps to the character modes, and
+  a Kawari mode is left out where the REU feeds the DAC.
+- Beside sound on the sampler, a mode is left out when it would leave the link
+  too little room for the quality the file was opened in.
+- A mode that one of the scene's overlays cannot draw on is left out, and so is one
+  whose picture needs the memory a SID tune is playing from.
+
+The frame rate becomes the new mode's own, unless the scene sets `target_fps`.
+Palettes, dithering, brightness and whatever you changed live go with the
+picture. An open menu closes.
+
+The scene keeps the mode each time it comes round again, until c64cast exits or
+the configuration is reloaded. Other scenes keep theirs, and your configuration
+file is never changed.
+
+A `hires` or `mhires` picture in a video is sharper than a `petscii` one, so a
+video decodes the frames it already holds again at the finer size. A live stream
+cannot: for up to eight seconds it shows the coarse ones it has.
 
 ### The On-C64 Menu
 

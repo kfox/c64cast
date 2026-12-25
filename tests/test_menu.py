@@ -502,7 +502,7 @@ class PanelLifetimeTest(unittest.TestCase):
         self.assertTrue(pl.menu_active.is_set())
         self.assertFalse(pl.pause_event.is_set())
 
-    def test_a_commodore_key_pause_before_the_menus_own_is_the_only_one(self):
+    def test_a_web_console_pause_before_the_menus_own_is_the_only_one(self):
         scene, _, pl = self._mhires_menu()
         pl.nav_queue.append(KEYBUF.RETURN)
         pl.menu.service()

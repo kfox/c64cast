@@ -92,7 +92,7 @@ the two lists account for every module in the tree.
 | `hw/spans.py` | [Hardware I/O & transports](architecture/hardware-io.md#teensyrom_apipy--the-teensyrom-backend) |
 | `scenes/interstitial.py` | [Scenes, sources & overlays](architecture/scenes.md#interstitialpy--backgroundspy) |
 | `app/introspect.py` | [Config, CLI & ensemble](architecture/config.md#introspectpy--the-model-and-the-terminal-renderers) |
-| `control/keyboard.py` | [Control surfaces & live performance](architecture/control.md#keyboardpy--commodore-key-pauseresume-ctrl-key-skip-shift-key-style-cycle) |
+| `control/keyboard.py` | [Control surfaces & live performance](architecture/control.md#keyboardpy--the-c64s-own-keyboard) |
 | `control/live_tune.py` | [Control surfaces & live performance](architecture/control.md#live_tunepy--the-one-live-tune-seam-live-djvj-phase-7) |
 | `hw/machine_input.py` | [Hardware I/O & transports](architecture/hardware-io.md#machine_inputpy--keyboard-joystick-and-mouse-injection) |
 | `hw/menu_screen.py` | [Hardware I/O & transports](architecture/hardware-io.md#menu_screenpy--the-ultimate-menus-own-screen) |

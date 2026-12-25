@@ -350,11 +350,15 @@ values would alias badly, so the field is an int.
 
 ### "Pressing the Commodore key does nothing"
 
+A `waveform`, `midi`, `asid`, `launcher` or `blank` scene has one display mode,
+so there C= has nothing to change. Run with `-v`: a press the program saw is
+logged as `C= press detected`. If there is no such line, read on.
+
 C= and SPACE need the kernal IRQ to be running, because the kernal's
 keyboard scan is what fills in the bytes c64cast reads for them (`$028D`
 and the keyboard buffer at `$0277`). If
 some scene installed an IRQ handler at `$0314` and didn't chain back
-to `$EA31` on the way out, `$028D` stops updating and pause/skip stop
+to `$EA31` on the way out, `$028D` stops updating and the keys stop
 responding mid-scene.
 
 The bundled scenes shouldn't trigger this — `WaveformScene`'s player

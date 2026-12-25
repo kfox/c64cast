@@ -475,11 +475,10 @@ class AudioSourceFollowsTest(unittest.TestCase):
         self.assertEqual((source._display_ram, source._display_name), (mode.bank0_ram, "mhires"))
 
     def test_a_source_scene_tells_its_sound(self):
-        scene = SourceScene.__new__(SourceScene)
-        scene.display_mode = MCMDisplayMode()
-        scene.audio_source = mock.Mock()
+        sound = mock.Mock()
+        scene = SourceScene(mock_backend(), None, MCMDisplayMode(), mock.Mock(), sound, "tune")
         scene._display_changed()
-        scene.audio_source.follow_display.assert_called_once_with(scene.display_mode)
+        sound.follow_display.assert_called_once_with(scene.display_mode)
 
 
 if __name__ == "__main__":

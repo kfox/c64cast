@@ -837,7 +837,7 @@ class VideoShotWiringTest(unittest.TestCase):
         assert source is not None
         tracker = source.shot_tracker
         assert isinstance(tracker, ps.PaletteShotTracker)
-        return tracker._min_stretch_s
+        return tracker.min_stretch_s
 
     def test_a_cued_ultimates_shortest_stretch_waits_for_the_c64s_answer(self):
         self._cueing_mode()

@@ -1510,7 +1510,7 @@ duration_s = 45.0
 
   [[scenes.overlays]]
   type = "marquee"                      # single slow ticker line
-  text = "C64CAST // C= TO PAUSE // CTRL TO SKIP // EDIT THIS LINE IN c64cast.toml"
+  text = "C64CAST // SPACE TO PAUSE // CTRL TO SKIP // EDIT THIS LINE IN c64cast.toml"
   row = 0
   speed_cells_per_s = 3.0
   fg_color = "yellow"

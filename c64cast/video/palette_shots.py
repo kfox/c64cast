@@ -105,7 +105,7 @@ class PaletteShotTracker:
     ) -> None:
         self._shape = shape
         self._on_ready = on_ready
-        self._min_stretch_s = min_stretch_s
+        self.min_stretch_s = min_stretch_s
         self._ready_ahead_s = ready_ahead_s
         self._detector = AdaptiveCutDetector(ratio=SHOT_CUT_RATIO)
         self._recent: deque[tuple[float, np.ndarray]] = deque(
@@ -161,7 +161,7 @@ class PaletteShotTracker:
         return None
 
     def _room_after(self, pts: float) -> bool:
-        return self._shot is None or pts - self._shot.pts >= self._min_stretch_s
+        return self._shot is None or pts - self._shot.pts >= self.min_stretch_s
 
     def _move_start(
         self, shot: PaletteShot, frames: list[tuple[float, np.ndarray]]

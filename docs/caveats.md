@@ -1096,8 +1096,7 @@ so the next scene starts clean. After a `.crt` that reset is a
 * **The modifier keys do nothing under a launcher.** From before the program
   starts until the next scene sets up, c64cast neither reads `$028D` nor acts
   on Commodore / CTRL / SHIFT: a launched program uses that byte for its own
-  ends, and a C= bit it set would pause the playlist, which stops the idle
-  timeout and `max_duration_s` for good. A pause from MIDI or the web
+  ends, and a CTRL bit it set would skip the scene. A pause from MIDI or the web
   console still resumes on a C= press, since that pause resets the machine
   to the kernal. <kbd>SPACE</kbd> does not pause there either. The modifiers do not count as "player active" either.
   `input_source`

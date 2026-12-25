@@ -2666,6 +2666,24 @@ class DisplaySwitch:
             *(d for d in others if d in self._allowed and self._tune_leaves_room(scene, d)),
         )
 
+    def next_mode(self, scene: Scene) -> DisplayMode | None:
+        """A new display mode of the next of `displays()`, or None when there
+        is no other. A setting changed live since the mode on screen was built
+        (a MIDI fader, SHIFT) is changed in this one too, where it has it."""
+        current, *others = self.displays(scene)
+        if not others:
+            return None
+        mode = self.build(others[0])
+        shown, configured = scene.display_mode, self.build(current)
+        assert shown is not None
+        for name in type(mode).LIVE_PARAMS.keys() & type(shown).LIVE_PARAMS.keys():
+            setattr(mode, name, getattr(shown, name))
+        for name in type(mode).LIVE_CHOICES.keys() & type(shown).LIVE_CHOICES.keys():
+            choice = shown.get_live_choice(name)
+            if choice is not None and choice != configured.get_live_choice(name):
+                mode.set_live_choice(self._ctx.api, name, choice)
+        return mode
+
     def build(self, display: str) -> DisplayMode:
         """A new display mode for the scene, `display` being one of
         `displays()`. "hires" comes back with the edges the scene is configured

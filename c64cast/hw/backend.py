@@ -712,10 +712,10 @@ class C64Backend(ABC):
     def pause_idle(self) -> None:
         """Put the machine into its *paused* idle state and return.
 
-        The Playlist calls this on a C= pause (after tearing down the scene):
-        the machine is left showing a static "paused" screen while the keyboard
-        poller waits for the press that resumes. The contract that matters is that the
-        **kernal keyboard scan stays alive** so $028D keeps updating — otherwise
+        The Playlist calls this when it pauses a scene that cannot be held in
+        place, after tearing it down: the machine is left showing a static
+        "paused" screen while the keyboard poller waits for the press that
+        resumes. The contract that matters is that the **kernal keyboard scan stays alive** so $028D keeps updating — otherwise
         the C= press that resumes can never be detected and the stream is
         stranded paused.
 
@@ -1227,10 +1227,9 @@ class BufferedWriteBackend(C64Backend):
 
         $0291 bit 7 = 1 tells the kernal's keyboard scan to ignore the
         C= + SHIFT chord that would otherwise flip between the uppercase/
-        graphics and lowercase/uppercase charsets. We use C= as the pause
-        gesture, so the user often holds it while a SHIFT happens to be
-        down — without this, the displayed scene's text suddenly switches
-        case mid-stream."""
+        graphics and lowercase/uppercase charsets. C= changes the display
+        mode and SHIFT the style, so the two often overlap — without this,
+        the displayed scene's text suddenly switches case mid-stream."""
         self.write_memory(f"{SCREEN.CASE_SWITCH:04X}", "80")
 
     def restore_kernal_irq_vector(self) -> None:

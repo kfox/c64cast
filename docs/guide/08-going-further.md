@@ -460,10 +460,14 @@ The mouse is on control port 1, so keep any `joystick` mappings on port 2.
 MIDI is not the only way in.
 
 **The Commodore's own keyboard works.** With no extra configuration, the
-Commodore key pauses the show and a second tap resumes it, <kbd>CTRL</kbd>
+Commodore key shows the current scene in the next display mode, from
+characters to bitmaps and round again, <kbd>CTRL</kbd>
 skips to the next scene, and <kbd>SHIFT</kbd> cycles the current scene's
 style — except under a `launcher` scene, where the keyboard belongs to the
-game. <kbd>SPACE</kbd> pauses and resumes too, unless you turn on the
+game. The sound plays on through a change of mode, and the scene keeps the one you
+chose until you quit.
+
+<kbd>SPACE</kbd> pauses the show and a second tap resumes it, unless you turn on the
 `[menu]` section: then it opens a menu on the Commodore itself for adjusting
 the running scene, which is a pleasing thing to demonstrate. The menu's first
 row is PAUSE, so <kbd>SPACE</kbd> and then <kbd>RETURN</kbd> pauses, and

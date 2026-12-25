@@ -1,4 +1,4 @@
-"""Polls the C64's keyboard modifier state and drives pause/resume/skip/cycle.
+"""Polls the C64's keyboard and drives the display mode, skip, cycle and pause.
 
 The kernal IRQ scans the keyboard at 60 Hz and writes the modifier bits to
 $028D (:data:`BIT_SHIFT` / :data:`BIT_COMMODORE` / :data:`BIT_CONTROL`).
@@ -11,7 +11,7 @@ menu wired, SPACE toggles the menu on a scene that can show it and cursor/RETURN
 codes drive it. On any other scene, or with no menu, SPACE pauses. It always
 resumes.
 
-See docs/architecture/control.md#keyboardpy--commodore-key-pauseresume-ctrl-key-skip-shift-key-style-cycle.
+See docs/architecture/control.md#keyboardpy--the-c64s-own-keyboard.
 """
 
 from __future__ import annotations
@@ -88,6 +88,7 @@ class CommodoreKeyPoller:
         self._resume_event: threading.Event | None = None
         self._skip_event: threading.Event | None = None
         self._cycle_event: threading.Event | None = None
+        self._display_event: threading.Event | None = None
         self._menu_event: threading.Event | None = None
         self._menu_active: threading.Event | None = None
         self._menu_eligible: threading.Event | None = None
@@ -108,6 +109,7 @@ class CommodoreKeyPoller:
         resume_event: threading.Event,
         skip_event: threading.Event | None = None,
         cycle_event: threading.Event | None = None,
+        display_event: threading.Event | None = None,
         menu_event: threading.Event | None = None,
         menu_active: threading.Event | None = None,
         menu_eligible: threading.Event | None = None,
@@ -116,8 +118,8 @@ class CommodoreKeyPoller:
     ):
         """Begin polling.
 
-        pause_event   set when C= is pressed during normal play.
-        resume_event  set when C= is pressed while paused.
+        pause_event   set when SPACE pauses (see menu_event).
+        resume_event  set when SPACE or C= is pressed while paused.
         skip_event    (optional) set when CTRL is pressed during normal
                       play, signaling the playlist to advance. Ignored
                       while paused. If None, CTRL is silently dropped.
@@ -126,13 +128,16 @@ class CommodoreKeyPoller:
                       scene's display style. Ignored while paused, and
                       ignored on any tick where C= or CTRL is also held.
                       If None, SHIFT is silently dropped.
-        menu_event    (optional) toggled when SPACE is pressed on a scene that
+        display_event (optional) set when C= is pressed during normal play,
+                      signaling the playlist to change the scene's display
+                      mode. If None, C= only resumes.
+        menu_event   (optional) toggled when SPACE is pressed on a scene that
                       can host the menu — opens the on-C64 menu when running,
                       closes it when open. SPACE pauses on any other scene, or
                       on every scene if this is None, and always resumes.
         menu_active   (optional) set by the Playlist while the menu overlay is
                       open. While set and not paused, the whole
-                      pause/skip/cycle branch is suspended and cursor/RETURN
+                      display/skip/cycle branch is suspended and cursor/RETURN
                       codes are enqueued for nav.
         menu_eligible (optional) set by the Playlist when the current scene can
                       host the menu, which is what decides between SPACE's two
@@ -151,6 +156,7 @@ class CommodoreKeyPoller:
         self._resume_event = resume_event
         self._skip_event = skip_event
         self._cycle_event = cycle_event
+        self._display_event = display_event
         self._menu_event = menu_event
         self._menu_active = menu_active
         self._menu_eligible = menu_eligible
@@ -342,7 +348,7 @@ class CommodoreKeyPoller:
     def _tick_menu_open(
         self, st: _KeyPollState, keys: list[int], cbm: bool, ctrl: bool, shift: bool
     ) -> None:
-        """MENU OPEN: suspend pause/skip/cycle entirely. SPACE toggles the
+        """MENU OPEN: suspend display/skip/cycle entirely. SPACE toggles the
         menu closed (debounced); cursor/RETURN codes are nav events. The
         kernal already folded SHIFT into the cursor codes (CRSR-up/left =
         $91/$9D), so direction rides on the code."""
@@ -370,22 +376,22 @@ class CommodoreKeyPoller:
         st.set_baselines(cbm, ctrl, shift)
 
     def _tick_running(self, st: _KeyPollState, cbm: bool, ctrl: bool, shift: bool) -> None:
-        """RUNNING: edge-trigger C= press → pause, CTRL press → skip, SHIFT
-        press → cycle. Chord rules:
-          C= + CTRL same tick → pause wins, skip dropped (user is
-            trying to freeze the scene; don't skip past it).
+        """RUNNING: edge-trigger C= press → next display mode, CTRL press →
+        skip, SHIFT press → cycle. Chord rules:
+          C= + CTRL same tick → skip wins (the scene that would change
+            is on its way out).
           SHIFT held with C= or CTRL → SHIFT dropped (user reaching
-            for pause/skip with thumb on shift shouldn't phantom-
-            cycle the style)."""
-        assert self._pause_event is not None
+            for either with thumb on shift shouldn't phantom-cycle
+            the style)."""
         cbm_edge = cbm and not st.last_cbm_seen
         ctrl_edge = ctrl and not st.last_ctrl_seen
         shift_edge = shift and not st.last_shift_seen
-        if cbm_edge:
-            self._toggle_pause("C=")
-        elif ctrl_edge and self._skip_event is not None:
+        if ctrl_edge and self._skip_event is not None:
             self.log.info("CTRL press detected — skipping")
             self._skip_event.set()
+        elif cbm_edge and self._display_event is not None:
+            self.log.info("C= press detected — changing the display mode")
+            self._display_event.set()
         elif shift_edge and not cbm and not ctrl and self._cycle_event is not None:
             self.log.info("SHIFT press detected — cycling display style")
             self._cycle_event.set()
