@@ -128,7 +128,9 @@ REU_VIDEO_SCREEN_LEN = SCREEN.N_CELLS  # 1000 bytes of PETSCII screen codes
 # A slot is in use from the snapshot to the end of its commit, which reads
 # color RAM from it: the copy (about 2.4 fields on mhires with audio NMIs),
 # then up to two more fields for the raster window, under
-# _REU_SLOT_MAX_IN_USE_S. The snapshot can be up to one host frame old, and the
+# _REU_SLOT_MAX_IN_USE_S. A blended mhires frame on a TeensyROM+ takes longer,
+# up to five fields for the copy alone, and is past that figure by its commit
+# but inside the rotation. The snapshot can be up to one host frame old, and the
 # host refills a slot REU_VIDEO_SLOTS frames after it last filled it, so the
 # count has to cover that window at the fastest push rate, 60 fps. Three slots
 # covered it only up to about the default bitmap caps, and an explicit

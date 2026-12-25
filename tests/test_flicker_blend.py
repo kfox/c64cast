@@ -815,6 +815,40 @@ class FlickerSceneTest(unittest.TestCase):
         with self.assertNoLogs("c64cast.app.scene_factory", "WARNING"):
             self._build(reu_available=False, display="petscii")
 
+    def _warnings(self, **scene) -> list[str]:
+        """What building the scene says of its blend, on a machine with no REU."""
+        from c64cast.app import scene_factory
+        from c64cast.app.config import Config, SceneCfg
+
+        cfg = Config()
+        cfg.color.flicker_tolerance = "clean"
+        ctx = scene_factory._SceneBuildContext(
+            s=SceneCfg(**scene),
+            cfg=cfg,
+            api=cast(C64Backend, FakeAPI()),
+            audio=None,
+            source=None,
+            is_ensemble=False,
+            reu_available=False,
+            sampler_available=False,
+        )
+        with mock.patch.object(scene_factory.log, "warning") as warning:
+            scene_factory._warn_if_flicker_is_dropped(ctx)
+        return [call.args[0] for call in warning.call_args_list]
+
+    def test_a_scene_an_reu_would_not_help_is_not_warned_about(self):
+        plasma = {"type": "generative", "source": "plasma", "display": "hires"}
+        for name, scene in (
+            ("a SID tune owns $0314", {**plasma, "audio_source": "sid"}),
+            ("a text overlay owns the second page", {**plasma, "overlays": [{"type": "clock"}]}),
+            ("the scene draws its own display", {"type": "midi", "display": "hires"}),
+        ):
+            with self.subTest(name):
+                self.assertEqual(self._warnings(**scene), [])
+
+    def test_a_random_slideshow_is_warned_about_once(self):
+        self.assertEqual(len(self._warnings(type="slideshow", display="random")), 1)
+
 
 class MHiresFlickerSlotTest(unittest.TestCase):
     """mhires can only alternate two of its four color slots, so the rules the
@@ -993,7 +1027,8 @@ class FlickerMirrorTest(unittest.TestCase):
         return MultiHiresDisplayMode(use_reu_staged=True, flicker_tolerance=ALL_TIERS)
 
     def test_hires_fuses_the_two_pages_in_linear_light(self):
-        mirror, _ = self._pushed(self._hires(flicker_tolerance=ALL_TIERS), 0x10, 0x01, bitmap=0xFF)
+        # White only on page B, so a page that never arrives leaves black.
+        mirror, _ = self._pushed(self._hires(flicker_tolerance=ALL_TIERS), 0x01, 0x10, bitmap=0xFF)
         self._assert_mid_grey(mirror.render()[100, 160])
 
     def test_without_flicker_only_the_first_page_shows(self):
@@ -1010,8 +1045,8 @@ class FlickerMirrorTest(unittest.TestCase):
         self.assertIsNone(mirror._flicker_page_b(bytes(mirror.ram)))
 
     def test_mhires_fuses_c1_across_the_two_pages(self):
-        # %01 everywhere; c1 is white on page A and black on page B.
-        mirror, _ = self._pushed(self._mhires(), 0x10, 0x00, bitmap=0x55, color=2)
+        # %01 everywhere; c1 is black on page A and white on page B.
+        mirror, _ = self._pushed(self._mhires(), 0x00, 0x10, bitmap=0x55, color=2)
         self._assert_mid_grey(mirror.render()[100, 160])
 
     def test_mhires_leaves_color_ram_unfused(self):
