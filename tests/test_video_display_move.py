@@ -201,7 +201,7 @@ class BufferRefreshTest(_ClipTest):
 
     def test_a_file_gone_from_under_the_scene_leaves_the_coarse_pictures(self):
         src = self._filled(COARSE)
-        os.remove(self.clip)
+        src.path = f"{self.clip}.gone"  # Windows will not delete a clip that is open
         with self.assertLogs("c64cast.video.video", "WARNING") as logs:
             src.retarget(FULL)
             self.assertTrue(wait_for(lambda: logs.output))
