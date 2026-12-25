@@ -1,4 +1,3 @@
-- **Pause with SPACE instead of the Commodore key.** C= now changes the display
-  mode. With `[menu].enabled = true`, press SPACE and then RETURN to pause.
-  SPACE resumes. After pausing a `launcher` scene on an Ultimate, C= is still the
-  key that resumes.
+- **The Commodore key now cycles display modes** instead of dropping the show to
+  BASIC. To pause, press SPACE, or SPACE and then RETURN if you have the on-C64
+  menu turned on. SPACE resumes.
