@@ -340,6 +340,7 @@ class Scene:
     # A class attribute so a scene built without __init__ (tests) still has one.
     _derived_duration_s: float | None = None
     setup_failure: str | None = None
+    redraw_due: bool = False
     # `[hardware].pixel_aspect`, which scene_factory passes to every scene
     # that fits a source picture to the screen.
     pixel_aspect: str = "auto"
@@ -596,7 +597,9 @@ class Scene:
 
     def redraw(self) -> None:
         """Have the next frame drawn even if its picture is the one already on
-        screen, because something else has drawn over it."""
+        screen, because something else has drawn over it. `redraw_due` is set
+        until one has been: a tick can pass without a frame to draw."""
+        self.redraw_due = True
 
     def freeze(self) -> bool:
         """Silence the sound and stop whatever advances the scene off the
@@ -888,6 +891,7 @@ def _render_with_overlays(
     if not display_mode.supports_compose:
         with prof.stage("render"):
             display_mode.render(api, frame_arg)
+        scene.redraw_due = False
         return
     with prof.stage("compose"):
         buffers = display_mode.compose(frame_arg)
@@ -913,6 +917,7 @@ def _render_with_overlays(
         buffers = display_mode.apply_fade(buffers)
     with prof.stage("push"):
         display_mode.push(api, buffers)
+    scene.redraw_due = False
 
 
 class SourceScene(Scene):
@@ -2546,6 +2551,7 @@ class VideoScene(MediaFileMixin, Scene):
             self.audio.stop()
 
     def redraw(self) -> None:
+        super().redraw()
         self._last_render_epoch = None
 
     def _reset_identity_skip_cache(self) -> None:

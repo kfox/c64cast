@@ -26,6 +26,7 @@ import numpy as np
 from _fakes import FakeAPI, FrozenClock, mock_backend, quiet_logging
 
 from c64cast.app.config import ColorCfg
+from c64cast.app.playlist import Playlist
 from c64cast.audio import sampler as sampler_mod
 from c64cast.audio.audio import AudioStreamer, PumpInstallError
 from c64cast.audio.audio_handlers import CHUNK_SIZE, PREBUFFER_CHUNKS, VIDEO_EXTRA_QUEUED_SAMPLES
@@ -36,11 +37,12 @@ from c64cast.audio.splice import FlushCut
 from c64cast.control.transport import LoopPresetStore, timecode
 from c64cast.hw.api import Ultimate64API
 from c64cast.hw.backend import C64Backend, DacPacing, LinkError
-from c64cast.hw.c64 import DEFAULT_DAC_SAMPLE_RATE, RegionID
+from c64cast.hw.c64 import DEFAULT_DAC_SAMPLE_RATE, KEYBUF, RegionID
 from c64cast.scenes import scenes, video_transport
 from c64cast.scenes.scenes import VideoScene
 from c64cast.scenes.video_transport import VideoTransportControls, _Anchor
 from c64cast.video import video as video_mod
+from c64cast.video.modes import BlankDisplayMode
 from c64cast.video.palette import ColorFit, ColorFitAccumulator
 from c64cast.video.palette_shots import PaletteShot, PaletteShotTracker
 from c64cast.video.shots import ShotFit, ShotTracker
@@ -2986,6 +2988,43 @@ class VideoSceneProcessFrameLoopTest(unittest.TestCase):
         self.assertTrue(still_active)
         self.assertEqual(source.seeks, [5.0])
         self.assertEqual(scene.transport.anchor.clock, 5.0)
+
+    def test_a_pause_from_the_menu_waits_for_a_frame_without_the_panel(self):
+        # The loop passes B while the menu is open, so the frame after it
+        # closes wraps to A and draws nothing.
+        self.enterContext(quiet_logging())
+        api = FakeAPI()
+        mode = BlankDisplayMode()
+        scene = _make_video_scene_stub(_StubSource(duration=100.0))
+        scene.api = cast(C64Backend, api)
+        scene.display_mode = mode
+        pl = Playlist(
+            [scene],
+            cast(C64Backend, api),
+            target_fps=30.0,
+            menu_cfg=SimpleNamespace(enabled=True, prompt_to_save=True),
+        )
+        pl.current = scene
+        with _freeze_time(0.0):
+            scene.process_frame(current_time=0.0)
+            pl.menu_event.set()
+            pl.menu.service()
+            self.assertTrue(pl.menu_active.is_set())
+            scene.transport.touched = True
+            scene.transport.loop_state = "active"
+            scene.transport.loop_a = 5.0
+            scene.transport.loop_b = 10.0
+            scene.transport.anchor = _Anchor(10.0, 0.0, True)
+            pl.nav_queue.append(KEYBUF.RETURN)
+            with mock.patch.object(mode, "push", wraps=mode.push) as push:
+                for _ in range(3):
+                    pl.menu.service()
+                    pl.menu.repaint = False
+                    scene.process_frame(current_time=0.0)
+                    if pl.pause_event.is_set():
+                        break
+                self.assertTrue(pl.pause_event.is_set())
+                push.assert_called()
 
     def test_wraps_to_a_when_source_hits_eof_before_b(self):
         source = _StubSource(duration=100.0)

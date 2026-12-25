@@ -62,10 +62,10 @@ class FakeScene:
         self.duration_s = duration_s
         self.target_fps = target_fps
         self.name = "scene"
-        self.redraws = 0
+        self.redraw_due = False
 
     def redraw(self):
-        self.redraws += 1
+        self.redraw_due = True
 
     def teardown(self):
         pass
@@ -475,20 +475,37 @@ class PanelLifetimeTest(unittest.TestCase):
         api = FakeAPI()
         return scene, api, self._open_over(scene, api)
 
+    def _draw_and_service(self, scene: FakeScene, pl: Playlist) -> None:
+        pl.menu.repaint = False
+        scene.redraw_due = False
+        pl.menu.service()
+
     def test_return_on_the_first_row_closes_the_menu_and_pauses(self):
         scene, _, pl = self._mhires_menu()
-        redraws = scene.redraws
+        scene.redraw_due = False
         pl.nav_queue.append(KEYBUF.RETURN)
         pl.menu.service()
-        self.assertTrue(pl.pause_event.is_set())
         self.assertFalse(pl.menu_active.is_set())
         self.assertEqual(scene.overlays, [])
-        self.assertGreater(scene.redraws, redraws, "the panel stays in the held picture")
+        self.assertTrue(scene.redraw_due)
+        self.assertFalse(pl.pause_event.is_set(), "the panel stays in the held picture")
+        self._draw_and_service(scene, pl)
+        self.assertTrue(pl.pause_event.is_set())
+
+    def test_a_menu_opened_again_before_the_pause_calls_it_off(self):
+        scene, _, pl = self._mhires_menu()
+        pl.nav_queue.append(KEYBUF.RETURN)
+        pl.menu.service()
+        pl.menu_event.set()
+        pl.menu.service()
+        self._draw_and_service(scene, pl)
+        self.assertTrue(pl.menu_active.is_set())
+        self.assertFalse(pl.pause_event.is_set())
 
     def test_a_change_is_offered_for_saving_before_the_pause(self):
         for answer in ("yes", "no"):
             with self.subTest(answer=answer):
-                _, _, pl = self._mhires_menu()
+                scene, _, pl = self._mhires_menu()
                 with mock.patch.object(pl.menu, "save_config", return_value=True) as save:
                     pl.menu.overlay.save_fn = save  # type: ignore[union-attr]
                     pl.nav_queue.extend(
@@ -502,6 +519,7 @@ class PanelLifetimeTest(unittest.TestCase):
                     else:
                         pl.menu_event.set()
                     pl.menu.service()
+                self._draw_and_service(scene, pl)
                 self.assertTrue(pl.pause_event.is_set())
                 self.assertFalse(pl.menu_active.is_set())
                 self.assertEqual(save.called, answer == "yes")

@@ -192,6 +192,8 @@ class PlaylistMenu:
         # re-render that keeps the live preview current. See `service()` and the
         # freeze gate in `Playlist.run()`.
         self.repaint = False
+        # PAUSE was chosen, and waits for a frame drawn without the panel.
+        self._pause_due = False
 
     def service(self) -> None:
         """Open/close the on-C64 menu on SPACE (menu_event) and forward nav
@@ -226,6 +228,9 @@ class PlaylistMenu:
                 pl.pause_event.set()
         if self.repaint:
             scene.redraw()
+        if self._pause_due and not scene.redraw_due:
+            self._pause_due = False
+            pl.pause_event.set()
 
     def _drive(self, overlay: MenuOverlay, toggled: bool) -> None:
         """Hand the open menu its keys, and close it when they ask for that."""
@@ -239,8 +244,7 @@ class PlaylistMenu:
             self.repaint = True
         if overlay.closed:
             self.close()
-            if overlay.pause_chosen:
-                pl.pause_event.set()
+            self._pause_due = overlay.pause_chosen
         elif browsing and overlay.state == "confirm":
             # The save prompt is shorter than the panel it replaces, and a
             # still picture's unchanged cells would not be sent over the rest.
@@ -269,6 +273,7 @@ class PlaylistMenu:
         )
         scene.overlays = list(getattr(scene, "overlays", [])) + [overlay]
         self.overlay = overlay
+        self._pause_due = False
         pl.menu_active.set()
         pl.nav_queue.clear()  # drop any keys queued before the menu opened
         pl.api.invalidate_cache()  # full repaint so the panel composites cleanly
