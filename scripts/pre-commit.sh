@@ -3,5 +3,6 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-# PYTHONPATH=tests arms the filesystem sandbox (tests/sitecustomize.py).
-PYTHONPATH=tests python -m unittest discover tests
+# PYTHONPATH=tests arms the filesystem sandbox (tests/sitecustomize.py), in
+# unittest_parallel's worker processes as well as in the parent.
+PYTHONPATH=tests python -m unittest_parallel -s tests
