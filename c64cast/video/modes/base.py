@@ -13,6 +13,7 @@ import cv2
 import numpy as np
 
 from c64cast.hw.backend import C64Backend
+from c64cast.hw.c64 import SCREEN_REGION, RamRegion
 from c64cast.scenes.text_surface import TextSurface
 from c64cast.video.dither import bayer_offset, blue_noise_offset
 from c64cast.video.palette import (
@@ -548,6 +549,9 @@ class DisplayMode:
     # True when the scene paints into the bitmap area ($2000). Overlays that
     # write $0400/$D800 check this flag to refuse attachment.
     is_bitmapped = False
+    # The VIC bank 0 RAM the mode writes and displays when the host pushes its
+    # frames, which a SID tune sharing the machine must stay out of.
+    bank0_ram: tuple[RamRegion, ...] = (SCREEN_REGION,)
     # True for standard char modes (PETSCII screen codes + color RAM low nibble
     # = FG). Overlays check this flag rather than matching `name == "petscii"`.
     is_petscii_compatible = False

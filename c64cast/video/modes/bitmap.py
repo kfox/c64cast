@@ -9,12 +9,15 @@ from typing import cast
 
 from c64cast.hw.backend import C64Backend
 from c64cast.hw.c64 import (
+    BITMAP_REGION,
     CIA2,
     D018_HIRES_PAGE_A,
     SCREEN,
+    SCREEN_REGION,
     VIC,
     VIC_BANK_0,
     VIC_BANK_2,
+    RamRegion,
     RegionID,
 )
 from c64cast.video.flicker import (
@@ -132,6 +135,7 @@ class BitmapDisplayMode(DisplayMode):
     bitmap/screen(/color) arrays, so push() uploads one combined frame."""
 
     is_bitmapped = True
+    bank0_ram: tuple[RamRegion, ...] = (SCREEN_REGION, BITMAP_REGION)
     supports_compose = True
     is_bitmap_text_compatible = True
     # Which VIC bank is currently displayed under the host-DMA page flip: 0 ⇒ bank 0 on screen / paint bank 2 next, 1 ⇒ bank 2

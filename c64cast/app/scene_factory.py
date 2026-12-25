@@ -51,7 +51,7 @@ from c64cast.audio.sampler import (
     resolve_sampler_format,
 )
 from c64cast.hw.backend import BASE_PROFILES
-from c64cast.hw.c64 import SCREEN, VIC_BANK_0, nmi_rate_safety
+from c64cast.hw.c64 import nmi_rate_safety
 from c64cast.hw.hw_provision import draws_a_bitmap
 from c64cast.hw.machine_input import JOYSTICK_INPUTS, MOUSE_BUTTONS, is_joystick_port
 from c64cast.scenes import scenes as _scenes
@@ -76,7 +76,7 @@ from c64cast.scenes.scenes import (
 from c64cast.sid.asid_scene import AsidScene
 from c64cast.sid.midi_scene import MidiScene
 from c64cast.sid.sid_autoconfig import SID_MODEL_CHOICES, resolve_sid_model_cfg
-from c64cast.sid.sid_host_emu import parse_sid_header, payload_overlaps_bank0_display
+from c64cast.sid.sid_host_emu import parse_sid_header, payload_overlaps_display_ram
 from c64cast.sid.songlengths import LengthsDB
 from c64cast.sid.voice_scope import BITMAP_W as _SCOPE_BITMAP_W
 from c64cast.sid.voice_scope import PERSISTENCE_NAMES, TIME_BASE_NAMES
@@ -1388,20 +1388,17 @@ def _check_first_sid_clears_display(s: SceneCfg, mode: DisplayMode, display: str
         parse_sid_header(sid_bytes)  # magic / length
     except (OSError, ValueError):
         return  # let setup() report a real load error
-    conflict = payload_overlaps_bank0_display(sid_bytes, is_bitmapped=mode.is_bitmapped)
+    conflict = payload_overlaps_display_ram(sid_bytes, mode.bank0_ram)
     if conflict is not None:
-        lo, hi = conflict
-        region = "hires bitmap" if lo == 0x2000 else "screen RAM"
-        # `payload_overlaps_bank0_display` returns the FIRST conflicting region and checks
-        # screen RAM before the bitmap, so word the remedy off the highest region the
-        # display reserves or following it lands in the bitmap.
-        clear_above = VIC_BANK_0.BITMAP + SCREEN.BITMAP_BYTES if mode.is_bitmapped else hi
+        # Past every region the display reserves, not only the one that
+        # conflicted, or following the advice lands the tune in the next.
+        clear_above = max(region.end for region in mode.bank0_ram)
         raise ValueError(
             f"generative sid audio: {os.path.basename(path)}'s payload overlaps the "
-            f"{display} display's {region} (${lo:04X}-${hi:04X}); a SID source "
-            f"can't relocate the bank-0 display. Use a char display (petscii/mcm — "
-            f"they reserve only $0400) or a SID that loads above "
-            f"${clear_above:04X} (clear of every region {display} reserves)."
+            f"{display} display's {conflict.label} (${conflict.base:04X}-${conflict.end:04X}); "
+            f"a SID source can't relocate the bank-0 display. Use petscii (it "
+            f"reserves only $0400) or a SID that loads above ${clear_above:04X} "
+            f"(clear of every region {display} reserves)."
         )
 
 

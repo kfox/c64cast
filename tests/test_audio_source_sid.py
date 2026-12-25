@@ -15,20 +15,23 @@ from _fakes import FakeAPI, make_psid, quiet_logging
 
 from c64cast.audio.audio_source import SidFileAudioSource
 from c64cast.hw.backend import C64Backend
+from c64cast.hw.c64 import BITMAP_REGION, MCM_CHARSET_REGION, SCREEN_REGION
 from c64cast.scenes import music_features
 from c64cast.sid.sid_host_emu import (
     _play_bank_for_footprints,
     _sid_payload_extent,
-    payload_overlaps_bank0_display,
+    payload_overlaps_display_ram,
     sid_play_preflight,
 )
 
 
 class _FakeMode:
-    """Stand-in display mode — only `is_bitmapped` matters to the SID source."""
+    """Stand-in display mode, with what the SID source reads from one."""
+
+    name = "fake"
 
     def __init__(self, is_bitmapped: bool):
-        self.is_bitmapped = is_bitmapped
+        self.bank0_ram = (SCREEN_REGION, BITMAP_REGION) if is_bitmapped else (SCREEN_REGION,)
 
 
 class SidHostEmuHelpersTest(unittest.TestCase):
@@ -39,24 +42,21 @@ class SidHostEmuHelpersTest(unittest.TestCase):
         self.assertEqual(hi, 0x1000 + 0x100)
 
     def test_overlap_char_only_screen(self):
-        # A $1000-load tune of 0x1500 bytes reaches $2500 — clears $0400 (char)
-        # but overlaps the $2000 bitmap.
+        # Reaches $2500: clear of $0400 and of mcm's $3000, but in the bitmap.
         sid = make_psid(load=0x1000, payload=(0x60,) * 0x1500)
-        self.assertIsNone(payload_overlaps_bank0_display(sid, is_bitmapped=False))
-        conflict = payload_overlaps_bank0_display(sid, is_bitmapped=True)
-        assert conflict is not None
-        self.assertEqual(conflict, (0x2000, 0x2000 + 8000))
+        self.assertIsNone(payload_overlaps_display_ram(sid, (SCREEN_REGION, MCM_CHARSET_REGION)))
+        self.assertEqual(
+            payload_overlaps_display_ram(sid, (SCREEN_REGION, BITMAP_REGION)), BITMAP_REGION
+        )
 
     def test_overlap_screen_region(self):
         # Load right at screen RAM ($0400) → conflicts on a char display too.
         sid = make_psid(load=0x0400, init=0x0400, play=0x0401, payload=(0x60, 0x60))
-        conflict = payload_overlaps_bank0_display(sid, is_bitmapped=False)
-        assert conflict is not None
-        self.assertEqual(conflict[0], 0x0400)
+        self.assertEqual(payload_overlaps_display_ram(sid, (SCREEN_REGION,)), SCREEN_REGION)
 
     def test_high_load_clears_both(self):
         sid = make_psid(load=0x4000, init=0x4000, play=0x4001, payload=(0x60, 0x60))
-        self.assertIsNone(payload_overlaps_bank0_display(sid, is_bitmapped=True))
+        self.assertIsNone(payload_overlaps_display_ram(sid, (SCREEN_REGION, BITMAP_REGION)))
 
     def test_play_bank_intersection(self):
         # write_fp ∩ access_fp inside BASIC ROM → $36; disjoint → None.
@@ -532,6 +532,99 @@ class ConfigSidGenerativeTest(unittest.TestCase):
         s = SceneCfg(type="generative", audio_source="sid", file=big, display="mhires")
         with self.assertRaisesRegex(ValueError, "hires bitmap"):
             validate_scene_cfg(s, self.cfg, audio_enabled=False)
+
+
+class DisplayRamUnderATuneTest(unittest.TestCase):
+    """Every display a SID-audio scene may use, against a tune in its memory."""
+
+    DISPLAYS = ("petscii", "mcm", "dmcm", "hires", "hires_edges", "mhires")
+
+    def _write(self, sid_bytes: bytes) -> str:
+        fd, path = tempfile.mkstemp(suffix=".sid")
+        os.close(fd)
+        with open(path, "wb") as f:
+            f.write(sid_bytes)
+        self.addCleanup(os.remove, path)
+        return path
+
+    def _scene_cfg(self, path: str, display: str):
+        from c64cast.app.config import SceneCfg
+
+        return SceneCfg(
+            type="generative", source="plasma", audio_source="sid", file=path, display=display
+        )
+
+    def _ram_written_by(self, display: str) -> set[int]:
+        import numpy as np
+
+        from c64cast.app.config import Config
+        from c64cast.app.scene_factory import _display_mode_for_scene
+
+        mode = _display_mode_for_scene(
+            display, self._scene_cfg("x.sid", display), Config(), force_host_dma=True
+        )
+        api = _RamRecorder()
+        frames = np.random.default_rng(1045).integers(0, 256, (3, 200, 320, 3), dtype=np.uint8)
+        mode.setup(cast(C64Backend, api))
+        for frame in frames:
+            mode.render(cast(C64Backend, api), frame)
+        return api.ram
+
+    def test_a_tune_over_any_byte_the_display_writes_is_refused(self):
+        from c64cast.app.config import Config
+        from c64cast.app.scene_factory import validate_scene_cfg
+
+        for display in self.DISPLAYS:
+            written = self._ram_written_by(display)
+            for load in sorted({a & 0xFF00 for a in written if a >= 0x0800}):
+                with self.subTest(display=display, load=f"${load:04X}"):
+                    tune = make_psid(load=load, init=load, play=load, payload=(0x60,) * 0x100)
+                    with self.assertRaisesRegex(ValueError, "overlaps"):
+                        validate_scene_cfg(
+                            self._scene_cfg(self._write(tune), display),
+                            Config(),
+                            audio_enabled=False,
+                        )
+
+    def test_the_player_stays_out_of_every_byte_the_display_writes(self):
+        from c64cast.app.config import Config
+        from c64cast.app.scene_factory import build_scene
+
+        path = self._write(make_psid(load=0x4000, init=0x4000, play=0x4001, payload=(0x60, 0x60)))
+        for display in self.DISPLAYS:
+            with self.subTest(display=display):
+                api = FakeAPI()
+                cfg = Config()
+                cfg.ultimate64.system = "NTSC"
+                scene = build_scene(
+                    self._scene_cfg(path, display), cfg, cast(C64Backend, api), None, None
+                )
+                self.addCleanup(scene.teardown)
+                scene.setup()
+                avoid = api.sid_played_avoid
+                assert avoid is not None
+                written = self._ram_written_by(display)
+                open_pages = sorted({f"${a >> 8:02X}00" for a in written if not avoid[a]})
+                self.assertEqual(open_pages, [])
+
+
+class _RamRecorder(FakeAPI):
+    """Collects the main-RAM addresses written, the zero page and I/O left out."""
+
+    def __init__(self):
+        super().__init__()
+        self.ram: set[int] = set()
+
+    def _note(self, address: int, length: int) -> None:
+        self.ram.update(a for a in range(address, address + length) if 0x0400 <= a < 0xD000)
+
+    def write_memory_file(self, addr, data):
+        self._note(int(addr, 16), len(data))
+        return super().write_memory_file(addr, data)
+
+    def write_region(self, addr, data, region_id=None):
+        self._note(addr, len(data))
+        return super().write_region(addr, data, region_id=region_id)
 
 
 class AudioSourceImportWeightTest(unittest.TestCase):
