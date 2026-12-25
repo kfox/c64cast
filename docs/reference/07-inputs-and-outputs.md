@@ -100,9 +100,11 @@ A change of mode shows for a moment in some scenes:
   eight seconds it shows the coarse ones it has. While paused, a live stream's
   picture, and the last frame of a clip, stay as coarse as they were.
 - **A video's sound on the 4-bit DAC.** Bitmap modes slow the DAC down, and
-  c64cast corrects the tempo for the mode on screen. About two seconds of sound
-  are already queued with the old correction, so going between a character mode
-  and a bitmap one plays those slightly fast or slow. The pitch does not change.
+  c64cast corrects the tempo and pitch for the mode on screen. Two or three
+  seconds of sound are already queued with the old correction, so after going
+  between a character mode and a bitmap one, those play slightly fast or slow
+  and up to 5% off pitch. The same goes for a change made while paused, once the
+  sound resumes.
 - **Sound the REU feeds** (`[audio].use_reu_pump`). It stops while the picture is
   blank and goes on from the same place. Other sound does not stop.
 
