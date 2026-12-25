@@ -5272,6 +5272,48 @@ class TempoRetuneMapTest(unittest.TestCase):
             self.assertAlmostEqual(scene.transport.position(), 17.0)
             self.assertAlmostEqual(scene.transport.clock_s(), source.content_to_clock(17.0))
 
+    def test_a_loop_in_a_scene_started_at_full_speed_wraps_at_its_marks(self):
+        for loop_audio in ("mute", "on"):
+            with self.subTest(loop_audio=loop_audio):
+                source = _StubSource(duration=100.0, a_stream=object())
+                source.tempo_scale, source.offset = 0.8, 0.8
+                source._frame = None  # type: ignore[assignment]  # nothing to render
+                scene = _make_video_scene_stub(source)
+                scene.tempo_scale = 1.0
+                audio = _FakeSceneAudio()
+                scene.audio = audio  # type: ignore[assignment]
+                scene.transport.loop_audio = loop_audio
+
+                def play(
+                    until: float,
+                    scene: VideoScene = scene,
+                    source: _StubSource = source,
+                    audio: _FakeSceneAudio = audio,
+                ) -> None:
+                    source.seek_pending = False
+                    audio._position = until * 0.8
+                    with _freeze_time(until):
+                        scene.process_frame(0.0)
+
+                with _freeze_time(0.0):
+                    scene.transport.seek(20.0)
+                    scene.transport.loop_toggle()
+                play(10.0)
+                with _freeze_time(10.0):
+                    scene.transport.loop_toggle()
+                self.assertAlmostEqual(cast(float, scene.transport.loop_a), 20.0)
+                self.assertAlmostEqual(cast(float, scene.transport.loop_b), 30.0)
+                with _freeze_time(10.0):
+                    scene.transport.seek(28.0)
+                source.seeks.clear()
+                play(11.9)
+                self.assertEqual(source.seeks, [])
+                play(12.1)
+                self.assertEqual(len(source.seeks), 1)
+                self.assertAlmostEqual(source.seeks[0], 20.0)
+                with _freeze_time(12.1):
+                    self.assertAlmostEqual(scene.transport.position(), 20.0)
+
     def test_the_picture_read_position_follows_the_retuned_map(self):
         src = self._retuned([])
         src.max_video_buffer = 4

@@ -1370,8 +1370,9 @@ class SceneCfg:
             "[audio].enabled for the capture subsystem. 'mic', 'listen' and "
             "'sid' all drive reactive visuals (see `reactive`); the input "
             "analyzer is tunable under [audio_features]. A SID source forces a "
-            "host-DMA display and needs a char display (petscii/mcm) for most "
-            "tunes (see `file`).",
+            "host-DMA display, and the tune has to clear that display's memory: "
+            "petscii fits the most tunes, mcm refuses one that reaches "
+            "$3000-$37FF, and hires/mhires refuse most (see `file`).",
             "choices": _AUDIO_SOURCE_CHOICES,
             "applies_to": ("generative",),
         },
