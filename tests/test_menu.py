@@ -495,6 +495,27 @@ class PanelLifetimeTest(unittest.TestCase):
                 pl.menu.draw_panel()
                 self.assertFalse(api.regions)
 
+    def test_the_run_loop_shows_a_moved_selection_without_a_frame(self):
+        scene, api, pl = self._mhires_menu()
+        self._draw_and_service(scene, pl)
+        api.regions.clear()
+        pl.nav_queue.append(KEYBUF.CRSR_DOWN)
+        drawn: list[int] = []
+
+        def stop_after_one_tick(_scene, next_deadline):
+            drawn.append(len(api.regions))
+            pl.stop_event.set()
+            return next_deadline
+
+        with (
+            mock.patch.object(pl, "_advance"),
+            mock.patch.object(pl, "_idle_pace", stop_after_one_tick),
+            mock.patch.object(pl, "run_one_frame", side_effect=stop_after_one_tick) as frame,
+        ):
+            pl.run()
+        frame.assert_not_called()
+        self.assertGreater(drawn[0], 0)
+
     def test_a_changed_value_draws_the_picture_again(self):
         scene, _, pl = self._mhires_menu()
         self._draw_and_service(scene, pl)

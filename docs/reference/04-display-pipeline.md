@@ -90,8 +90,9 @@ bitmap cut tear-free.
 
 The on-screen display for live tuning and the `--frame-numbers` debug overlay
 are drawn right after step 3. No effect touches them, and they are quantized
-with the picture, which is why they appear on every display mode without either
-of them knowing what a display mode is.
+with the picture, so they appear on every display mode that shows one. The
+exception is `petscii`, whose 40×25 picture is too coarse for letters: there they
+are written as characters after step 10, over the picture and any overlay.
 
 ![Figure 3-1. The twelve steps, and where each setting enters. Everything above step 8 still has the frame in full color.](img/fig-3-1-pipeline.png)
 

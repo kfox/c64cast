@@ -242,8 +242,8 @@ def _annotate_frame_number(img: np.ndarray, label: str) -> np.ndarray:
     """Draw `label` (timecode + frame #) into the top-left corner of a BGR
     frame using the C64 character ROM font, returning an annotated COPY.
 
-    Drawn before quantization, so it works on any display mode (the digits
-    become part of the quantized bitmap). Spans ~55% of the frame width so it
+    Drawn before quantization, so the digits become part of the quantized
+    bitmap. Spans ~55% of the frame width so it
     survives the downscale to 160/320-wide C64 output legibly. Diagnostic aid
     only (see [debug].frame_numbers). See :func:`_blit_c64_text`."""
     return _blit_c64_text(img, label, width_frac=0.55, vpos="top", margin_y_frac=0.10)
@@ -263,8 +263,9 @@ class OsdState:
     performance mode (``Playlist.performance_mode``) sets. Ask :attr:`visible`,
     not either gate, whenever the question is "is the OSD up?" — see
     docs/architecture/control.md#the-osd. `position` is "top" or "bottom".
-    Rendered pre-quantization via :func:`_annotate_osd`, so it works on every
-    display mode, exactly like the ``--frame-numbers`` debug label."""
+    Drawn like the ``--frame-numbers`` debug label: into the picture before
+    quantization (:func:`_annotate_osd`), or as characters
+    (:func:`_write_message`) on a mode with `draws_text_as_characters`."""
 
     __slots__ = ("_lock", "_text", "_expires_at", "position", "enabled", "suppressed")
 
@@ -311,8 +312,8 @@ def _annotate_osd(img: np.ndarray, text: str, position: str = "bottom") -> np.nd
     view onto a shared source buffer; see _annotate_frame_number). Spans ~85% of
     the frame width regardless of source resolution — legible through the
     downscale to 160/320-wide C64 output, and shrinks a long ``param.name value``
-    line to fit rather than clipping it. Pre-quantization, so it works on any
-    display mode. See :func:`_blit_c64_text`."""
+    line to fit rather than clipping it. Pre-quantization. See
+    :func:`_blit_c64_text`."""
     vpos = "top" if position == "top" else "bottom"
     return _blit_c64_text(img, text, width_frac=0.85, vpos=vpos, margin_y_frac=0.06)
 
