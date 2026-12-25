@@ -44,6 +44,9 @@ _NAV_CODES = frozenset(
 )
 # Debounce for SPACE→toggle: the kernal repeats a held SPACE.
 _SPACE_COOLDOWN_S = 0.4
+# Left between two ticks however long the reads took. A read can take the whole
+# poll interval while an Ultimate is also taking video and sound.
+_MIN_REST_S = 0.02
 
 
 @dataclass
@@ -220,7 +223,7 @@ class CommodoreKeyPoller:
     def _take_space(self, st: _KeyPollState) -> bool:
         """Whether SPACE was pressed, from the buffer image the modifier read
         brought along. A held SPACE is one press. Call it only for a read that
-        `_held_through_two_reads` trusts.
+        `_modifiers_down` trusts.
 
         The buffer is cleared only once it holds a SPACE, or is full of keys
         that would keep one out: a program start types its RUN there, and a
@@ -228,7 +231,7 @@ class CommodoreKeyPoller:
         codes = self._key_buffer
         seen, st.space_in_last_read = st.space_in_last_read, KEYBUF.SPACE in codes
         stale, st.keys_stale = st.keys_stale, False
-        space = st.space_in_last_read and (seen or stale)
+        space = st.space_in_last_read and (seen or stale or self._one_read_is_proof())
         if not (space or (codes and all(codes))):
             return False
         self.api.write_memory(_KB_BUFFER_LEN_HEX, "00")
@@ -273,8 +276,11 @@ class CommodoreKeyPoller:
         assert self._pause_event is not None
         assert self._resume_event is not None
         state = _KeyPollState()
-        while not stop.wait(self.poll_interval_s):
+        rest = self.poll_interval_s
+        while not stop.wait(rest):
+            started = time.monotonic()
             self._tick(state)
+            rest = max(_MIN_REST_S, self.poll_interval_s - (time.monotonic() - started))
 
     def _tick(self, st: _KeyPollState) -> None:
         """One poll tick: unless a launched program owns the keyboard, read
@@ -284,11 +290,12 @@ class CommodoreKeyPoller:
         keeps prior state (try again next tick); the first read after the
         program lets go only takes the baselines, so no edge fires on it.
 
-        A key counts as down only when two reads in a row say so, and only
-        when no write was lost between the first read and the second
-        (`delivery_epoch`): a link that has fallen out of step answers a read
-        with another command's reply, whose byte reads as a modifier held
-        down, and the write after it fails on the rest of that reply."""
+        On a link whose writes are acked, a key counts as down only when two
+        reads in a row say so, and only when no write was lost between the
+        first read and the second (`delivery_epoch`): such a link, once out of
+        step, answers a read with another command's reply, whose byte reads as
+        a modifier held down, and the write after it fails on the rest of that
+        reply."""
         assert self._pause_event is not None
         if self._program_owns_keyboard_now():
             st.baselines_stale = True
@@ -300,7 +307,7 @@ class CommodoreKeyPoller:
         if mod is None:
             st.previous = None
             return
-        held = self._held_through_two_reads(st, mod, epoch)
+        held = self._modifiers_down(st, mod, epoch)
         if held is None:
             return
         cbm = bool(held & BIT_COMMODORE)
@@ -337,10 +344,18 @@ class CommodoreKeyPoller:
         else:
             self._tick_running(st, cbm, ctrl, shift)
 
-    def _held_through_two_reads(self, st: _KeyPollState, mod: int, epoch: int) -> int | None:
-        """The modifier bits down in both `mod` and the read before it, or
-        None when the two are no pair to trust: there was no read before it,
-        or a write was lost since that read began."""
+    def _one_read_is_proof(self) -> bool:
+        """Whether a read's answer can only be its own. An Ultimate's reads are
+        HTTP requests, apart from its writes."""
+        return not self.api.profile.writes_are_acked
+
+    def _modifiers_down(self, st: _KeyPollState, mod: int, epoch: int) -> int | None:
+        """The modifier bits `mod` proves are down. Where one read is not
+        proof, those down in the read before it as well, or None when the two
+        are no pair to trust: there was no read before it, or a write was lost
+        since that read began."""
+        if self._one_read_is_proof():
+            return mod
         previous = st.previous
         st.previous = (mod, epoch)
         if previous is None or previous[1] != self.api.delivery_epoch:

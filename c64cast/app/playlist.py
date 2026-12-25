@@ -1601,12 +1601,13 @@ class Playlist:
 
                 self.menu.service()
                 # Holding the last frame stops the post-render panel flickering
-                # against a scene that redraws every tick; a menu interaction sets
+                # against a scene that redraws every tick; a changed value sets
                 # `menu.repaint`, so the live preview still updates.
                 if self.menu_active.is_set() and not self.menu.repaint:
+                    self.menu.draw_panel()
                     next_deadline = self._idle_pace(self.current, next_deadline)
                     continue
-                self.menu.repaint = False
+                self.menu.repaint = self.menu.repaint_panel = False
                 next_deadline = self.run_one_frame(self.current, next_deadline)
                 if self.current is None:
                     break

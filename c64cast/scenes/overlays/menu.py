@@ -238,14 +238,17 @@ class MenuOverlay(Overlay):
         self._is_bitmap = getattr(mode, "name", None) in _BITMAP_DISPLAYS
         self._glyphs = bitmap_text.load_glyphs() if self._is_bitmap else None
 
-    def on_key(self, code: int) -> None:
+    def on_key(self, code: int) -> bool:
         """Handle one decoded PETSCII nav key (forwarded from the poller's nav
         queue). Direction is encoded in the code itself — the kernal already
         folded SHIFT into CRSR-up/left ($91/$9D), so there is no separate
         "reverse" flag: CRSR-down/up move the selection, CRSR-right/left
         change the selected value. RETURN on PAUSE closes the menu, by way of
         the save prompt when there is something to save, and the playlist
-        pauses once it has closed."""
+        pauses once it has closed.
+
+        True when the picture behind the panel has to be drawn again too;
+        False when at most the panel changed."""
         if self.state == "confirm":
             if code == KEYBUF.RETURN:
                 ok = self.save_fn()
@@ -253,22 +256,28 @@ class MenuOverlay(Overlay):
             else:
                 self.log.info("menu: closed without saving")
             self.closed = True
-            return
+            return True
         n = len(self.items)
         if code == KEYBUF.CRSR_DOWN:
             self.sel = (self.sel + 1) % n
-        elif code == KEYBUF.CRSR_UP:
+            return False
+        if code == KEYBUF.CRSR_UP:
             self.sel = (self.sel - 1) % n
-        elif self.items[self.sel].kind == "action":
-            if code == KEYBUF.RETURN:
-                self.pause_chosen = True
-                self._begin_close()
+            return False
+        if self.items[self.sel].kind == "action":
+            if code != KEYBUF.RETURN:
+                return False
+            self.pause_chosen = True
+            self._begin_close()
         elif code == KEYBUF.CRSR_RIGHT:
             self.items[self.sel].change(1)
             self.dirty = True
         elif code == KEYBUF.CRSR_LEFT:
             self.items[self.sel].change(-1)
             self.dirty = True
+        else:
+            return False
+        return True
 
     def on_toggle(self) -> bool:
         """Handle SPACE. Returns True if the menu is now closed."""
@@ -311,9 +320,9 @@ class MenuOverlay(Overlay):
         return rows
 
     def process_frame(self, api: C64Backend, scene: Scene, t: float) -> None:
-        self._render(api)
+        self.draw(api)
 
-    def _render(self, api: C64Backend) -> None:
+    def draw(self, api: C64Backend) -> None:
         for idx, (text, fg) in enumerate(self._panel_lines()):
             cell_row = _PANEL_TOP_ROW + idx
             if cell_row >= SCREEN.H_CHARS:

@@ -21,6 +21,7 @@ from c64cast.control.keyboard import (
     CommodoreKeyPoller,
 )
 from c64cast.hw.api import Ultimate64API
+from c64cast.hw.backend import TEENSYROM_PROFILE, ULTIMATE_PROFILE
 from c64cast.hw.c64 import KEYBUF
 from c64cast.scenes.scenes import Scene
 
@@ -39,6 +40,7 @@ class FakeApi:
         self._lock = threading.Lock()
         self._idx = 0
         self.delivery_epoch = 0
+        self.profile = TEENSYROM_PROFILE
         self.writes_lost_after_read: set[int] = set()
 
     def set_script(self, seq):
@@ -164,6 +166,20 @@ class CommodoreKeyPollerTest(unittest.TestCase):
                 self.assertEqual(resume.is_set(), torn_down)
                 self.assertEqual(display.is_set(), not torn_down)
 
+    def test_the_time_a_read_takes_comes_out_of_the_wait(self):
+        for read_s, rest in ((0.06, 0.04), (0.3, keyboard_mod._MIN_REST_S)):
+            with self.subTest(read_s=read_s):
+                poller = CommodoreKeyPoller(cast(Ultimate64API, FakeApi()), poll_interval_s=0.1)
+                clock = FrozenClock(_CLOCK_START_S, "monotonic")
+                stop = mock.Mock(wait=mock.Mock(side_effect=[False, True]))
+                poller._pause_event = poller._resume_event = threading.Event()
+                with (
+                    mock.patch.object(keyboard_mod, "time", clock),
+                    mock.patch.object(poller, "_tick", lambda _s, c=clock, s=read_s: c.advance(s)),
+                ):
+                    poller._loop(stop)
+                self.assertAlmostEqual(stop.wait.call_args.args[0], rest)
+
     def test_read_failure_is_no_press(self):
         class BadApi(FakeApi):
             def read_memory(self, *a, **kw):
@@ -220,6 +236,14 @@ class OutOfStepReadTest(unittest.TestCase):
         api.set_script([b"\x00", b"\x02", None, b"\x02", b"\x00"])
         display, _, _ = self._drive(api, 7)
         self.assertFalse(display.is_set())
+
+    def test_one_read_is_a_press_where_reads_travel_apart_from_the_writes(self):
+        api = FakeApi()
+        api.profile = ULTIMATE_PROFILE
+        api.set_script([b"\x00", b"\x02", b"\x00"])
+        display, skip, cycle = self._drive(api, 3)
+        self.assertTrue(display.is_set())
+        self.assertFalse(skip.is_set() or cycle.is_set())
 
     def test_a_key_still_down_after_a_lost_write_is_a_press(self):
         api = FakeApi()
@@ -379,6 +403,7 @@ class MenuKeyApi:
         self._buf: list[int] = []
         self.cleared = 0  # number of buffer-consume writes (for assertions)
         self.delivery_epoch = 0
+        self.profile = TEENSYROM_PROFILE
 
     def inject(self, codes):
         """Push decoded PETSCII codes into the buffer (as CMD_KEYB would)."""
@@ -526,6 +551,7 @@ class KernalKeys:
     def __init__(self) -> None:
         self.ram = bytearray(0x400)
         self.delivery_epoch = 0
+        self.profile = TEENSYROM_PROFILE
         self.reads: list[tuple[int, int]] = []
 
     def type_key(self, code: int) -> None:
@@ -624,6 +650,12 @@ class SpacePausesTest(unittest.TestCase):
         self.api.ram[ADDR_KB_BUFFER] = 0
         self._tick(3)
         self.assertFalse(self.pause.is_set())
+
+    def test_one_read_is_enough_where_reads_travel_apart_from_the_writes(self):
+        self.api.profile = ULTIMATE_PROFILE
+        self.api.type_key(KEYBUF.SPACE)
+        self._tick()
+        self.assertTrue(self.pause.is_set())
 
 
 class SpaceWithTheMenuOnTest(unittest.TestCase):

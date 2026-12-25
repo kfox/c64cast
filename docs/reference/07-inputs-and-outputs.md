@@ -44,6 +44,10 @@ skip, with the display mode left alone; SHIFT held alongside either is ignored,
 because a thumb resting on shift while reaching for the other should not also
 change the look.
 
+Hold C=, CTRL or SHIFT for about a fifth of a second. The poll sees a modifier
+only while it is down, so a quicker tap can fall between two reads. SPACE is
+kept in the keyboard buffer, so a tap is enough.
+
 A failed read is treated as "could not tell" rather than as "not pressed", so a
 dropped packet never looks like a key being let go and pressed again.
 
@@ -124,7 +128,9 @@ If a mode cannot be set up, the scene goes on in the one it had.
 With `[menu].enabled`, <kbd>SPACE</kbd> on the real keyboard opens a panel of
 context-sensitive knobs for the running scene — palette mode, style, duration,
 frame rate — navigated with the cursor keys, and closed with SPACE again.
-Changes apply live, so the screen behind the panel is the preview.
+Changes apply live, so the screen behind the panel is the preview. The picture
+holds still while you move through the rows, and moves on to a newer frame when
+you change a value.
 
 The first row is PAUSE: RETURN on it closes the menu and pauses the show, so
 SPACE and then RETURN is the pause. SPACE resumes.

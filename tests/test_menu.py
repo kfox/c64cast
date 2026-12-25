@@ -13,7 +13,7 @@ from _fakes import FakeAPI, quiet_logging
 
 from c64cast.app.config import Config, SceneCfg
 from c64cast.app.playlist import Playlist
-from c64cast.hw.backend import BufferedWriteBackend, C64Backend
+from c64cast.hw.backend import BufferedWriteBackend, C64Backend, LinkError
 from c64cast.hw.c64 import KEYBUF, SCREEN
 from c64cast.scenes.overlays.menu import MenuItem, MenuOverlay, build_menu_items, can_show_menu
 from c64cast.scenes.scenes import Scene
@@ -479,6 +479,39 @@ class PanelLifetimeTest(unittest.TestCase):
         pl.menu.repaint = False
         scene.redraw_due = False
         pl.menu.service()
+
+    def test_moving_the_selection_draws_the_panel_and_leaves_the_picture(self):
+        scene, api, pl = self._mhires_menu()
+        for key in (KEYBUF.CRSR_DOWN, KEYBUF.CRSR_UP):
+            with self.subTest(key=key):
+                self._draw_and_service(scene, pl)
+                api.regions.clear()
+                pl.nav_queue.append(key)
+                pl.menu.service()
+                self.assertFalse(pl.menu.repaint or scene.redraw_due)
+                pl.menu.draw_panel()
+                self.assertTrue(api.regions)
+                api.regions.clear()
+                pl.menu.draw_panel()
+                self.assertFalse(api.regions)
+
+    def test_a_changed_value_draws_the_picture_again(self):
+        scene, _, pl = self._mhires_menu()
+        self._draw_and_service(scene, pl)
+        pl.nav_queue.extend((KEYBUF.CRSR_DOWN, KEYBUF.CRSR_RIGHT))
+        pl.menu.service()
+        self.assertTrue(pl.menu.repaint and scene.redraw_due)
+
+    def test_the_panel_waits_for_a_link_that_is_down(self):
+        scene, api, pl = self._mhires_menu()
+        self._draw_and_service(scene, pl)
+        pl.nav_queue.append(KEYBUF.CRSR_DOWN)
+        pl.menu.service()
+        with mock.patch.object(api, "write_region", side_effect=LinkError("down")):
+            pl.menu.draw_panel()
+        api.regions.clear()
+        pl.menu.draw_panel()
+        self.assertTrue(api.regions)
 
     def test_return_on_the_first_row_closes_the_menu_and_pauses(self):
         scene, _, pl = self._mhires_menu()

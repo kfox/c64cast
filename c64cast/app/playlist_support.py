@@ -192,6 +192,8 @@ class PlaylistMenu:
         # re-render that keeps the live preview current. See `service()` and the
         # freeze gate in `Playlist.run()`.
         self.repaint = False
+        # Only the panel changed, so the picture behind it stays the one it is.
+        self.repaint_panel = False
         # PAUSE was chosen, and waits for a frame drawn without the panel.
         self.pause_due = False
 
@@ -240,8 +242,10 @@ class PlaylistMenu:
             overlay.on_toggle()
             self.repaint = True
         while pl.nav_queue and not overlay.closed:
-            overlay.on_key(pl.nav_queue.popleft())
-            self.repaint = True
+            if overlay.on_key(pl.nav_queue.popleft()):
+                self.repaint = True
+            else:
+                self.repaint_panel = True
         if overlay.closed:
             self.close()
             self.pause_due = overlay.pause_chosen
@@ -249,6 +253,19 @@ class PlaylistMenu:
             # The save prompt is shorter than the panel it replaces, and a
             # still picture's unchanged cells would not be sent over the rest.
             pl.api.invalidate_cache()
+
+    def draw_panel(self) -> None:
+        """Draw the open menu's panel again over the picture on screen, if a
+        key changed it. Tried again on the next call while the link is down."""
+        overlay = self.overlay
+        if overlay is None or not self.repaint_panel:
+            return
+        try:
+            overlay.draw(self._pl.api)
+        except LinkError as e:
+            self._pl.log.debug("the menu waits for the link: %s", e)
+            return
+        self.repaint_panel = False
 
     def can_save(self) -> bool:
         """Save-back is available only when we know the source TOML path and

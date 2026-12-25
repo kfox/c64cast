@@ -555,6 +555,9 @@ class DisplayMode:
     # True for standard char modes (PETSCII screen codes + color RAM low nibble
     # = FG). Overlays check this flag rather than matching `name == "petscii"`.
     is_petscii_compatible = False
+    # On-screen messages go over the composed screen as characters, through
+    # `text`, rather than into the picture.
+    draws_text_as_characters = False
     # True for bitmap modes that render PETSCII text overlays by folding glyphs
     # into the bitmap. Text overlays accept either this or
     # is_petscii_compatible — see overlays.validate_for_scene + text_surface.py.

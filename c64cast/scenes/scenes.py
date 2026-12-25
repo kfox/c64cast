@@ -75,6 +75,7 @@ from .bitmap_text import glyphs_to_mask, load_glyphs
 from .display_move import move_display, pump_chunk_size
 from .picture_header import is_jpeg, picture_size
 from .setup_progress import SegmentedProgress, make_setup_bar
+from .text_surface import TextSurface, message_codes
 from .video_transport import VideoTransportControls
 
 if TYPE_CHECKING:
@@ -183,6 +184,8 @@ def _display_name(path: str) -> str:
 
 
 _MAX_TEXT_HEIGHT_FRAC = 0.16
+_BLACK = 0
+_WHITE = 1
 
 
 def _blit_c64_text(
@@ -312,6 +315,15 @@ def _annotate_osd(img: np.ndarray, text: str, position: str = "bottom") -> np.nd
     display mode. See :func:`_blit_c64_text`."""
     vpos = "top" if position == "top" else "bottom"
     return _blit_c64_text(img, text, width_frac=0.85, vpos=vpos, margin_y_frac=0.06)
+
+
+def _write_message(surface: TextSurface, text: str, position: str) -> None:
+    """Put `text` on a character screen as white letters on blank cells, at the
+    left of its top or bottom."""
+    rows = message_codes(text, surface.cols)
+    first = 0 if position == "top" else surface.rows - len(rows)
+    for i, codes in enumerate(rows):
+        surface.paint_run(first + i, 0, codes, _WHITE, _BLACK)
 
 
 def _dac_pacing_for(api: C64Backend, mode: DisplayMode | None) -> DacPacing:
@@ -619,6 +631,14 @@ class Scene:
             img = _annotate_frame_number(img, self._frame_label(t))
         text = self._message_to_show()
         return _annotate_osd(img, text, self.osd.position) if text else img
+
+    def _write_text(self, surface: TextSurface, t: float) -> None:
+        """What `_add_text` draws, in characters of a character screen."""
+        if self.show_frame_numbers:
+            _write_message(surface, self._frame_label(t), "top")
+        text = self._message_to_show()
+        if text:
+            _write_message(surface, text, self.osd.position)
 
     def _frame_label(self, t: float) -> str:
         raise NotImplementedError
@@ -1009,7 +1029,7 @@ def _render_with_overlays(
     if frame is not None:
         if scene.effects:
             frame = _apply_effect_chain(scene, frame, t, modulation)
-        if add_text is not None:
+        if add_text is not None and not display_mode.draws_text_as_characters:
             # After the effects: trails would smear the text into later frames.
             frame = add_text(frame, t)
     frame_arg = frame if frame is not None else np.empty(0, dtype=np.uint8)
@@ -1035,6 +1055,8 @@ def _render_with_overlays(
                     scene.name,
                 )
                 ov.disabled = True
+    if add_text is not None and display_mode.draws_text_as_characters:
+        scene._write_text(buffers["text"], t)
     # Cached at full brightness so a freeze+dim fade-out can re-push without
     # re-composing; apply_fade never mutates the cached buffers.
     display_mode.last_buffers = buffers

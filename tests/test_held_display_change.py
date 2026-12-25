@@ -19,6 +19,7 @@ from c64cast.hw.backend import C64Backend, LinkError
 from c64cast.scenes import scenes
 from c64cast.scenes.effects import FrameEffect, TrailsEffect
 from c64cast.scenes.scenes import Scene, VideoScene
+from c64cast.scenes.text_surface import message_codes
 from c64cast.video.video import DecodeTarget
 
 MOVING_SOURCES = ("video", "webcam", "generative", "wled")
@@ -195,7 +196,7 @@ class HeldPictureTest(_HeldTestCase):
     def test_the_debug_label_stays_the_frames_own(self):
         for kind in FRAME_SOURCES:
             with self.subTest(kind):
-                pl, scene, _ = self._show(kind, "petscii")
+                pl, scene, _ = self._show(kind, "mcm")
                 scene.show_frame_numbers = True
                 scene.redraw()
                 labels: list[str] = []
@@ -255,7 +256,7 @@ class HeldPictureTest(_HeldTestCase):
     def test_an_effect_keeps_none_of_the_text_drawn_over_the_picture(self):
         for kind in FRAME_SOURCES:
             with self.subTest(kind):
-                pl, scene, _ = self._show(kind, "petscii")
+                pl, scene, _ = self._show(kind, "mcm")
                 trails = TrailsEffect()
                 scene.effects = [trails]
                 texts: list[Any] = []
@@ -276,6 +277,25 @@ class HeldPictureTest(_HeldTestCase):
                 self.assertIn("PALETTE VIVID", [t[0] for t in texts])
                 self.assertGreater(len(texts), 1)
                 self.assertFalse((trails._prev == 255).all())
+
+    def test_a_petscii_screen_spells_the_text_in_characters(self):
+        for kind in FRAME_SOURCES:
+            with self.subTest(kind):
+                pl, scene, _ = self._show(kind, "petscii")
+                scene.show_frame_numbers = True
+                scene.osd.post("mcm", 60.0)
+                scene.redraw()
+                self._frames(pl)
+                assert scene.display_mode is not None
+                buffers = cast(dict[str, np.ndarray], scene.display_mode.last_buffers)
+                screen = buffers["screen"].reshape(25, 40)
+                color = buffers["color"].reshape(25, 40)
+                label = message_codes(scene._frame_label(scene._drawn_at), 40)
+                name = message_codes("mcm", 40)
+                rows, cols = name.shape
+                np.testing.assert_array_equal(screen[-rows:, :cols], name)
+                self.assertEqual(set(color[-rows:, :cols].flat), {1})
+                np.testing.assert_array_equal(screen[: len(label), : label.shape[1]], label)
 
     def test_music_reactive_pictures_keep_the_level_they_were_drawn_at(self):
         pl, scene, _ = self._show("generative", "petscii")

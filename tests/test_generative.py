@@ -1071,6 +1071,7 @@ class AudioSourceTest(unittest.TestCase):
 class _FakeMode:
     name = "fake"
     supports_compose = False
+    draws_text_as_characters = False
 
     def __init__(self):
         self.rendered = []

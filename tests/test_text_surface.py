@@ -13,11 +13,13 @@ from unittest.mock import patch
 import numpy as np
 
 from c64cast.scenes import text_surface
+from c64cast.scenes.bitmap_text import glyphs_to_mask
 from c64cast.scenes.text_surface import (
     CharTextSurface,
     HiresTextSurface,
     MHiresTextSurface,
     corner_origin,
+    message_codes,
 )
 
 
@@ -39,6 +41,36 @@ class _GlyphPatchMixin:
 
     def tearDown(self):
         self._p.stop()
+
+
+class MessageCodesTest(unittest.TestCase):
+    # The quarters of its cell each block character fills in the uppercase
+    # charset: top left, top right, bottom left, bottom right.
+    FILLS = {
+        0x20: "", 0x7E: "a", 0x7C: "b", 0x7B: "c", 0x6C: "d", 0xE2: "ab", 0x62: "cd",
+        0x61: "ac", 0xE1: "bd", 0x7F: "ad", 0xFF: "bc", 0xEC: "abc", 0xFB: "abd",
+        0xFC: "acd", 0xFE: "bcd", 0xA0: "abcd",
+    }  # fmt: skip
+
+    def test_a_short_text_is_its_letters_in_blocks(self):
+        rng = np.random.default_rng(1)
+        glyphs = rng.integers(0, 256, 2048, dtype=np.uint8).tobytes()
+        with patch.object(text_surface.bitmap_text, "load_glyphs", return_value=glyphs):
+            codes = message_codes("PETSCII", 40)
+        self.assertEqual(codes.shape, (6, 30))
+        self.assertEqual(set(codes[0]) | set(codes[-1]) | set(codes[:, 0]), {0x20})
+        px = np.zeros((8, 56), dtype=np.uint8)
+        for (r, c), code in np.ndenumerate(codes[1:-1, 1:-1]):
+            for i, quarter in enumerate("abcd"):
+                px[2 * r + i // 2, 2 * c + i % 2] = quarter in self.FILLS[int(code)]
+        np.testing.assert_array_equal(px, glyphs_to_mask(glyphs, "PETSCII"))
+
+    def test_a_text_too_long_for_blocks_is_plain_characters(self):
+        self.assertEqual(message_codes("X" * 9, 40).shape, (6, 38))
+        codes = message_codes("X" * 10, 40)
+        self.assertEqual(codes.shape, (3, 12))
+        self.assertEqual(set(codes[1, 1:-1]), {0x18})
+        self.assertEqual(message_codes("X" * 99, 40).shape, (3, 40))
 
 
 class CornerOriginTest(unittest.TestCase):
