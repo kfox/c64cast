@@ -1494,47 +1494,52 @@ class BringUpTeardownTest(unittest.TestCase):
         # ~3 paced against this 1 ms link; unpaced it was ~200, i.e. flat out.
         self.assertLess(pad_writes, 30, f"{pad_writes} pad writes in 0.2 s")
 
-    def _run_on_a_slow_link(self) -> tuple[ap.AsidRingPlayer, Any, list[float]]:
-        """A 16x player, and the delays its next ring writes each take before
-        the link settles to 5 ms a write."""
+    def _run_on_a_slow_link(
+        self,
+    ) -> tuple[ap.AsidRingPlayer, list[tuple[int, bytes, int]], list[float]]:
+        """A 16x player, its ring writes so far with the read head as each one
+        landed, and the delays its next ones take before the link settles to
+        5 ms a write."""
         api, fake = _fake_backend()
         direct = fake.reu_write
         delays: list[float] = []
+        landed: list[tuple[int, bytes, int]] = []
 
         def slow_reu_write(offset, data):
             time.sleep(delays.pop() if delays else 0.005)
             direct(offset, data)
+            landed.append((offset, bytes(data), p._read_head()))
 
         fake.reu_write = slow_reu_write
         p = ap.AsidRingPlayer(api, system="NTSC", n_chips=1, prebuffer_seconds=0.0)
         p.push_frame(ap.hold_slot(p.slot_size))
         p.start(960.0)
         self.addCleanup(p.stop)
-        return p, fake, delays
+        return p, landed, delays
 
-    def _assert_lands_ahead_of_the_read_head(self, p, fake, frame: bytes) -> None:
-        def landed_at() -> int | None:
-            for offset, payload in reversed(list(fake.socket_dma.reuwrites)):
+    def _assert_lands_ahead_of_the_read_head(self, p, landed, frame: bytes) -> None:
+        def lead_at_landing() -> int | None:
+            for offset, payload, read_head in reversed(list(landed)):
                 at = payload.find(frame)
                 if at >= 0:
-                    return (offset - ap.RING_BASE + at) // p.slot_size
+                    slot = (offset - ap.RING_BASE + at) // p.slot_size
+                    return (slot - read_head) % ap.RING_SLOTS
             return None
 
-        self.assertTrue(wait_for(lambda: landed_at() is not None))
-        slot = landed_at()
-        assert slot is not None
-        ahead = (slot - p._read_head()) % ap.RING_SLOTS
+        self.assertTrue(wait_for(lambda: lead_at_landing() is not None))
+        ahead = lead_at_landing()
+        assert ahead is not None
         self.assertLessEqual(ahead, 2 * p._lead_panic, "landed behind the read head")
 
     # A frame written behind the read head plays a whole ring lap later, and the
     # C64 replays the previous lap until then.
 
     def test_a_frame_after_a_quiet_spell_lands_ahead_of_the_read_head(self):
-        p, fake, _ = self._run_on_a_slow_link()
+        p, landed, _ = self._run_on_a_slow_link()
         time.sleep(0.6)
         frame = bytes([7]) + bytes(p.slot_size - 1)
         p.push_frame(frame)
-        self._assert_lands_ahead_of_the_read_head(p, fake, frame)
+        self._assert_lands_ahead_of_the_read_head(p, landed, frame)
 
     def test_a_quiet_host_never_lets_the_c64_past_the_holds(self):
         api, fake = _fake_backend()
@@ -1599,12 +1604,12 @@ class BringUpTeardownTest(unittest.TestCase):
                 self.assertGreaterEqual(ahead[0], 0, "landed behind the read head")
 
     def test_a_frame_queued_behind_a_link_stall_lands_ahead_of_the_read_head(self):
-        p, fake, delays = self._run_on_a_slow_link()
+        p, landed, delays = self._run_on_a_slow_link()
         delays.append(0.4)
         self.assertTrue(wait_for(lambda: not delays))
         frame = bytes([7]) + bytes(p.slot_size - 1)
         p.push_frame(frame)
-        self._assert_lands_ahead_of_the_read_head(p, fake, frame)
+        self._assert_lands_ahead_of_the_read_head(p, landed, frame)
 
     def test_reinit_keeps_the_writer_object_so_a_duplicate_is_refused(self):
         # PollThread's "already running" guard lives on the object: discarding it

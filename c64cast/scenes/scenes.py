@@ -310,11 +310,14 @@ def _annotate_osd(img: np.ndarray, text: str, position: str = "bottom") -> np.nd
 
 def _dac_pacing_for(api: C64Backend, mode: DisplayMode | None) -> DacPacing:
     name = (mode.name if mode is not None else "").lower()
-    return api.dac_pacing(
+    pacing = api.dac_pacing(
         bitmap=name in NMI_BITMAP_SEED_MODES,
         multicolor=name == "mhires",
         staged=isinstance(mode, BitmapDisplayMode) and mode.use_reu_staged,
     )
+    # A dmcm frame is less than half the size of the others, so its copies are
+    # over early and most of the sound plays at full pitch between them.
+    return replace(pacing, lowers_pitch=False) if name == "dmcm" else pacing
 
 
 class Scene:
@@ -1831,7 +1834,7 @@ class VideoScene(MediaFileMixin, Scene):
                     decode_target=decode_target,
                     tempo_scale=self._starting_tempo(),
                     tempo_follow=self.tempo_follow,
-                    tempo_by_rate=self.streams_to_reu,
+                    tempo_by_rate=self.lost_ticks_lower_the_pitch,
                     audio_url=self.audio_url,
                     on_scan_progress=on_scan_progress,
                 )
@@ -2167,6 +2170,12 @@ class VideoScene(MediaFileMixin, Scene):
     def streams_to_reu(self) -> bool:
         """Whether the soundtrack goes to the REU pump as it is decoded."""
         return bool(getattr(self.audio, "can_stream_to_reu", False)) and not self.preloads_to_reu
+
+    @property
+    def lost_ticks_lower_the_pitch(self) -> bool:
+        """Whether the sound drains slow because the NMI player misses single
+        ticks, so it plays flat by the same fraction."""
+        return self.streams_to_reu or (self.dac_pacing is not None and self.dac_pacing.lowers_pitch)
 
     def _setup_segments(self) -> list[tuple[str, float]]:
         """The SegmentedProgress weights for this scene's blocking setup
@@ -2658,7 +2667,10 @@ class VideoScene(MediaFileMixin, Scene):
         self._retune_tempo(source, retuned, now)
 
     def _retune_tempo(self, source: AVFileSource, retuned: float, now: float) -> None:
-        source.request_tempo_scale(retuned)
+        # Asked again here: a TeensyROM+ whose sliced writes are refused
+        # mid-scene goes over to writes that leave the pitch alone.
+        by_rate = self.streams_to_reu or _dac_pacing_for(self.api, self.display_mode).lowers_pitch
+        source.request_tempo_scale(retuned, by_rate=by_rate)
         self._followed_tempo = retuned
         self._followed_file = self.filepath
         self._followed_from = self.tempo_scale

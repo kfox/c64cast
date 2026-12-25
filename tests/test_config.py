@@ -3409,7 +3409,11 @@ class BuildSceneTempoScaleTest(unittest.TestCase):
                     tempo_scale=scene.tempo_scale, request_tempo_scale=mock.Mock()
                 )
                 scene.source = cast(Any, source)
-                for drain, asked in ((None, []), (0.977, []), (0.969, [mock.call(0.969)])):
+                for drain, asked in (
+                    (None, []),
+                    (0.977, []),
+                    (0.969, [mock.call(0.969, by_rate=True)]),
+                ):
                     audio.measured_drain = drain
                     scene._follow_drain(20.0, 20.0)
                     self.assertEqual(source.request_tempo_scale.mock_calls, asked)
