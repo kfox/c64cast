@@ -310,11 +310,14 @@ def _annotate_osd(img: np.ndarray, text: str, position: str = "bottom") -> np.nd
 
 def _dac_pacing_for(api: C64Backend, mode: DisplayMode | None) -> DacPacing:
     name = (mode.name if mode is not None else "").lower()
-    return api.dac_pacing(
+    pacing = api.dac_pacing(
         bitmap=name in NMI_BITMAP_SEED_MODES,
         multicolor=name == "mhires",
         staged=isinstance(mode, BitmapDisplayMode) and mode.use_reu_staged,
     )
+    # A dmcm frame is less than half the size of the others, so its copies are
+    # over early and most of the sound plays at full pitch between them.
+    return replace(pacing, lowers_pitch=False) if name == "dmcm" else pacing
 
 
 class Scene:

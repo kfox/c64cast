@@ -173,6 +173,8 @@ Pitch survives because the `$D418` *output* rate stays ≈ `sample_rate` — a p
 
 **The cause, with REU-staged frames.** The REU copies halt the 6510 for short, evenly spread stretches, and each costs the NMI player single ticks. The player then runs slow throughout, which lowers the pitch with the tempo: a 1000 Hz tone on an Ultimate 64 NTSC played at 952 Hz in mhires (drain 0.948–0.957) and 955 Hz in hires (0.950–0.961), whatever the clip. A TeensyROM+ slicing without the lock loses ticks the same way (944–955 Hz at a drain of 0.950). `DacPacing.lowers_pitch` says which of the two a write path does, and `VideoScene` then compensates by resampling (`tempo_by_rate`, below) instead of `atempo`, which would leave the sound flat. Host-DMA frames keep `atempo`: on a TeensyROM+ writing unsliced the drain fell to 0.79 while the tone stayed at 985–994 Hz, and on an Ultimate 64 in hires to 0.85 at 984–997 Hz, so resampling there would play 15–25 % sharp.
 
+`dmcm` is the exception, though its copies cost ticks the same way. Its frame is 4 KB against 9 or 10, so the copies fill much less of each frame and most of the sound plays at full speed between them. Resampled for the average, the 1000 Hz tone sat at 1032 Hz for most of a run on an Ultimate 64 (drain 0.970), so `_dac_pacing_for` clears `lowers_pitch` for it and the scene uses `atempo`.
+
 **Why not fix the servo.** There is no free lunch on the host side: servo on is smooth but slow, open-loop has correct tempo but skips, and the REU pump is wobbly. No tuning gives both speed and smoothness.
 
 **The fix — pre-compress the content.** Compress the content in the time domain by the inverse factor, so the system's own stretch nets back to real time.

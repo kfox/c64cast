@@ -5373,6 +5373,20 @@ class FollowDrainTest(unittest.TestCase):
             self._play(scene, drain, start + 12.0)
             self.assertIs(source.by_rate, lowers_pitch)
 
+    def test_only_dmcm_keeps_its_pitch_where_single_ticks_are_lost(self):
+        # Its short copies leave most of the sound at full pitch; resampled for
+        # the average, a 1000 Hz tone sat at 1032 Hz.
+        for mode, by_rate in (("mhires", True), ("hires", True), ("dmcm", False)):
+            with self.subTest(mode=mode):
+                scene, source = self._scene()
+                cast(Any, scene).display_mode = mock.MagicMock()
+                cast(Any, scene.display_mode).name = mode
+                cast(Any, scene.api).dac_pacing.return_value = DacPacing(
+                    DEFAULT_DAC_SAMPLE_RATE, 0.96, True
+                )
+                self._play(scene, 0.95, 112.0)
+                self.assertIs(source.by_rate, by_rate)
+
     def test_the_next_run_starts_from_the_drain_followed(self):
         scene, _ = self._scene()
         self._play(scene, 0.79, 112.0)
