@@ -25,11 +25,12 @@ import os
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from functools import partial
 from typing import TYPE_CHECKING, Any, Protocol, cast, runtime_checkable
 
 from c64cast._teardown import run_teardown_steps
+from c64cast.hw.c64 import BITMAP_REGION, MCM_CHARSET_REGION, RamRegion
 from c64cast.scenes.file_rotation import FileRotation
 
 if TYPE_CHECKING:
@@ -1021,6 +1022,24 @@ class AudioFileSource:
         return self._features.features() if self._features is not None else None
 
 
+def _with_regions(ram: bytes | bytearray, regions: Iterable[RamRegion]) -> bytearray:
+    """A copy of the 64 KB occupancy map `ram` with `regions` occupied too."""
+    marked = bytearray(ram)
+    for region in regions:
+        marked[region.base : region.end] = b"\x01" * region.size
+    return marked
+
+
+def _sid_player_fits(sid_bytes: bytes, avoid: bytearray) -> bool:
+    from c64cast.hw.api import _choose_player_layout, parse_psid_for_player
+
+    try:
+        _choose_player_layout(parse_psid_for_player(sid_bytes), avoid)
+    except ValueError:
+        return False
+    return True
+
+
 class SidFileAudioSource:
     """Plays a .sid file on the U64's real SID chip — the audio half of
     WaveformScene, factored out so a SourceScene can pair SID playback with any
@@ -1098,6 +1117,10 @@ class SidFileAudioSource:
         self._sid_volume = list(sid_volume or ())
         self._display_ram = display_mode.bank0_ram
         self._display_name = display_mode.name
+        # What the tune uses besides its payload, and whether the player is
+        # clear of every display's RAM. Known once setup() has placed it.
+        self._tune_ram: bytearray | None = None
+        self._player_clear_of_displays = False
         # Set by _pick_and_load, again at every setup() so a pool rotates.
         self._sid_file: str = ""
         self.sid_bytes: bytes = b""
@@ -1213,7 +1236,7 @@ class SidFileAudioSource:
         run_sid_player refuses the tune — RSID / load<$0820 / under KERNAL);
         SourceScene.setup converts that into an aborted scene so the playlist
         advances."""
-        from c64cast.sid.sid_host_emu import HostEmuBudget, analyze_placement
+        from c64cast.sid.sid_host_emu import HostEmuBudget, _union_of, analyze_placement
 
         self._pick_and_load()
         # The player MC goes in RAM the tune never writes (its INIT+PLAY write
@@ -1227,9 +1250,12 @@ class SidFileAudioSource:
             budget=HostEmuBudget(),
             what=f"sid audio: {os.path.basename(self._sid_file)} song {self.song}",
         )
-        avoid = bytearray(placement.avoid)
-        for region in self._display_ram:
-            avoid[region.base : region.end] = b"\x01" * region.size
+        self._tune_ram = _union_of(placement.avoid, placement.display)
+        avoid = _with_regions(placement.avoid, self._display_ram)
+        any_display = _with_regions(avoid, (BITMAP_REGION, MCM_CHARSET_REGION))
+        self._player_clear_of_displays = _sid_player_fits(self.sid_bytes, any_display)
+        if self._player_clear_of_displays:
+            avoid = any_display
         # $36 (BASIC out) when this tune reads live song data from RAM under
         # BASIC ROM (e.g. Galway's Times of Lore at $B400); else None (let
         # run_sid_player's address heuristic decide). See _play_bank_for_footprints.
@@ -1278,6 +1304,20 @@ class SidFileAudioSource:
                 "(playback continues)"
             )
             self._features = None
+
+    def leaves_room_for(self, display_ram: Sequence[RamRegion]) -> bool:
+        """Whether a display mode that uses `display_ram` could be shown over
+        the playing tune: its payload, its player and all the RAM it was seen
+        to use are elsewhere. False until setup() has placed the player."""
+        from c64cast.sid.sid_host_emu import payload_overlaps_display_ram
+
+        if self._tune_ram is None:
+            return False
+        if not self._player_clear_of_displays and not set(display_ram) <= set(self._display_ram):
+            return False
+        if payload_overlaps_display_ram(self.sid_bytes, display_ram) is not None:
+            return False
+        return not any(any(self._tune_ram[r.base : r.end]) for r in display_ram)
 
     def _apply_sid_mixer(self) -> None:
         """Pan the tune's SID chip(s) across the mixer's stereo field and

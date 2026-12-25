@@ -28,8 +28,8 @@ import math
 import os
 import random
 import re
-from collections.abc import Callable
-from dataclasses import dataclass, fields
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, fields, replace
 from typing import TYPE_CHECKING, Any, NamedTuple
 from urllib.parse import urlsplit, urlunsplit
 
@@ -47,6 +47,7 @@ from c64cast.audio.sampler import (
     KAWARI_SAMPLER_LINK_BUDGET,
     SAMPLER_FORMAT_AUTO,
     SAMPLER_LINK_BUDGET,
+    SamplerFormat,
     UltimateAudioSampler,
     resolve_sampler_format,
 )
@@ -103,6 +104,7 @@ from c64cast.video.modes.base import (
     VIDEO_SHARPEN,
 )
 from c64cast.video.modes.dmcm import DMCM_DITHER
+from c64cast.video.modes.kawari_hires import require_kawari_hires
 from c64cast.video.palette import (
     CELL_STRATEGIES,
     COLOR_MATCH_MODES,
@@ -835,7 +837,7 @@ def _stages_a_bitmap_scene(s: SceneCfg, cfg: Config) -> bool:
         s,
         cfg,
         reu_available=True,
-        force_host_dma=s.type == "generative" and s.audio_source == "sid",
+        force_host_dma=_plays_a_sid(s),
     )
     return any(
         d in _REU_BITMAP_MODES and resolve_frame_delivery(d, wiring).use_reu_staged
@@ -852,7 +854,7 @@ def _warn_if_flicker_is_dropped(ctx: _SceneBuildContext) -> None:
     """Say so when a scene asks for flicker blending and only the missing REU
     staging keeps it from getting any."""
     s = ctx.s
-    if s.type not in _EFFECT_SCENE_TYPES or (s.type == "generative" and s.audio_source == "sid"):
+    if s.type not in _EFFECT_SCENE_TYPES or _plays_a_sid(s):
         return
     wiring = display_wiring_for_scene(s, ctx.cfg, reu_available=ctx.reu_available)
     for display in _displays_a_scene_may_use(s):
@@ -1314,12 +1316,7 @@ def _validate_generative(s: SceneCfg, cfg: Config) -> DisplayMode:
             recurse_sid_dir=True,
         )
         display = resolve_scene_display(s.display, s.type)
-        if display in KAWARI_PICTURE_MODES:
-            raise ValueError(
-                "generative scene with audio_source = 'sid' cannot use display = "
-                f"{display!r}: the SID player and the picture's flip both need the "
-                "C64's IRQ vector. Use mhires, or another audio_source."
-            )
+        _reject_kawari_beside_a_sid_player(s, display)
         mode = _display_mode_for_scene(display, s, cfg, force_host_dma=True)
         _check_first_sid_clears_display(s, mode, display)
         return mode
@@ -1360,6 +1357,19 @@ def _validate_generative(s: SceneCfg, cfg: Config) -> DisplayMode:
                 "produces no C64 audio) to make them react to the input."
             )
     return _display_mode_for_scene(s.display, s, cfg)
+
+
+def _plays_a_sid(s: SceneCfg) -> bool:
+    return s.type == "generative" and s.audio_source == "sid"
+
+
+def _reject_kawari_beside_a_sid_player(s: SceneCfg, display: str) -> None:
+    if _plays_a_sid(s) and display in KAWARI_PICTURE_MODES:
+        raise ValueError(
+            "generative scene with audio_source = 'sid' cannot use display = "
+            f"{display!r}: the SID player and the picture's flip both need the "
+            "C64's IRQ vector. Use mhires, or another audio_source."
+        )
 
 
 def _check_first_sid_clears_display(s: SceneCfg, mode: DisplayMode, display: str) -> None:
@@ -2405,6 +2415,30 @@ def reject_kawari_reu_pump_conflict(
     )
 
 
+def _check_the_scene_fits(
+    modes: Sequence[DisplayMode],
+    s: SceneCfg,
+    cfg: Config,
+    *,
+    audio_enabled: bool,
+    is_ensemble: bool,
+) -> None:
+    """Raise ValueError when the scene's sound or one of its overlays cannot go
+    with any one of `modes`."""
+    for mode in modes:
+        reject_kawari_reu_pump_conflict(
+            mode, s, cfg, audio_enabled=audio_enabled, is_ensemble=is_ensemble
+        )
+    audio_proxy = _AUDIO_SENTINEL if audio_enabled else None
+    for ov_cfg in s.overlays:
+        ov = build_overlay(ov_cfg, audio_proxy)
+        for mode in modes:
+            validate_for_scene(ov, mode)
+            reject_irq_hook_conflict(
+                ov, mode, s, cfg, audio_enabled=audio_enabled, is_ensemble=is_ensemble
+            )
+
+
 def validate_scene_cfg(
     s: SceneCfg, cfg: Config, *, audio_enabled: bool, is_ensemble: bool = False
 ) -> None:
@@ -2472,19 +2506,13 @@ def validate_scene_cfg(
         # Launcher: the launched program owns the VIC, so there is no display mode and no
         # overlays for the shared compat loop below to check.
         return
-    reject_kawari_reu_pump_conflict(
-        mode, s, cfg, audio_enabled=audio_enabled, is_ensemble=is_ensemble
+    _check_the_scene_fits(
+        _overlay_check_modes(s, cfg, mode),
+        s,
+        cfg,
+        audio_enabled=audio_enabled,
+        is_ensemble=is_ensemble,
     )
-
-    audio_proxy = _AUDIO_SENTINEL if audio_enabled else None
-    check_modes = _overlay_check_modes(s, cfg, mode)
-    for ov_cfg in s.overlays:
-        ov = build_overlay(ov_cfg, audio_proxy)
-        for check_mode in check_modes:
-            validate_for_scene(ov, check_mode)
-            reject_irq_hook_conflict(
-                ov, check_mode, s, cfg, audio_enabled=audio_enabled, is_ensemble=is_ensemble
-            )
 
     if s.orchestrate:
         resolve_orchestrator(s)
@@ -2599,6 +2627,137 @@ class _SceneBuildContext:
         )
 
 
+@dataclass(frozen=True)
+class LinkCompany:
+    """What shares the link and the C64's bus with a scene's frames, in the
+    terms :func:`_frame_push_default_fps` takes."""
+
+    dac_audio: bool = False
+    sampler_audio: bool = False
+    always_fresh: bool = False
+
+
+#: The order the display modes are stepped through, from the least detailed.
+#: "hires" stands for "hires_edges" too: SHIFT moves between those.
+DISPLAY_CYCLE = ("petscii", "mcm", "dmcm", "hires", "mhires", "kawari160", "kawari320")
+
+
+class DisplaySwitch:
+    """The other display modes a built scene can move to on this machine, and
+    what each of them needs. `build_scene` gives one to every scene type that
+    renders a frame."""
+
+    def __init__(self, ctx: _SceneBuildContext, company: LinkCompany | None):
+        """`company` is None for a scene of still pictures, which plays no
+        sound and paints too seldom to need a frame-rate cap."""
+        self._ctx = ctx
+        self._company = company or LinkCompany()
+        self._stills = company is None
+
+    def displays(self, scene: Scene) -> tuple[str, ...]:
+        """The names the scene can show now, in `DISPLAY_CYCLE` order from the
+        one it is showing, which is always the first."""
+        assert scene.display_mode is not None
+        current = scene.display_mode.name
+        at = DISPLAY_CYCLE.index(current)
+        others = DISPLAY_CYCLE[at + 1 :] + DISPLAY_CYCLE[:at]
+        return (
+            current,
+            *(d for d in others if d in self._allowed and self._tune_leaves_room(scene, d)),
+        )
+
+    def build(self, display: str) -> DisplayMode:
+        """A new display mode for the scene, `display` being one of
+        `displays()`. "hires" comes back with the edges the scene is configured
+        with."""
+        s = self._ctx.s
+        if display == "hires" and resolve_scene_display(s.display, s.type) == "hires_edges":
+            display = "hires_edges"
+        return build_wired_display_mode(
+            display,
+            display_wiring_for_scene(
+                s,
+                self._ctx.cfg,
+                reu_available=self._ctx.reu_available,
+                force_host_dma=_plays_a_sid(s),
+            ),
+        )
+
+    def target_fps(self, mode: DisplayMode) -> float | None:
+        """`Scene.target_fps` for the scene in `mode`."""
+        if self._ctx.s.target_fps is not None:
+            return float(self._ctx.s.target_fps)
+        if self._stills:
+            return None
+        return _frame_push_default_fps(
+            mode,
+            self._company.dac_audio,
+            self._ctx.cfg.ultimate64.system,
+            off_bus_audio=self._company.sampler_audio and not self._company.always_fresh,
+            always_fresh=self._company.always_fresh,
+        )
+
+    @functools.cached_property
+    def _allowed(self) -> frozenset[str]:
+        """The modes this scene could be configured with here. Worked out on
+        first use, so a scene nobody switches pays nothing for it, and kept,
+        because the Kawari's part of it reads an Ultimate's settings."""
+        return frozenset(
+            d
+            for d in DISPLAY_CYCLE
+            if self._config_allows(d) and self._sound_allows(d) and self._machine_shows(d)
+        )
+
+    def _config_allows(self, display: str) -> bool:
+        s, cfg = self._ctx.s, self._ctx.cfg
+        try:
+            _reject_kawari_beside_a_sid_player(s, display)
+            _check_the_scene_fits(
+                [self.build(display)],
+                s,
+                cfg,
+                audio_enabled=self._ctx.audio is not None,
+                is_ensemble=self._ctx.is_ensemble,
+            )
+        except ValueError:
+            return False
+        return True
+
+    def _sound_allows(self, display: str) -> bool:
+        ctx = self._ctx
+        if self._company.dac_audio:
+            shown = replace(ctx, s=replace(ctx.s, display=display))
+            return not _dac_breaks_the_picture(shown)
+        if self._company.sampler_audio:
+            # The format is fixed once the file is open.
+            playing = _sampler_format(ctx, resolve_scene_display(ctx.s.display, ctx.s.type))
+            return playing.link_share <= _sampler_format(ctx, display).link_share
+        return True
+
+    def _machine_shows(self, display: str) -> bool:
+        if display not in KAWARI_PICTURE_MODES:
+            return True
+        try:
+            require_kawari_hires(self._ctx.api, display)
+        except RuntimeError:
+            return False
+        return True
+
+    def _tune_leaves_room(self, scene: Scene, display: str) -> bool:
+        source = getattr(scene, "audio_source", None)
+        if not isinstance(source, SidFileAudioSource):
+            return True
+        return source.leaves_room_for(self.build(display).bank0_ram)
+
+
+def _make_switchable(ctx: _SceneBuildContext, scene: Scene, company: LinkCompany | None) -> None:
+    """Give a frame-bearing scene its :class:`DisplaySwitch` and the default
+    frame rate for the display mode it starts in."""
+    assert scene.display_mode is not None
+    scene.display_switch = DisplaySwitch(ctx, company)
+    scene.target_fps = scene.display_switch.target_fps(scene.display_mode)
+
+
 def _dac_breaks_the_picture(ctx: _SceneBuildContext) -> bool:
     return not ctx.api.profile.supports_dac_in_bitmap_modes and draws_a_bitmap(ctx.s)
 
@@ -2638,6 +2797,19 @@ def _resolve_live_audio(ctx: _SceneBuildContext, name: str, label: str) -> Audio
     return None
 
 
+def _sampler_format(ctx: _SceneBuildContext, display: str) -> SamplerFormat:
+    """The format the sampler plays beside a picture in `display`."""
+    return resolve_sampler_format(
+        ctx.api.profile,
+        bits=ctx.cfg.audio.sampler_bits,
+        sample_rate=ctx.cfg.audio.sampler_sample_rate,
+        ref_clock_hz=ctx.cfg.audio.sampler_clock_hz,
+        budget=(
+            KAWARI_SAMPLER_LINK_BUDGET if display in KAWARI_PICTURE_MODES else SAMPLER_LINK_BUDGET
+        ),
+    )
+
+
 def _resolve_sampler_audio(ctx: _SceneBuildContext) -> UltimateAudioSampler | None:
     """A per-scene Ultimate Audio sampler when [audio].backend resolves to
     it, else None (the caller keeps the shared 4-bit DAC streamer).
@@ -2656,17 +2828,7 @@ def _resolve_sampler_audio(ctx: _SceneBuildContext) -> UltimateAudioSampler | No
     )
     if backend != "sampler":
         return None
-    fmt = resolve_sampler_format(
-        ctx.api.profile,
-        bits=ctx.cfg.audio.sampler_bits,
-        sample_rate=ctx.cfg.audio.sampler_sample_rate,
-        ref_clock_hz=ctx.cfg.audio.sampler_clock_hz,
-        budget=(
-            KAWARI_SAMPLER_LINK_BUDGET
-            if resolve_scene_display(ctx.s.display, ctx.s.type) in KAWARI_PICTURE_MODES
-            else SAMPLER_LINK_BUDGET
-        ),
-    )
+    fmt = _sampler_format(ctx, resolve_scene_display(ctx.s.display, ctx.s.type))
     log.info("Ultimate Audio sampler: %s", fmt.describe())
     return UltimateAudioSampler(
         ctx.api,
@@ -2806,14 +2968,7 @@ def _build_webcam(ctx: _SceneBuildContext) -> Scene:
     )
     # always_fresh: every camera grab differs, so there is no dedup and even a char
     # mode repaints the whole screen each tick.
-    fps = _frame_push_default_fps(
-        mode,
-        scene_audio is not None,
-        cfg.ultimate64.system,
-        always_fresh=True,
-    )
-    if fps is not None:
-        scene.target_fps = fps
+    _make_switchable(ctx, scene, LinkCompany(dac_audio=scene_audio is not None, always_fresh=True))
     return scene
 
 
@@ -2872,11 +3027,7 @@ def _build_video(ctx: _SceneBuildContext) -> Scene:
     # fps cap nor the muted half-rate cap (its REU-staged uploads are bus-clean), and
     # sampler bitmap video uncaps to the system rate. VideoScene dedups, so the
     # effective push rate is then the source video's own fps.
-    fps = _frame_push_default_fps(
-        mode, has_dac_audio, cfg.ultimate64.system, off_bus_audio=using_sampler
-    )
-    if fps is not None:
-        scene.target_fps = fps
+    _make_switchable(ctx, scene, LinkCompany(dac_audio=has_dac_audio, sampler_audio=using_sampler))
     return scene
 
 
@@ -2940,7 +3091,7 @@ def _build_slideshow(ctx: _SceneBuildContext) -> Scene:
     # Pass the *original* display spec (may be "random") so the scene can re-resolve at
     # each setup(), and the same DisplayWiring so the re-pick goes back through
     # `build_wired_display_mode` instead of re-deriving the cluster.
-    return SlideshowScene(
+    scene = SlideshowScene(
         ctx.api,
         build_wired_display_mode(display, wiring),
         s.file,
@@ -2951,6 +3102,8 @@ def _build_slideshow(ctx: _SceneBuildContext) -> Scene:
         aspect_mode=s.aspect_mode,
         pixel_aspect=ctx.cfg.hardware.pixel_aspect,
     )
+    _make_switchable(ctx, scene, None)
+    return scene
 
 
 def _build_generative(ctx: _SceneBuildContext) -> Scene:
@@ -2987,9 +3140,7 @@ def _build_generative_sid(ctx: _SceneBuildContext, gen: GenerativeSource, name: 
     scene = SourceScene(ctx.api, None, mode, gen, audio_src, name, color=ctx.color)
     # A bitmap display pushes a full ~9-10 KB frame via host DMAWRITE, which at full
     # system rate competes with the SID player's per-frame PLAY IRQ for the bus.
-    fps = _frame_push_default_fps(mode, False, cfg.ultimate64.system)
-    if fps is not None:
-        scene.target_fps = fps
+    _make_switchable(ctx, scene, LinkCompany())
     return scene
 
 
@@ -3016,9 +3167,7 @@ def _build_generative_listen(ctx: _SceneBuildContext, gen: GenerativeSource, nam
     # A bitmap display still pushes a full ~9-10 KB frame per tick over host DMA, and a
     # generator renders a fresh frame every tick with no dedup — the half-rate tear cap
     # is about host-DMA tear, not about the DAC.
-    fps = _frame_push_default_fps(mode, False, cfg.ultimate64.system, always_fresh=True)
-    if fps is not None:
-        scene.target_fps = fps
+    _make_switchable(ctx, scene, LinkCompany(always_fresh=True))
     return scene
 
 
@@ -3078,14 +3227,16 @@ def _build_generative_live(ctx: _SceneBuildContext, gen: GenerativeSource, name:
     # `_resolve_live_audio` hands back the shared streamer whenever [audio] is on,
     # including for `audio_source = "none"`, which pushes nothing to it.
     on_bus_digi = not isinstance(audio_src, NullAudioSource) and not file_uses_sampler
-    fps = _frame_push_default_fps(mode, on_bus_digi, cfg.ultimate64.system, always_fresh=True)
-    if fps is not None:
-        scene.target_fps = fps
+    _make_switchable(
+        ctx,
+        scene,
+        LinkCompany(dac_audio=on_bus_digi, sampler_audio=file_uses_sampler, always_fresh=True),
+    )
     return scene
 
 
 def _build_wled(ctx: _SceneBuildContext) -> Scene:
-    s, cfg = ctx.s, ctx.cfg
+    s = ctx.s
     mode = ctx.display_mode(s.display)
     wled_source = WLEDSource(
         s.sink_width,
@@ -3099,9 +3250,7 @@ def _build_wled(ctx: _SceneBuildContext) -> Scene:
     # Bitmap displays push a full ~9-10 KB frame per update; default to half rate like
     # the other frame scenes. Through _frame_push_default_fps rather than a hand-coded
     # _half_system_rate so the cap policy has one home.
-    fps = _frame_push_default_fps(mode, False, cfg.ultimate64.system)
-    if fps is not None:
-        scene.target_fps = fps
+    _make_switchable(ctx, scene, LinkCompany())
     return scene
 
 

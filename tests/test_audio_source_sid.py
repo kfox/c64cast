@@ -159,8 +159,8 @@ class SidFileAudioSourceTest(unittest.TestCase):
         assert avoid is not None
         self.assertEqual(len(avoid), 0x10000)
         self.assertTrue(all(avoid[0x0400 : 0x0400 + 1000]))
-        # Char display doesn't reserve the bitmap — $2000 stays free for the player MC.
-        self.assertFalse(any(avoid[0x2000 : 0x2000 + 8000]))
+        # The other displays' memory too, so a mode change finds it free.
+        self.assertTrue(all(avoid[0x2000 : 0x2000 + 8000]))
 
     def test_setup_bitmap_reserves_bitmap_region(self):
         # High-load SID so the bitmap display accepts it; avoid reserves $0400 and $2000.

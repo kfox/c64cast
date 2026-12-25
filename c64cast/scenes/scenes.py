@@ -81,7 +81,7 @@ from .video_transport import VideoTransportControls
 if TYPE_CHECKING:
     from c64cast.app.config import AudioCfg, ColorCfg
     from c64cast.app.quickcast import ResolvedMedia
-    from c64cast.app.scene_factory import DisplayWiring
+    from c64cast.app.scene_factory import DisplaySwitch, DisplayWiring
     from c64cast.audio.audio_source import AudioSource
     from c64cast.hw.hardware_palette import HardwarePalette, ShotPusher
 
@@ -398,6 +398,9 @@ class Scene:
         self._is_conductor: bool = False
         self._system_index: int = 0
         self.dac_pacing: DacPacing | None = None
+        # The display modes the scene can move to; None where it draws none of
+        # its own frames, or was not built by scene_factory.
+        self.display_switch: DisplaySwitch | None = None
 
     def pin_name(self, name: str) -> None:
         """Give the scene its configured name, which `name_after_content`
