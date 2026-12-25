@@ -781,7 +781,7 @@ There is no exit to prompt at. `serve.teardown` passes `save_live_tune=False` an
 
 `scenes.OsdState` provides thread-safe `post`/`current`, plus `position` and `enabled`; `_annotate_osd` draws pre-quantization, like `_annotate_frame_number`.
 
-Every frame-bearing scene draws it via `Scene._apply_osd`. `VideoScene` handles it inline so it can bust its identity-skip for one render on an OSD change: a steady frame with a changed OSD triggers one re-quantize, while a steady OSD keeps the skip — preserving the DMA-load rationale. A moved `api.delivery_epoch` busts it the same way (see [hardware-io.md](hardware-io.md#a-write-the-connection-may-have-lost-drops-the-dirty-cache-c64cast531)).
+Every frame-bearing scene draws it via `Scene._add_text`, which `_render_with_overlays` calls after the effect chain: drawn before it, `trails` would carry the text into later frames, so that two messages in a row overlap. `VideoScene` notes the message a frame was drawn with so it can bust its identity-skip for one render on an OSD change: a steady frame with a changed OSD triggers one re-quantize, while a steady OSD keeps the skip — preserving the DMA-load rationale. A moved `api.delivery_epoch` busts it the same way (see [hardware-io.md](hardware-io.md#a-write-the-connection-may-have-lost-drops-the-dirty-cache-c64cast531)).
 
 `[midi_control].osd = bottom|top|off` is stamped onto each scene's `OsdState` in `scene_factory.build_scene`.
 

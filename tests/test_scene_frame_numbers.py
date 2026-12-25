@@ -8,7 +8,7 @@ from unittest import mock
 from unittest.mock import MagicMock
 
 import numpy as np
-from _fakes import mock_backend
+from _fakes import draw_only_the_text, mock_backend
 
 from c64cast.scenes.scenes import SourceScene, WebcamScene
 
@@ -25,7 +25,7 @@ class FrameNumbersRestartPerEntryTest(unittest.TestCase):
                 "c64cast.scenes.scenes._annotate_frame_number",
                 side_effect=lambda img, label: self.labels.append(label) or img,
             ),
-            mock.patch("c64cast.scenes.scenes._render_with_overlays"),
+            mock.patch("c64cast.scenes.scenes._render_with_overlays", draw_only_the_text),
         )
         for p in patches:
             p.start()

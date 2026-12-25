@@ -956,7 +956,7 @@ class SlideshowPushTest(unittest.TestCase):
         self.addCleanup(self.scene.teardown)
         with mock.patch(
             "c64cast.scenes.scenes._render_with_overlays",
-            side_effect=lambda *_: order.append("render"),
+            side_effect=lambda *_, **__: order.append("render"),
         ):
             self._next_slide()
         self.assertEqual(order, ["load", "adopt", "cue", "render", "go"])

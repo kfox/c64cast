@@ -23,7 +23,7 @@ from typing import Any, cast
 from unittest import mock
 
 import numpy as np
-from _fakes import FakeAPI, FrozenClock, mock_backend, quiet_logging
+from _fakes import FakeAPI, FrozenClock, draw_only_the_text, mock_backend, quiet_logging
 
 from c64cast.app.config import ColorCfg
 from c64cast.app.playlist import Playlist
@@ -2378,7 +2378,7 @@ class VideoSceneSpliceTest(unittest.TestCase):
             mock.patch.object(
                 scenes, "_annotate_frame_number", lambda img, lbl: labels.append(lbl) or img
             ),
-            mock.patch.object(scenes, "_render_with_overlays"),
+            mock.patch.object(scenes, "_render_with_overlays", draw_only_the_text),
         ):
             scene.process_frame(0.0)
         self.assertTrue(labels, "frame-number label was not rendered")
@@ -2430,7 +2430,7 @@ class VideoSceneSpliceTest(unittest.TestCase):
             mock.patch.object(
                 scenes, "_annotate_frame_number", lambda img, lbl: labels.append(lbl) or img
             ),
-            mock.patch.object(scenes, "_render_with_overlays"),
+            mock.patch.object(scenes, "_render_with_overlays", draw_only_the_text),
         ):
             scene.process_frame(0.0)
         self.assertTrue(labels, "frame-number label was not rendered")
@@ -3227,7 +3227,7 @@ class VideoSceneFrameNumberLabelTest(unittest.TestCase):
 
         with (
             mock.patch.object(scenes, "_annotate_frame_number", side_effect=fake_annotate),
-            mock.patch.object(scenes, "_render_with_overlays"),
+            mock.patch.object(scenes, "_render_with_overlays", draw_only_the_text),
             _freeze_time(0.0),
         ):
             scene.process_frame(current_time=0.0)
@@ -5812,7 +5812,7 @@ class VideoSceneAudioHoldTest(unittest.TestCase):
     def _process(self, scene: VideoScene, events: list[str], *, now: float = 0.0) -> None:
         with (
             mock.patch.object(
-                scenes, "_render_with_overlays", side_effect=lambda *a: events.append("render")
+                scenes, "_render_with_overlays", side_effect=lambda *a, **_: events.append("render")
             ),
             mock.patch.object(scenes.time, "monotonic", return_value=now),
         ):

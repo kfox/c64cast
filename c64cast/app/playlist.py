@@ -1450,7 +1450,7 @@ class Playlist:
         if scene.held_at is None:
             self._set_nmi_rate_for(scene)
         self.log.info("display: %r → %s", scene.name, mode.name)
-        self.post_osd(f"display {mode.name}")
+        self.post_osd(mode.name)
         self._log_scene_recording_metadata(scene)
         return True
 

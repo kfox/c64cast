@@ -60,9 +60,17 @@ class _HeldTestCase(_ShowTestCase):
         self.drawn: list[_Drawn] = []
         render = scenes._render_with_overlays
 
-        def watched(mode: Any, api_: Any, img: Any, overlays: Any, t: float, *rest: Any) -> None:
-            render(mode, api_, img, overlays, t, *rest)
-            self.drawn.append(_Drawn(mode.name, img, t))
+        def watched(
+            mode: Any, api_: Any, img: Any, overlays: Any, t: float, *rest: Any, add_text: Any
+        ) -> None:
+            shown = [img]
+
+            def noted(img: np.ndarray, t: float) -> np.ndarray:
+                shown.append(add_text(img, t))
+                return shown[-1]
+
+            render(mode, api_, img, overlays, t, *rest, add_text=noted)
+            self.drawn.append(_Drawn(mode.name, shown[-1], t))
 
         patcher = mock.patch.object(scenes, "_render_with_overlays", watched)
         patcher.start()
@@ -140,7 +148,7 @@ class HeldPictureTest(_HeldTestCase):
                 self.drawn.clear()
 
                 def expire(scene: Scene = scene) -> None:
-                    self.assertEqual(scene.osd.current(), "display mhires")
+                    self.assertEqual(scene.osd.current(), "mhires")
                     scene.osd._expires_at = 0.0
 
                 self._hold(pl, pl.display_event.set, expire, lambda: None)
@@ -243,6 +251,31 @@ class HeldPictureTest(_HeldTestCase):
         self._frames(pl)
         self.assertNotEqual(beat.seen[-1], heard)
         self.assertIsNot(trails._prev, trail)
+
+    def test_an_effect_keeps_none_of_the_text_drawn_over_the_picture(self):
+        for kind in FRAME_SOURCES:
+            with self.subTest(kind):
+                pl, scene, _ = self._show(kind, "petscii")
+                trails = TrailsEffect()
+                scene.effects = [trails]
+                texts: list[Any] = []
+
+                def text(img: np.ndarray, *text: Any, texts: Any = texts) -> np.ndarray:
+                    texts.append(text)
+                    return np.full_like(img, 255)
+
+                scene.show_frame_numbers = True
+                scene.osd.post("PALETTE VIVID", 60.0)
+                scene.redraw()
+                with (
+                    mock.patch.object(scenes, "_annotate_osd", text),
+                    mock.patch.object(scenes, "_annotate_frame_number", text),
+                ):
+                    self._frames(pl)
+                assert trails._prev is not None
+                self.assertIn("PALETTE VIVID", [t[0] for t in texts])
+                self.assertGreater(len(texts), 1)
+                self.assertFalse((trails._prev == 255).all())
 
     def test_music_reactive_pictures_keep_the_level_they_were_drawn_at(self):
         pl, scene, _ = self._show("generative", "petscii")

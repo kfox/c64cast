@@ -402,7 +402,7 @@ class CarriedOverTest(_ShowTestCase):
         pl, scene, _ = self._show("generative", "petscii", config=self.cfg)
         with self.assertLogs("c64cast", "INFO") as cap:
             self.assertTrue(pl._change_display(scene))
-        self.assertEqual(scene.osd.current(), "display mcm")
+        self.assertEqual(scene.osd.current(), "mcm")
         self.assertTrue(any(f"display: {scene.name!r} → mcm" in line for line in cap.output))
         snapshots = [r for r in cap.records if r.name == "c64cast.recording"]
         self.assertEqual(len(snapshots), 1)

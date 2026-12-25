@@ -182,6 +182,9 @@ def _display_name(path: str) -> str:
     return os.path.splitext(_media_basename(path))[0]
 
 
+_MAX_TEXT_HEIGHT_FRAC = 0.16
+
+
 def _blit_c64_text(
     img: np.ndarray,
     text: str,
@@ -198,7 +201,8 @@ def _blit_c64_text(
     :mod:`c64cast.hw.char_rom` resolves, with a builtin fallback), so the
     pre-quantization overlays share the same font the on-C64 renderers use. The
     8×8 cells are nearest-neighbor upscaled by an integer factor chosen so the
-    block spans ~`width_frac` of the frame width regardless of source resolution
+    block spans ~`width_frac` of the frame width regardless of source resolution,
+    or less for a short text, which stops at `_MAX_TEXT_HEIGHT_FRAC` of the height
     — that keeps the text legible through the downscale to 160/320-wide C64
     output and preserves the blocky, authentically-C64 pixel edges (no
     anti-aliasing). White glyph pixels over a black halo read on any background.
@@ -209,8 +213,10 @@ def _blit_c64_text(
         return out
     h, w = out.shape[:2]
     mask = glyphs_to_mask(load_glyphs(), text)
-    gw = mask.shape[1]
-    scale = max(1, int(round((width_frac * w) / max(gw, 1))))
+    gh, gw = mask.shape
+    fills_width = (width_frac * w) / max(gw, 1)
+    fills_height = (_MAX_TEXT_HEIGHT_FRAC * h) / gh
+    scale = max(1, int(round(min(fills_width, fills_height))))
     up = np.repeat(np.repeat(mask, scale, axis=0), scale, axis=1)
     bh, bw = up.shape
     x0 = max(0, int(0.02 * w))
@@ -606,14 +612,19 @@ class Scene:
             img = self.prev_frame.astype(np.uint8)
         return img
 
-    def _apply_osd(self, img: np.ndarray) -> np.ndarray:
-        """Annotate `img` with the current OSD message, if any (an annotated
-        copy), else return it unchanged. The frame-bearing scenes call this right
-        before quantization, after the frame-number debug label. VideoScene
-        handles OSD inline instead (it must also bust its identity-skip on an OSD
-        change), so it doesn't use this helper."""
-        text = self.osd.current()
+    def _add_text(self, img: np.ndarray, t: float) -> np.ndarray:
+        """`img` with the frame-number debug label and the on-screen message
+        that belong on the frame for time `t`, if any, drawn into a copy."""
+        if self.show_frame_numbers:
+            img = _annotate_frame_number(img, self._frame_label(t))
+        text = self._message_to_show()
         return _annotate_osd(img, text, self.osd.position) if text else img
+
+    def _frame_label(self, t: float) -> str:
+        raise NotImplementedError
+
+    def _message_to_show(self) -> str | None:
+        return self.osd.current()
 
     def process_frame(self, current_time: float) -> bool:
         raise NotImplementedError
@@ -873,13 +884,20 @@ class WebcamScene(Scene):
     def _picture_on_screen(self) -> np.ndarray | None:
         return self._shown
 
+    def _frame_label(self, t: float) -> str:
+        return f"{timecode(t - self.start_time)} f{self._frame_count}"
+
     def _draw(self, img: np.ndarray, t: float) -> None:
-        if self.show_frame_numbers:
-            label = f"{timecode(t - self.start_time)} f{self._frame_count}"
-            img = _annotate_frame_number(img, label)
-        img = self._apply_osd(img)
         assert self.display_mode is not None
-        _render_with_overlays(self.display_mode, self.api, img, self.overlays, t, self)
+        _render_with_overlays(
+            self.display_mode,
+            self.api,
+            img,
+            self.overlays,
+            t,
+            self,
+            add_text=self._add_text,
+        )
 
     def redraw_held(self) -> None:
         _color_held_picture(self, self._rolling_fp, self._shown)
@@ -959,6 +977,7 @@ def _render_with_overlays(
     t: float,
     scene: Scene,
     modulation: MusicModulation | None = None,
+    add_text: Callable[[np.ndarray, float], np.ndarray] | None = None,
 ) -> None:
     """Compose the frame, let buffer-painting overlays mutate it, then push.
 
@@ -987,8 +1006,12 @@ def _render_with_overlays(
     itself (dropped from the chain) rather than killing the scene."""
     prof = get_profiler()
     scene._drawn_at = t
-    if frame is not None and scene.effects:
-        frame = _apply_effect_chain(scene, frame, t, modulation)
+    if frame is not None:
+        if scene.effects:
+            frame = _apply_effect_chain(scene, frame, t, modulation)
+        if add_text is not None:
+            # After the effects: trails would smear the text into later frames.
+            frame = add_text(frame, t)
     frame_arg = frame if frame is not None else np.empty(0, dtype=np.uint8)
     if not display_mode.supports_compose:
         with prof.stage("render"):
@@ -1139,14 +1162,20 @@ class SourceScene(Scene):
     def _picture_on_screen(self) -> np.ndarray | None:
         return self._shown
 
+    def _frame_label(self, t: float) -> str:
+        return f"{timecode(t - self.start_time)} f{self._frame_count}"
+
     def _draw(self, img: np.ndarray, t: float) -> None:
-        if self.show_frame_numbers:
-            label = f"{timecode(t - self.start_time)} f{self._frame_count}"
-            img = _annotate_frame_number(img, label)
-        img = self._apply_osd(img)
         assert self.display_mode is not None
         _render_with_overlays(
-            self.display_mode, self.api, img, self.overlays, t, self, self._shown_modulation
+            self.display_mode,
+            self.api,
+            img,
+            self.overlays,
+            t,
+            self,
+            self._shown_modulation,
+            add_text=self._add_text,
         )
 
     def redraw_held(self) -> None:
@@ -1761,16 +1790,23 @@ class SlideshowScene(MediaFileMixin, Scene):
     def _picture_on_screen(self) -> np.ndarray | None:
         return self._current_img
 
+    def _frame_label(self, t: float) -> str:
+        return f"{timecode(t - self.start_time)} {os.path.basename(self._current_path or '')}"
+
     def _draw(self, img: np.ndarray, t: float, new_colors: PaletteShot | None = None) -> None:
-        if self.show_frame_numbers:
-            label = f"{timecode(t - self.start_time)} {os.path.basename(self._current_path or '')}"
-            img = _annotate_frame_number(img, label)
-        img = self._apply_osd(img)
         assert self.display_mode is not None
         pusher = self._slide_pusher
         pushes_colors = pusher is not None and pusher.before_render(new_colors)
         try:
-            _render_with_overlays(self.display_mode, self.api, img, self.overlays, t, self)
+            _render_with_overlays(
+                self.display_mode,
+                self.api,
+                img,
+                self.overlays,
+                t,
+                self,
+                add_text=self._add_text,
+            )
         finally:
             if pusher is not None and pushes_colors:
                 pusher.after_render()
@@ -2599,23 +2635,33 @@ class VideoScene(MediaFileMixin, Scene):
     def _picture_on_screen(self) -> np.ndarray | None:
         return self.source.shown_picture() if self.source is not None else None
 
+    def _frame_label(self, t: float) -> str:
+        assert self.source is not None
+        fps = self.source.video_fps or 30.0
+        file_s = self._shown_file_s
+        return f"{timecode(file_s)} f{int(round(file_s * fps))}"
+
+    def _message_to_show(self) -> str | None:
+        return self._last_osd_shown
+
     def _draw(self, img: np.ndarray, t: float, new_colors: PaletteShot | None = None) -> None:
         assert self.source is not None and self.display_mode is not None
         osd_now, epoch = self.osd.current(), self.api.delivery_epoch
         pusher = self._shot_pusher
         pushes_colors = pusher is not None and pusher.before_render(new_colors)
         img = pad_for_mode(img, self.aspect_mode, self._aspect)
-        if self.show_frame_numbers:
-            fps = self.source.video_fps or 30.0
-            file_s = self._shown_file_s
-            label = f"{timecode(file_s)} f{int(round(file_s * fps))}"
-            img = _annotate_frame_number(img, label)
-        if osd_now:
-            img = _annotate_osd(img, osd_now, self.osd.position)
         self._last_osd_shown = osd_now
         self._last_render_epoch = epoch
         try:
-            _render_with_overlays(self.display_mode, self.api, img, self.overlays, t, self)
+            _render_with_overlays(
+                self.display_mode,
+                self.api,
+                img,
+                self.overlays,
+                t,
+                self,
+                add_text=self._add_text,
+            )
         except LinkError:
             # The identity skip would otherwise count this frame as shown, and
             # a paused one would stay unpainted until playback resumed.

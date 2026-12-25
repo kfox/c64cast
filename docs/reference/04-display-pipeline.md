@@ -89,8 +89,9 @@ covers the transport, the region cache, and the double-buffering that makes a
 bitmap cut tear-free.
 
 The on-screen display for live tuning and the `--frame-numbers` debug overlay
-are drawn at step 3, before quantization, which is why they appear on every
-display mode without either of them knowing what a display mode is.
+are drawn right after step 3. No effect touches them, and they are quantized
+with the picture, which is why they appear on every display mode without either
+of them knowing what a display mode is.
 
 ![Figure 3-1. The twelve steps, and where each setting enters. Everything above step 8 still has the frame in full color.](img/fig-3-1-pipeline.png)
 
