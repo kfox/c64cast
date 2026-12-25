@@ -206,34 +206,45 @@ class PlaylistMenu:
             return
         from c64cast.scenes.overlays.menu import can_show_menu
 
-        # Only an eligible scene lets the poller drain the keyboard buffer, so
-        # SPACE is inert and $00C6 untouched on launcher/waveform/midi scenes.
+        # What SPACE means to the poller: the menu here, a pause elsewhere.
         if can_show_menu(scene):
             pl.menu_eligible.set()
         else:
             pl.menu_eligible.clear()
-        if pl.menu_event.is_set():
+        toggled = pl.menu_event.is_set()
+        if toggled:
             pl.menu_event.clear()
-            if self.overlay is None:
-                self.open()
-            elif self.overlay.on_toggle():
-                self.close()
-            else:
-                # The save prompt is shorter than the panel it replaces, and a
-                # still picture's unchanged cells would not be sent over the rest.
-                pl.api.invalidate_cache()
-            self.repaint = True  # open / close / confirm changed the view
         if self.overlay is not None:
-            while pl.nav_queue:
-                try:
-                    code = pl.nav_queue.popleft()
-                except IndexError:
-                    break
-                self.overlay.on_key(code)
-                self.repaint = True  # nav / value change → preview update
-            if self.overlay.closed:
-                self.close()
+            self._drive(self.overlay, toggled)
+        elif toggled:
+            if can_show_menu(scene):
+                self.open()
                 self.repaint = True
+            else:
+                # Pressed while the scene before this one, which could show the
+                # menu, was still the one the poller knew about.
+                pl.pause_event.set()
+        if self.repaint:
+            scene.redraw()
+
+    def _drive(self, overlay: MenuOverlay, toggled: bool) -> None:
+        """Hand the open menu its keys, and close it when they ask for that."""
+        pl = self._pl
+        browsing = overlay.state == "browse"
+        if toggled:
+            overlay.on_toggle()
+            self.repaint = True
+        while pl.nav_queue and not overlay.closed:
+            overlay.on_key(pl.nav_queue.popleft())
+            self.repaint = True
+        if overlay.closed:
+            self.close()
+            if overlay.pause_chosen:
+                pl.pause_event.set()
+        elif browsing and overlay.state == "confirm":
+            # The save prompt is shorter than the panel it replaces, and a
+            # still picture's unchanged cells would not be sent over the rest.
+            pl.api.invalidate_cache()
 
     def can_save(self) -> bool:
         """Save-back is available only when we know the source TOML path and
@@ -243,13 +254,11 @@ class PlaylistMenu:
         return pl.config is not None and bool(pl.config_path)
 
     def open(self) -> None:
-        from c64cast.scenes.overlays.menu import MenuOverlay, can_show_menu
+        from c64cast.scenes.overlays.menu import MenuOverlay
 
         pl = self._pl
         scene = pl.current
-        if scene is None or not can_show_menu(scene):
-            pl.log.info("menu: not available for this scene")
-            return
+        assert scene is not None
         overlay = MenuOverlay(
             scene,
             pl.api,

@@ -593,6 +593,10 @@ class Scene:
     def process_frame(self, current_time: float) -> bool:
         raise NotImplementedError
 
+    def redraw(self) -> None:
+        """Have the next frame drawn even if its picture is the one already on
+        screen, because something else has drawn over it."""
+
     def freeze(self) -> bool:
         """Silence the sound and stop whatever advances the scene off the
         render thread, for a pause. The playlist renders nothing until
@@ -2534,6 +2538,9 @@ class VideoScene(MediaFileMixin, Scene):
             self.audio, self._audio_set_aside = self._audio_set_aside, None
         if self.audio:
             self.audio.stop()
+
+    def redraw(self) -> None:
+        self._last_render_epoch = None
 
     def _reset_identity_skip_cache(self) -> None:
         # Nothing resets these in setup(), so a stale value would reach lap 2

@@ -358,11 +358,10 @@ class MenuKeyApi:
 
     def read_memory(self, address, length, timeout=1.0):
         with self._lock:
-            if address == ADDR_MODIFIERS:
-                assert length == 1
+            if address == ADDR_KB_BUFFER and length > ADDR_MODIFIERS - ADDR_KB_BUFFER:
                 b = self.mod_seq[min(self._mod_idx, len(self.mod_seq) - 1)]
                 self._mod_idx += 1
-                return b
+                return bytes(self._buf).ljust(ADDR_MODIFIERS - ADDR_KB_BUFFER, b"\x00") + b
             if address == ADDR_KB_BUFFER_LEN:
                 assert length == 1
                 return bytes([len(self._buf)])
@@ -407,30 +406,6 @@ class MenuInputTest(unittest.TestCase):
         )
         self.assertTrue(menu_event.is_set(), "buffered SPACE should set menu_event")
         self.assertFalse(pause.is_set())
-
-    def test_no_buffer_read_when_not_eligible(self):
-        # Menu wired but neither open nor eligible (a kernal-input launcher
-        # scene): $00C6 is the launcher's own to watch, so the poller must not
-        # read or clear the buffer.
-        class ModOnlyApi(MenuKeyApi):
-            def read_memory(self, address, length, timeout=1.0):
-                assert address == ADDR_MODIFIERS, "must not touch the buffer when not eligible"
-                return super().read_memory(address, length, timeout)
-
-        api = ModOnlyApi()
-        poller = _menu_poller(api)
-        pause, resume = threading.Event(), threading.Event()
-        menu_event, menu_active, menu_eligible = (threading.Event() for _ in range(3))
-        # eligible NOT set, active NOT set
-        _drive_ticks(
-            poller,
-            5,
-            pause,
-            resume,
-            menu_event=menu_event,
-            menu_active=menu_active,
-            menu_eligible=menu_eligible,
-        )
 
     def test_menu_active_suspends_pause_skip_cycle(self):
         # With menu_active set, C=/CTRL/SHIFT must NOT fire pause/skip/cycle.
@@ -624,6 +599,106 @@ class SpacePausesTest(unittest.TestCase):
         self.api.ram[ADDR_KB_BUFFER] = 0
         self._tick(3)
         self.assertFalse(self.pause.is_set())
+
+
+class SpaceWithTheMenuOnTest(unittest.TestCase):
+    """SPACE opens the menu where it can be drawn, pauses where it cannot, and
+    always ends a pause."""
+
+    def setUp(self):
+        self.api = KernalKeys()
+        self.poller = CommodoreKeyPoller(cast(Ultimate64API, self.api), poll_interval_s=0.1)
+        self.pause, self.resume = threading.Event(), threading.Event()
+        self.menu, self.menu_open, self.drawable = (threading.Event() for _ in range(3))
+        self.nav: deque[int] = deque(maxlen=8)
+        self.state = keyboard_mod._KeyPollState()
+        self.clock = FrozenClock(_CLOCK_START_S, "monotonic")
+        with mock.patch.object(self.poller._poll, "start"):
+            self.poller.start(
+                self.pause,
+                self.resume,
+                menu_event=self.menu,
+                menu_active=self.menu_open,
+                menu_eligible=self.drawable,
+                nav_queue=self.nav,
+            )
+        self._tick(2)
+
+    def _tick(self, ticks: int = 1) -> None:
+        with mock.patch.object(keyboard_mod, "time", self.clock):
+            for _ in range(ticks):
+                self.poller._tick(self.state)
+                self.clock.advance(self.poller.poll_interval_s)
+
+    def _press_space(self) -> None:
+        self.api.type_key(KEYBUF.SPACE)
+        self._tick(2)
+
+    def _hold_space(self, ticks: int) -> int:
+        """How many times the menu was asked for while SPACE repeated."""
+        asked = 0
+        for _ in range(ticks):
+            self.api.type_key(KEYBUF.SPACE)
+            self._tick()
+            asked += self.menu.is_set()
+            self.menu.clear()
+        return asked
+
+    def test_it_pauses_and_resumes_where_the_menu_cannot_be_drawn(self):
+        self._press_space()
+        self.assertTrue(self.pause.is_set())
+        self.assertFalse(self.menu.is_set())
+        self._tick(5)
+        self._press_space()
+        self.assertTrue(self.resume.is_set())
+        self.assertFalse(self.menu.is_set())
+
+    def test_it_resumes_where_the_menu_can_be_drawn(self):
+        for over in ("the scene", "the open menu"):
+            with self.subTest(over=over):
+                self.resume.clear()
+                self.drawable.set()
+                self.pause.set()
+                if over == "the open menu":
+                    self.menu_open.set()
+                self._press_space()
+                self.assertTrue(self.resume.is_set())
+                self.assertFalse(self.menu.is_set())
+                self._tick(5)
+
+    def test_a_space_held_past_the_resume_does_not_open_the_menu(self):
+        self.drawable.set()
+        self.pause.set()
+        self._press_space()
+        self.assertTrue(self.resume.is_set())
+        self.pause.clear()
+        self.assertEqual(self._hold_space(20), 0)
+
+    def test_a_held_space_asks_for_the_menu_once(self):
+        self.drawable.set()
+        self.assertEqual(self._hold_space(20), 1)
+        self._tick(5)
+        self.menu_open.set()
+        self.assertEqual(self._hold_space(20), 1)
+
+    def test_a_space_the_menu_took_is_not_a_press_on_the_next_scene(self):
+        self.drawable.set()
+        self._press_space()
+        self.assertTrue(self.menu.is_set())
+        self._tick(5)
+        self.drawable.clear()
+        self._tick(5)
+        self.assertFalse(self.pause.is_set())
+
+    def test_cursor_keys_typed_in_a_pause_do_not_reach_the_menu_after_it(self):
+        self.drawable.set()
+        self.menu_open.set()
+        self.pause.set()
+        self.api.type_key(KEYBUF.CRSR_RIGHT)
+        self._tick(3)
+        self.pause.clear()
+        self._tick(3)
+        self.assertEqual(list(self.nav), [])
 
 
 class LaunchedProgramOwnsTheKeyboardTest(unittest.TestCase):

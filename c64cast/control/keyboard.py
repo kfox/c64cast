@@ -7,8 +7,9 @@ transitions into the thread events the Playlist's run loop watches.
 
 It also takes SPACE from the kernal keyboard buffer — NDX ($00C6) + KEYD
 ($0277), the same buffer the U64's CMD_KEYB opcode injects into. With the on-C64
-menu wired SPACE toggles the menu and cursor/RETURN codes drive it; without it
-SPACE pauses and resumes, as C= does.
+menu wired, SPACE toggles the menu on a scene that can show it and cursor/RETURN
+codes drive it. On any other scene, or with no menu, SPACE pauses. It always
+resumes.
 
 See docs/architecture/control.md#keyboardpy--commodore-key-pauseresume-ctrl-key-skip-shift-key-style-cycle.
 """
@@ -53,7 +54,7 @@ class _KeyPollState:
     last_cbm_seen: bool = False
     last_ctrl_seen: bool = False
     last_shift_seen: bool = False
-    last_space_toggle: float = 0.0  # monotonic time of the last SPACE menu toggle
+    last_space_toggle: float = 0.0  # monotonic time SPACE was last seen
     baselines_stale: bool = False
     # Whether the keyboard buffer may hold keys typed before this poller was
     # the one to act on them.
@@ -125,18 +126,17 @@ class CommodoreKeyPoller:
                       scene's display style. Ignored while paused, and
                       ignored on any tick where C= or CTRL is also held.
                       If None, SHIFT is silently dropped.
-        menu_event    (optional) toggled when SPACE is pressed — opens the
-                      on-C64 menu when running, closes it when open. If None,
-                      SPACE pauses and resumes instead.
+        menu_event    (optional) toggled when SPACE is pressed on a scene that
+                      can host the menu — opens the on-C64 menu when running,
+                      closes it when open. SPACE pauses on any other scene, or
+                      on every scene if this is None, and always resumes.
         menu_active   (optional) set by the Playlist while the menu overlay is
                       open. While set and not paused, the whole
                       pause/skip/cycle branch is suspended and cursor/RETURN
                       codes are enqueued for nav.
         menu_eligible (optional) set by the Playlist when the current scene can
-                      host the menu. Gates buffer access: the poller only
-                      drains/clears NDX ($00C6) when the menu is open or this
-                      is set, so a kernal-input launcher's own $00C6 watch is
-                      never disturbed.
+                      host the menu, which is what decides between SPACE's two
+                      meanings.
         nav_queue     (optional) bounded deque the poller appends decoded
                       PETSCII cursor/RETURN codes to while `menu_active`.
         program_owns_keyboard
@@ -191,7 +191,7 @@ class CommodoreKeyPoller:
         shouldn't accidentally trigger any state change."""
         watched = self._watched
         # KEYD sits just below the modifiers, so SPACE costs no read of its own.
-        first = ADDR_MODIFIERS if self._menu_event is not None else ADDR_KB_BUFFER
+        first = ADDR_KB_BUFFER
         length = (ADDR_MODIFIERS + 1 if watched is None else sum(watched)) - first
         self._reads_started += 1
         number = self._reads_started
@@ -201,7 +201,7 @@ class CommodoreKeyPoller:
             return None
         if watched is not None and len(data) == length:
             self._watched_sample = (number, bytes(data[watched[0] - first :]))
-        self._key_buffer = bytes(data[:_KB_BUFFER_MAX]) if first == ADDR_KB_BUFFER else b""
+        self._key_buffer = bytes(data[:_KB_BUFFER_MAX])
         return data[ADDR_MODIFIERS - first]
 
     def _take_space(self, st: _KeyPollState) -> bool:
@@ -221,8 +221,11 @@ class CommodoreKeyPoller:
         self.api.write_memory(_KB_BUFFER_LEN_HEX, "00")
         self.api.write_memory(_KB_BUFFER_HEX, "00" * _KB_BUFFER_MAX)
         st.space_in_last_read = False
-        if not space or stale:
-            return False
+        return space and not stale and self._is_new_press(st)
+
+    def _is_new_press(self, st: _KeyPollState) -> bool:
+        """Whether the SPACE just seen is a press rather than the kernal's
+        repeat of one still held."""
         now = time.monotonic()
         pressed = now - st.last_space_toggle >= _SPACE_COOLDOWN_S
         st.last_space_toggle = now
@@ -262,7 +265,8 @@ class CommodoreKeyPoller:
 
     def _tick(self, st: _KeyPollState) -> None:
         """One poll tick: unless a launched program owns the keyboard, read
-        $028D, drain the kernal key buffer when the menu wants it, then
+        $028D, drain the kernal key buffer when the menu wants it (it is open,
+        or the scene can show it), take SPACE as a pause key otherwise, then
         dispatch to the menu-open / paused / running handler. A failed read
         keeps prior state (try again next tick); the first read after the
         program lets go only takes the baselines, so no edge fires on it.
@@ -293,24 +297,29 @@ class CommodoreKeyPoller:
             st.set_baselines(cbm, ctrl, shift)
             st.baselines_stale = False
 
-        # Only when the menu is wired AND open or the scene is eligible: the
-        # drain zeroes $00C6, which must not happen under a kernal-input
-        # launcher scene that watches it itself.
+        paused = self._pause_event.is_set()
         menu_open = self._menu_active is not None and self._menu_active.is_set()
         eligible = self._menu_eligible is not None and self._menu_eligible.is_set()
-        keys: list[int] = []
         if self._menu_event is not None and (menu_open or eligible):
             keys = self._drain_kbbuf()
-
-        if menu_open and not self._pause_event.is_set():
-            self._tick_menu_open(st, keys, cbm, ctrl, shift)
-            return
-        self._maybe_open_menu(st, keys)
-        if self._menu_event is None and self._take_space(st):
+            # The drain empties the count and leaves the codes in KEYD, where
+            # `_take_space` would find them on a scene that cannot show the menu.
+            st.keys_stale = True
+            if menu_open and not paused:
+                self._tick_menu_open(st, keys, cbm, ctrl, shift)
+                return
+            space = KEYBUF.SPACE in keys and self._is_new_press(st)
+            if space and not paused:
+                self.log.info("SPACE press detected — opening menu")
+                self._menu_event.set()
+                space = False
+        else:
+            space = self._take_space(st)
+        if space:
             self._toggle_pause("SPACE")
             st.set_baselines(cbm, ctrl, shift)
             return
-        if self._pause_event.is_set():
+        if paused:
             self._tick_paused(st, cbm, ctrl, shift)
         else:
             self._tick_running(st, cbm, ctrl, shift)
@@ -337,34 +346,15 @@ class CommodoreKeyPoller:
         menu closed (debounced); cursor/RETURN codes are nav events. The
         kernal already folded SHIFT into the cursor codes (CRSR-up/left =
         $91/$9D), so direction rides on the code."""
-        now = time.monotonic()
         for code in keys:
             if code == KEYBUF.SPACE and self._menu_event is not None:
-                if now - st.last_space_toggle >= _SPACE_COOLDOWN_S:
+                if self._is_new_press(st):
                     self._menu_event.set()
-                    st.last_space_toggle = now
             elif code in _NAV_CODES and self._nav_queue is not None:
                 self._nav_queue.append(code)
         # Keep the modifier edge baselines current so a SHIFT/C=/CTRL held
         # across the menu session can't fire a phantom event as it closes.
         st.set_baselines(cbm, ctrl, shift)
-
-    def _maybe_open_menu(self, st: _KeyPollState, keys: list[int]) -> None:
-        """SPACE while running opens the menu. While paused the run loop is
-        blocked in _handle_pause and would not see it."""
-        assert self._pause_event is not None
-        if not (
-            keys
-            and KEYBUF.SPACE in keys
-            and self._menu_event is not None
-            and not self._pause_event.is_set()
-        ):
-            return
-        now = time.monotonic()
-        if now - st.last_space_toggle >= _SPACE_COOLDOWN_S:
-            self.log.info("SPACE press detected — opening menu")
-            self._menu_event.set()
-            st.last_space_toggle = now
 
     def _toggle_pause(self, key: str) -> None:
         assert self._pause_event is not None and self._resume_event is not None
@@ -373,8 +363,8 @@ class CommodoreKeyPoller:
         (self._resume_event if paused else self._pause_event).set()
 
     def _tick_paused(self, st: _KeyPollState, cbm: bool, ctrl: bool, shift: bool) -> None:
-        """PAUSED: a C= press resumes. CTRL and SHIFT are explicitly ignored
-        per the UI contract."""
+        """PAUSED: a C= press resumes, as SPACE has done by here. CTRL and
+        SHIFT are explicitly ignored per the UI contract."""
         if cbm and not st.last_cbm_seen:
             self._toggle_pause("C=")
         st.set_baselines(cbm, ctrl, shift)

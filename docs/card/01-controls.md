@@ -11,7 +11,7 @@ request, a pad and a gesture are indistinguishable downstream.
 | <kbd>CTRL</kbd> | Skip to the next scene | — |
 | <kbd>SHIFT</kbd> | Cycle style, mode, overlays | — |
 | <kbd>SPACE</kbd> | Pause | Resume |
-| <kbd>SPACE</kbd>, with `[menu].enabled` | Open the on-C64 menu | — |
+| <kbd>SPACE</kbd>, with `[menu].enabled` | Open the on-C64 menu (<kbd>RETURN</kbd> then pauses); pause where it cannot be drawn | Resume |
 
 Chords resolve rather than combine: C= plus CTRL is a pause, and SHIFT
 alongside either is ignored. On an Ultimate, a paused

@@ -1319,7 +1319,9 @@ quantize = "beat"
 [menu]
 # On-C64 menu: SPACE opens an on-screen panel of context-sensitive knobs for
 # the current scene (palette mode, PETSCII style, …) with a live preview;
-# cursor keys navigate (SHIFT+cursor reverses), RETURN saves. Needs a backend
+# cursor keys navigate (SHIFT+cursor reverses), RETURN saves, and the PAUSE row
+# pauses the show. Where the panel cannot be drawn (mcm, dmcm, the Kawari modes,
+# an REU-staged bitmap) SPACE pauses instead; it always resumes. Needs a backend
 # that can read C64 memory (a no-op only on an older TeensyROM firmware without
 # ReadC64Mem; the Ultimate + cycle-clean TR+ both read). Launcher scenes are
 # excluded.

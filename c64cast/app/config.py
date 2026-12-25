@@ -3131,8 +3131,9 @@ class PerformanceCfg:
 class MenuCfg:
     """On-C64 menu. When enabled, SPACE on the C64 keyboard opens an on-screen
     panel of context-sensitive knobs for the current scene (palette mode, style,
-    forced palette, etc.) with a live preview; cursor keys navigate, RETURN
-    saves. Needs a backend that can read C64 memory; a no-op on a read-free
+    duration, etc.) with a live preview; cursor keys navigate, RETURN saves, or
+    pauses the show from the PAUSE row. On a scene the panel cannot be drawn
+    over, SPACE pauses instead. Needs a backend that can read C64 memory; a no-op on a read-free
     backend (an older TeensyROM firmware without ReadC64Mem). The Ultimate and
     cycle-clean TR+ (fw v0.7.2.5+) both read."""
 

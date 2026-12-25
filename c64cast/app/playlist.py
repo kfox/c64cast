@@ -233,7 +233,8 @@ class Playlist:
         # `set_profiler()`, so `scenes._render_with_overlays`' sub-stages land in
         # this same instance.
         self.profiler: FrameProfiler | NullProfiler = profiler or NullProfiler()
-        # The poller sets `pause_event` on C=, `resume_event` on C= while paused,
+        # The poller sets `pause_event` on C=, or on SPACE where that does not
+        # open the menu, `resume_event` on either while paused,
         # `skip_event` on CTRL (as does the control plane's POST /skip) and
         # `cycle_event` on SHIFT. The run loop forces `is_done` on a skip and calls
         # `display_mode.cycle_style()` on a cycle.
@@ -254,9 +255,8 @@ class Playlist:
         # `nav_queue`). Gated on [menu].enabled plus a read-capable backend.
         self.menu_event = threading.Event()
         self.menu_active = threading.Event()
-        # Gates the poller's access to the kernal keyboard buffer: it writes
-        # $00C6=0 to consume keys, which must not disturb a kernal-input
-        # launcher's own watch.
+        # Whether the current scene can show the menu. SPACE pauses where it
+        # cannot.
         self.menu_eligible = threading.Event()
         self.nav_queue: deque[int] = deque(maxlen=8)
         # Set from before a HANDS_OVER_MACHINE scene sets up until the next

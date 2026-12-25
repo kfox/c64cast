@@ -611,7 +611,8 @@ and there are two reasons worth reading before turning it on.
 It needs a RAM Expansion Unit that can hold the frames, which c64cast turns on
 for the run on an Ultimate 64. Without one, or with `[video].use_reu_staged =
 false`, the scene plays unblended and the log says so. The on-C64 menu's panel
-is not drawn over REU-staged pictures, so it is not drawn over a blended one.
+cannot be drawn over REU-staged pictures, so <kbd>SPACE</kbd> pauses a blended
+one instead of opening it.
 
 In mhires only two of a cell's four colors can blend — the two the screen byte
 carries. The third lives in color RAM at `$D800`, which both fields read from

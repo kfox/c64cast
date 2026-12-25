@@ -2555,6 +2555,15 @@ class VideoSceneIdentitySkipTest(unittest.TestCase):
         api.delivery_epoch = 1
         self.assertEqual(self._renders(scene, 3), 1)
 
+    def test_a_held_frame_can_be_asked_for_again(self):
+        # The on-C64 menu closing over a video whose transport is paused.
+        scene = _make_video_scene_stub(_StubSource())
+        api = cast(mock.MagicMock, scene.api)
+        api.delivery_epoch = 0
+        self._renders(scene, 1)
+        scene.redraw()
+        self.assertEqual(self._renders(scene, 3), 1)
+
     def test_a_frame_the_dead_link_dropped_is_rendered_again(self):
         # A held frame whose push raised never reached the machine, so the
         # identity skip must not count it as shown (c64cast#583).

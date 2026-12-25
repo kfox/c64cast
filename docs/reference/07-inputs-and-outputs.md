@@ -28,7 +28,7 @@ modifiers, plus <kbd>SPACE</kbd>:
 | <kbd>CTRL</kbd> | Skip to the next scene, or to another file of the only scene | Nothing |
 | <kbd>SHIFT</kbd> | Cycle the style of the scene, the display mode and every overlay | Nothing |
 | <kbd>SPACE</kbd> | Pause | Resume |
-| <kbd>SPACE</kbd>, with `[menu].enabled` | Open the on-C64 menu | Nothing |
+| <kbd>SPACE</kbd>, with `[menu].enabled` | Open the on-C64 menu, or pause where it cannot be drawn | Resume |
 
 A pause, wherever it comes from, holds the scene in place: the picture stays up,
 the sound stops, and a resume carries on from the same moment. Skipping, jumping
@@ -60,14 +60,21 @@ not opt in does nothing.
 ### The On-C64 Menu
 
 With `[menu].enabled`, <kbd>SPACE</kbd> on the real keyboard opens a panel of
-context-sensitive knobs for the running scene — display mode, palette mode,
-style, the scope's settings — navigated with the cursor keys and RETURN, and
-closed with SPACE again. Changes apply live, so the screen behind the panel is
-the preview.
+context-sensitive knobs for the running scene — palette mode, style, duration,
+frame rate — navigated with the cursor keys, and closed with SPACE again.
+Changes apply live, so the screen behind the panel is the preview.
+
+The first row is PAUSE: RETURN on it closes the menu and pauses the show, so
+SPACE and then RETURN is the pause. SPACE resumes.
+
+The panel can be drawn over `petscii`, `blank`, `hires` and `mhires` scenes, but
+not over a bitmap staged in the REU, which is how an Ultimate shows those two
+unless `[video].use_reu_staged` is `false`. On a scene in any other mode, or a
+staged one, SPACE pauses directly.
 
 While the menu is open the C= / CTRL / SHIFT controls are suspended and the
-cursor keys drive the menu instead, except that C= still ends a pause started
-from somewhere else. On exit with unsaved changes,
+cursor keys drive the menu instead, except that C= and SPACE still end a pause
+started from somewhere else. On exit with unsaved changes,
 `prompt_to_save` decides whether you are offered the chance to write them back
 into the configuration you launched from; `false` applies them to the running
 scene and never persists, which is what a convention stand wants.
@@ -79,7 +86,7 @@ is not in the panel.
 
 It needs a backend that can read memory — the Ultimate, or a cycle-clean
 TeensyROM+ — because SPACE is not a modifier and has to be read out of the
-kernal's keyboard buffer. Text-valued parameters are shown read-only.
+kernal's keyboard buffer.
 
 ### Saving What a Run Changed
 

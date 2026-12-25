@@ -4,7 +4,7 @@
 #
 # TeensyROM bring-up demo. On cycle-clean firmware (fw v0.7.2.5+) the TR reads
 # C64 memory (ReadC64Mem), so physical-keyboard control works just like the
-# Ultimate: C= pauses, CTRL skips, SHIFT cycles, SPACE opens the menu. On older
+# Ultimate: C= and SPACE pause, CTRL skips, SHIFT cycles. On older
 # firmware that lacks ReadC64Mem the backend detects it at connect, disables the
 # keyboard poller, and you drive it via the HTTP control plane or webcam vision.
 #

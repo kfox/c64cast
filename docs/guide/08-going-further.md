@@ -465,7 +465,10 @@ skips to the next scene, and <kbd>SHIFT</kbd> cycles the current scene's
 style — except under a `launcher` scene, where the keyboard belongs to the
 game. <kbd>SPACE</kbd> pauses and resumes too, unless you turn on the
 `[menu]` section: then it opens a menu on the Commodore itself for adjusting
-the running scene, which is a pleasing thing to demonstrate.
+the running scene, which is a pleasing thing to demonstrate. The menu's first
+row is PAUSE, so <kbd>SPACE</kbd> and then <kbd>RETURN</kbd> pauses, and
+<kbd>SPACE</kbd> resumes. In a display mode the menu can't be drawn over,
+<kbd>SPACE</kbd> goes on pausing by itself.
 
 A pause freezes the picture and the sound where they are, and resuming picks
 up from the same moment. A `midi` or `asid` scene goes quiet while the player or
