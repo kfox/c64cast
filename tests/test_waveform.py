@@ -8,6 +8,7 @@ import os
 import random
 import shutil
 import tempfile
+import time
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -2033,7 +2034,7 @@ class WaveformSceneTest(unittest.TestCase):
         scene = waveform.WaveformScene(api, None, file=self.sid_path, song=1, duration_s=10.0)
         scene.setup()
         try:
-            cued_at = 1000.0
+            cued_at = time.time() - 0.5
             with patch.object(api, "sid_audio_start_time", return_value=cued_at):
                 scene.cycle_style(api)
             self.assertEqual(scene._sid_start_time, cued_at)
