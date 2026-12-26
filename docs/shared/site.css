@@ -567,7 +567,8 @@ table.index td:first-child {
   font-weight: 600;
 }
 
-/* A `cc_map` type is one 352-character token, which would set the width. */
+/* `cc_map` lists its actions as one token of over 300 characters, which would
+ * set the width. */
 table.fields td:last-child {
   overflow-wrap: anywhere;
 }
