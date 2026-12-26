@@ -117,6 +117,11 @@
 #let fields-column = 1.5in
 #let fields-table(..args) = table(columns: (fields-column, 1fr), ..args)
 
+#let dense-table(..args) = {
+  set text(size: 0.8em)
+  table(column-gutter: 0.6em, ..args)
+}
+
 // On paper an index locator is a page, not the section title the index's
 // Markdown links to. The folio is set in the numbering style read at the
 // *target*, so a locator in the front matter prints iv and one in the body 84.

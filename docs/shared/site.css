@@ -545,7 +545,7 @@ th {
   color: var(--accent);
   font-weight: 600;
   text-align: left;
-  white-space: nowrap;
+  vertical-align: bottom;
 }
 
 .ta-right {
@@ -565,6 +565,21 @@ table.index td:first-child {
 
 table.index td:first-child {
   font-weight: 600;
+}
+
+/* `cc_map` lists its actions as one token of over 300 characters, which would
+ * set the width. */
+table.fields td:last-child {
+  overflow-wrap: anywhere;
+}
+
+table.dense {
+  font-size: 0.85rem;
+}
+
+table.dense th,
+table.dense td {
+  padding-inline: 0.35rem;
 }
 
 figure {
@@ -1038,6 +1053,13 @@ a.bookcard .cta::after {
     order: 1;
     grid-column: auto;
     grid-row: auto;
+  }
+
+  table.fields td:first-child,
+  table.index td:first-child {
+    overflow-wrap: anywhere;
+    white-space: normal;
+    width: 40%;
   }
 
   .hero {

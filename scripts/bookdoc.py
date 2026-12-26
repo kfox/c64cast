@@ -361,6 +361,11 @@ _DIRECTIVE_RE = re.compile(r"^<!--\s*(?P<name>.+?)\s*-->$")
 # Both take the output's fixed field widths; `index` additionally turns the
 # right-hand column's section links into locators.
 _TABLE_DIRECTIVES = {"table: fields": "fields", "table: index": "index"}
+
+# At this many columns a table no longer fits either renderer's text column at
+# the ordinary type size and padding. `table.dense` in site.css and
+# `dense-table` in template.typ tighten both.
+DENSE_COLUMNS = 6
 # One index cell: `[A Section (4)](04-file.md#slug), [Another](#slug)`.
 _LINK = r"\[[^\]]+\]\([^)]+\)"
 _LINK_RE = re.compile(r"\[(?P<text>[^\]]+)\]\((?P<href>[^)]+)\)")

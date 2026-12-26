@@ -238,6 +238,15 @@ class BlockConversionTest(unittest.TestCase):
         self.assertIn("columns: 2", out)
         self.assertIn("align: (left, right,)", out)
 
+    def test_a_table_of_many_columns_is_set_dense(self):
+        """Or the overlay compatibility grid prints its columns over each other."""
+
+        def table(columns: int) -> str:
+            return convert("| a " * columns + "|\n" + "|---" * columns + "|\n")
+
+        self.assertIn("#dense-table(", table(6))
+        self.assertIn("#table(", table(5))
+
     def test_table_with_a_short_row_is_rejected(self):
         with self.assertRaises(bd.BookError):
             convert("| A | B |\n|---|---|\n| 1 |\n")

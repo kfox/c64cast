@@ -434,6 +434,15 @@ class EmitterTest(unittest.TestCase):
         self.assertIn('<div class="table-wrap">', out)
         self.assertIn('<td class="ta-right">2</td>', out)
 
+    def test_a_table_of_many_columns_is_set_dense(self) -> None:
+        """Or the overlay compatibility grid scrolls sideways on a desktop."""
+
+        def table(columns: int) -> str:
+            return self.convert("| a " * columns + "|\n" + "|---" * columns + "|\n")
+
+        self.assertIn('<table class="dense">', table(6))
+        self.assertIn("<table>", table(5))
+
     def test_an_svg_figure_is_drawn_inline_where_chart_js_can_reach_it(self) -> None:
         out = self.convert(self.figure("reference/img/fig-5-2-frame-rates.svg"))
         self.assertTrue(out.startswith('<figure class="chart"><svg '), out[:80])

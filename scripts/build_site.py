@@ -57,6 +57,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from bookdoc import (  # noqa: E402
+    DENSE_COLUMNS,
     REPO_ROOT,
     BookError,
     Chapter,
@@ -503,7 +504,8 @@ class HtmlEmitter(Emitter):
         aligns: list[str],
         kind: str | None,
     ) -> str:
-        cls = f' class="{kind}"' if kind else ""
+        name = kind or ("dense" if len(header) >= DENSE_COLUMNS else None)
+        cls = f' class="{name}"' if name else ""
 
         def row(cells: list[str], tag: str) -> str:
             out = "\n".join(
