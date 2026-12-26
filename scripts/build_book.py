@@ -61,6 +61,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from bookdoc import (  # noqa: E402
+    DENSE_COLUMNS,
     LAYOUT_KEYS,
     BookError,
     Converter,
@@ -252,7 +253,8 @@ class TypstEmitter(Emitter):
     ) -> str:
         # A fields table takes its widths from the template; an ordinary table
         # lets Typst size its columns to what is in them.
-        call = "#fields-table(" if kind else f"#table(\n  columns: {len(header)},"
+        plain = "dense-table" if len(header) >= DENSE_COLUMNS else "table"
+        call = "#fields-table(" if kind else f"#{plain}(\n  columns: {len(header)},"
         parts = [call, f"  align: ({', '.join(aligns)},),"]
         # A real `table.header`, not just a first row: it repeats when a table
         # splits across a page.
