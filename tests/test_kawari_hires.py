@@ -13,6 +13,8 @@ from unittest import mock
 
 import numpy as np
 from _fakes import quiet_logging
+from py65.devices.mpu6502 import MPU
+from py65.memory import ObservableMemory
 from test_kawari import FakeKawari
 from test_run_walker import ultimate_bank_readback
 
@@ -42,6 +44,7 @@ from c64cast.video.modes_irq import (
     KAWARI_DELTA_OFF_ARMED,
     KAWARI_DELTA_OFF_HOLD,
     KAWARI_DELTA_OFF_STATE,
+    KAWARI_HIRES_TRACKER_OFF_HOLD,
     KAWARI_HIRES_TRACKER_OFF_READY,
     KAWARI_PALETTE_CUE,
     KAWARI_REU_SLOT_STRIDE,
@@ -52,6 +55,7 @@ from c64cast.video.modes_irq import (
 )
 
 _READY = FRAME_TRACKER_ADDR + KAWARI_HIRES_TRACKER_OFF_READY
+_FLIP_HOLD = FRAME_TRACKER_ADDR + KAWARI_HIRES_TRACKER_OFF_HOLD
 FRAME_BYTES = 16000
 BLOCKS = hires.Kawari160DisplayMode.blocks
 
@@ -479,6 +483,247 @@ class Kawari320Test(unittest.TestCase):
         self.mode.setup(_api(self.machine))
         self.assertEqual(self._show(first), self.BYTES)
         self.assertEqual(self._show(second), self.BYTES)
+
+
+class _CoprocessorMachine(_Machine):
+    """A C64 behind a TeensyROM+ whose Kawari has a co-processor. `unpack`
+    runs it until it waits for a job, and `field` is one raster IRQ."""
+
+    def __init__(self, **kwargs):
+        super().__init__(cap_hi=kawari.CAP_HI_COPROCESSOR, **kwargs)
+        self._mpu: MPU | None = None
+        self.holds: list[int] = []
+
+    def _control_coprocessor(self, value: int) -> None:
+        super()._control_coprocessor(value)
+        if value != kawari.COPROCESSOR_RUNNING:
+            self._mpu = None
+            return
+        start = int.from_bytes(self.overlay[kawari.OVERLAY_COPROCESSOR_START :][:2], "little")
+        self._mpu = MPU(memory=self.vram, pc=start)
+        # What leaving reset pushes.
+        self.vram[0x01FB:0x01FE] = b"\x55\x55\x55"
+
+    def write_memory(self, address: str, data_hex: str) -> None:
+        if int(address, 16) == _FLIP_HOLD:
+            self.holds.append(int(data_hex, 16))
+        super().write_memory(address, data_hex)
+
+    def unpack(self) -> None:
+        mpu = self._mpu
+        assert mpu is not None, "the co-processor is in reset"
+        # The poll loop is compares and branches, never this many together
+        # while a frame is being unpacked.
+        idle = 0
+        for _ in range(1_000_000):
+            idle = idle + 1 if self.vram[mpu.pc] in (0xEC, 0xF0, 0xD0) else 0
+            if idle > 8:
+                return
+            mpu.step()
+        raise AssertionError("the co-processor never came back for a job")
+
+    def field(self, *, line: int = 251) -> None:
+        mem = ObservableMemory(subject=self.ram)
+        registers = range(0xD02F, 0xD040)
+        mem.subscribe_to_read(registers, lambda a: (self.read_memory(a, 1) or b"\xff")[0])
+        mem.subscribe_to_read(
+            [kawari.DMA_COUNT, kawari.DMA_COUNT + 1],
+            lambda a: self.dma_count.to_bytes(2, "little")[a - kawari.DMA_COUNT],
+        )
+        mem.subscribe_to_write(registers, self._register)
+        mem.subscribe_to_read([0xD012], lambda _a: line)
+        mem.subscribe_to_read([0xD019], lambda _a: 0x01)
+        mpu = MPU(memory=mem, pc=BANK_SWAP_IRQ_HANDLER_ADDR)
+        for _ in range(500):
+            if mpu.pc == KERNAL.IRQ_HANDLER:
+                return
+            mpu.step()
+        raise AssertionError("the IRQ never chained to the kernal")
+
+    def _register(self, addr: int, value: int) -> int:
+        self._write(addr, value)
+        return value
+
+    def flip(self) -> None:
+        self.unpack()
+        self.field()
+
+
+class CoprocessorTest(unittest.TestCase):
+    """Frames cross the link packed, and the co-processor unpacks them."""
+
+    MODES = (hires.Kawari160DisplayMode, hires.Kawari320DisplayMode)
+
+    def _each_mode(self):
+        for mode_class in self.MODES:
+            with self.subTest(mode=mode_class.name):
+                machine = _CoprocessorMachine()
+                machine.vram[:] = b"\x55" * len(machine.vram)
+                yield machine, _set_up(machine, mode_class)
+
+    def _shown(self, machine: _Machine, mode: hires.KawariHiresDisplayMode) -> bytes:
+        start = machine.hires_block * mode.block_bytes
+        return bytes(machine.vram[start : start + mode.frame_bytes])
+
+    def _show(self, machine, mode, pixels: np.ndarray) -> int:
+        """Push `pixels`, flip to them, and return how many bytes were staged."""
+        before = machine.staged_bytes
+        mode.push(_api(machine), {"pixels": pixels})
+        machine.flip()
+        self.assertEqual(self._shown(machine, mode), pixels.tobytes())
+        self.assertEqual(machine.ram[_READY], 0)
+        return machine.staged_bytes - before
+
+    def test_setup_shows_black_with_the_program_waiting(self):
+        for machine, mode in self._each_mode():
+            for block in mode.unpack_layout.blocks:
+                start = block * mode.block_bytes
+                self.assertEqual(
+                    machine.vram[start : start + mode.frame_bytes], bytes(mode.frame_bytes)
+                )
+            self.assertEqual(machine.hires_block, mode.unpack_layout.blocks[0])
+            self.assertEqual(
+                machine.coprocessor_starts,
+                [(mode.unpack_layout.done + 1, kawari.COPROCESSOR_FULL_SPEED)],
+            )
+            machine.unpack()
+
+    def test_a_video_plays_from_small_payloads(self):
+        for machine, mode in self._each_mode():
+            sizes = [self._show(machine, mode, f["pixels"]) for f in _video(mode, 6)]
+            self.assertGreater(sizes[0], mode.frame_bytes)
+            self.assertLess(max(sizes[1:]), mode.frame_bytes // 20)
+            self.assertEqual(len(machine.coprocessor_starts), 1)
+
+    def test_frames_with_nothing_in_common_all_arrive(self):
+        for machine, mode in self._each_mode():
+            for seed in range(3):
+                self._show(machine, mode, _picture(mode, seed)["pixels"])
+
+    def test_a_frame_still_being_unpacked_is_not_shown(self):
+        for machine, mode in self._each_mode():
+            mode.push(_api(machine), _picture(mode, 1))
+            machine.field()
+            self.assertEqual(machine.hires_block, mode.unpack_layout.blocks[0])
+            self.assertEqual(machine.ram[_READY], 1)
+            machine.flip()
+            self.assertEqual(machine.hires_block, mode.unpack_layout.blocks[1])
+
+    def test_a_frame_that_never_flips_restarts_the_program(self):
+        for machine, mode in self._each_mode():
+            first, second, third = (_picture(mode, seed)["pixels"] for seed in range(3))
+            self._show(machine, mode, first)
+            mode.push(_api(machine), {"pixels": second})
+            with (
+                mock.patch.object(hires, "COMMIT_WAIT_TIMEOUT_S", 0.01),
+                self.assertLogs("c64cast.video.modes.kawari_hires", "WARNING"),
+            ):
+                mode.push(_api(machine), {"pixels": third})
+            self._show(machine, mode, third)
+            self._show(machine, mode, second)
+            self.assertEqual(len(machine.coprocessor_starts), 2)
+
+    def test_a_repeated_frame_that_never_flips_restarts_the_program(self):
+        for machine, mode in self._each_mode():
+            pixels = _picture(mode, 1)["pixels"]
+            mode.push(_api(machine), {"pixels": pixels})
+            with (
+                mock.patch.object(hires, "COMMIT_WAIT_TIMEOUT_S", 0.01),
+                self.assertLogs("c64cast.video.modes.kawari_hires", "WARNING"),
+            ):
+                mode.push(_api(machine), {"pixels": pixels})
+            self._show(machine, mode, pixels)
+            self.assertEqual(len(machine.coprocessor_starts), 2)
+
+    def test_a_lost_write_restarts_the_program_and_sends_the_frame_whole(self):
+        for lose_address in (*hires.STAGING_ADDRS, FRAME_TRACKER_ADDR):
+            for machine, mode in self._each_mode():
+                first, second = (_picture(mode, seed)["pixels"] for seed in range(2))
+                self._show(machine, mode, first)
+                self._show(machine, mode, second)
+                machine.lose_address = lose_address
+                mode.push(_api(machine), {"pixels": first})
+                machine.lose_address = None
+                self.assertGreater(machine.losses, 0)
+                self.assertGreater(self._show(machine, mode, first), mode.frame_bytes)
+                self._show(machine, mode, second)
+
+    def test_a_program_that_does_not_load_shows_nothing_and_is_tried_again(self):
+        for machine, mode in self._each_mode():
+            pixels = _picture(mode, 1)["pixels"]
+            mode._forget_frames()
+            with mock.patch.object(machine.kawari, "load_vram", return_value=False):
+                mode.push(_api(machine), {"pixels": pixels})
+            self.assertEqual((machine.staged_bytes, machine.ram[_READY]), (0, 0))
+            self._show(machine, mode, pixels)
+
+    def test_setup_fails_when_the_program_does_not_load(self):
+        with (
+            mock.patch.object(kawari.Kawari, "load_vram", return_value=False),
+            self.assertRaisesRegex(RuntimeError, "co-processor"),
+        ):
+            _set_up(_CoprocessorMachine())
+
+    def test_a_palette_change_holds_the_flip_off_the_registers(self):
+        for machine, mode in self._each_mode():
+            assert machine.kawari is not None
+            mode.push(_api(machine), _picture(mode, 1))
+            machine.unpack()
+            machine.holds.clear()
+            write_flags = kawari._write_flags
+
+            def with_an_irq(bus, flags, machine=machine, write_flags=write_flags):
+                write_flags(bus, flags)
+                machine.field()
+
+            with mock.patch.object(kawari, "_write_flags", with_an_irq):
+                channels = [21] * kawari.PALETTE_CHANNELS
+                self.assertEqual(machine.kawari.write_palette(channels), tuple(channels))
+            self.assertEqual(machine.holds, [1, 0])
+            machine.field()
+            self.assertEqual(machine.hires_block, mode.unpack_layout.blocks[1])
+
+    def test_a_cued_frame_changes_the_palette_with_its_flip(self):
+        for machine, mode in self._each_mode():
+            assert machine.kawari is not None
+            channels = [33] * kawari.PALETTE_CHANNELS
+            self.assertTrue(machine.kawari.stage_palette(channels, lambda: False))
+            mode.cue_palette_change(KAWARI_PALETTE_CUE)
+            mode.push(_api(machine), _picture(mode, 1))
+            self.assertNotEqual(machine.palette_6bit(), channels)
+            machine.flip()
+            self.assertEqual(machine.palette_6bit(), channels)
+
+    def test_painted_rows_reach_the_picture_on_screen(self):
+        for machine, mode in self._each_mode():
+            row = np.full(mode.frame_target_size[0] // 2, 0x11, dtype=np.uint8)
+            mode.paint_shown_rows(_api(machine), 2, row)
+            self.assertEqual(self._shown(machine, mode)[2 * len(row) : 3 * len(row)], row.tobytes())
+
+    def test_teardown_stops_the_program_and_lifts_the_hold(self):
+        for machine, mode in self._each_mode():
+            assert machine.kawari is not None
+            with mock.patch.object(hires, "uninstall_bank_swap_irq"):
+                mode.teardown(_api(machine))
+            self.assertIsNone(machine._mpu)
+            self.assertFalse(machine.active)
+            machine.holds.clear()
+            machine.kawari.write_palette([0] * kawari.PALETTE_CHANNELS)
+            self.assertEqual(machine.holds, [])
+
+    def test_a_second_scene_on_the_same_kawari_starts_afresh(self):
+        for machine, mode in self._each_mode():
+            self._show(machine, mode, _picture(mode, 1)["pixels"])
+            with mock.patch.object(hires, "uninstall_bank_swap_irq"):
+                mode.teardown(_api(machine))
+            mode.setup(_api(machine))
+            self._show(machine, mode, _picture(mode, 2)["pixels"])
+
+    def test_an_ultimate_still_sends_runs(self):
+        machine = _Ultimate(cap_hi=kawari.CAP_HI_COPROCESSOR)
+        _set_up_ultimate(machine)
+        self.assertEqual(machine.coprocessor_starts, [])
+        self.assertEqual(machine.hires_block, BLOCKS[0])
 
 
 class StagingAreaTest(unittest.TestCase):

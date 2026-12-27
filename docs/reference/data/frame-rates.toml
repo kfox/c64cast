@@ -171,6 +171,32 @@ platform = "TeensyROM+"
 machine = "C64 (Kawari)"
 link = "USB"
 standard = "NTSC"
+mode = "kawari160"
+audio = "dac"
+format = "10 kHz"
+fps = [20.2, 27.7]
+recorded = "2026-12-27"
+note = "Kawari firmware 1.20, whose co-processor unpacks the frames"
+source = "docs/architecture/video-color.md"
+
+[[run]]
+platform = "TeensyROM+"
+machine = "C64 (Kawari)"
+link = "USB"
+standard = "NTSC"
+mode = "kawari320"
+audio = "dac"
+format = "10 kHz"
+fps = [12.1, 14.6]
+recorded = "2026-12-27"
+note = "Kawari firmware 1.20, whose co-processor unpacks the frames"
+source = "docs/architecture/video-color.md"
+
+[[run]]
+platform = "TeensyROM+"
+machine = "C64 (Kawari)"
+link = "USB"
+standard = "NTSC"
 mode = "dmcm"
 audio = "dac"
 format = "10 kHz"

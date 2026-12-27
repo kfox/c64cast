@@ -413,6 +413,13 @@ class Kawari:
             self._frames_held = nullcontext if hold is None else hold
             self._c64_copies = hold is not None
 
+    def flips_held_by(self, hold: Callable[[], AbstractContextManager[object]] | None) -> None:
+        """While a hires picture's flip IRQ reads video memory, `hold` keeps
+        it off the registers for each palette operation; None once it no
+        longer does."""
+        with self._lock:
+            self._frames_held = nullcontext if hold is None else hold
+
     @contextmanager
     def frame_copies(self) -> Iterator[None]:
         """Keep every other user off the registers while a hires frame's

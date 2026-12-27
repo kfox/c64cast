@@ -402,6 +402,8 @@ rate.
 | TeensyROM+ | `kawari160` PAL | DAC 10 kHz | 14–20 | 2026-12-06 |
 | TeensyROM+ | `kawari320` NTSC | DAC 10 kHz | 8 | 2026-12-07 |
 | TeensyROM+ | `kawari320` NTSC | DAC 8 kHz | 9.2–9.6 | 2026-12-07 |
+| TeensyROM+ | `kawari160` NTSC | DAC 10 kHz | 20.2–27.7 | 2026-12-27 |
+| TeensyROM+ | `kawari320` NTSC | DAC 10 kHz | 12.1–14.6 | 2026-12-27 |
 | TeensyROM+ | `dmcm` NTSC | DAC 10 kHz | 20 | 2026-12-07 |
 | TeensyROM+ | `mhires` NTSC | DAC 10 kHz | 20 | 2026-10-24 |
 | TeensyROM+ | `mhires` NTSC | DAC 12 kHz | 14 | 2026-10-24 |

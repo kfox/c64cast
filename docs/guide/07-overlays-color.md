@@ -73,6 +73,11 @@ faster kind, since the black bars are not sent again. Setting
 `sample_rate = 8000` under `[audio]` gains one or two frames a second, for
 duller sound.
 
+**Kawari firmware 1.20 makes both faster** through a TeensyROM+. It adds a
+processor to the Kawari, and c64cast has it unpack compressed pictures, so
+less has to cross the cable. With sound, `kawari160` then plays video at 20 to
+28 frames a second and `kawari320` at 12 to 15. There is nothing to turn on.
+
 ![Figure 4-1. One frame, rendered in four different display modes.](img/fig-4-1-modes.png)
 
 ## Color, and How It Is Chosen

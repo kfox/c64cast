@@ -34,10 +34,13 @@ from c64cast.video.modes_irq import (
     HOSTDMA_TRACKER_OFF_READY,
     KAWARI_HIRES_COMMIT_LAST_SAFE_LINE,
     KAWARI_HIRES_FLIP_IRQ_HANDLER,
+    KAWARI_HIRES_TRACKER_OFF_HOLD,
+    KAWARI_HIRES_TRACKER_OFF_NUMBER,
     KAWARI_HIRES_TRACKER_OFF_READY,
     PAGE_FLIP_COMMIT_LAST_SAFE_LINE,
     PALETTE_CUE_ADDR,
     ULTIMATE_PALETTE_CUE,
+    kawari_hires_flip_irq,
 )
 
 BG0 = 0x05
@@ -68,6 +71,8 @@ class _HandlerHarness:
     # The register a commit flips, and the value a staged frame flips it to.
     FLIP_REG = 0xDD00
     FLIP_TO = DD00_BANK_2
+    # The port A writes made before the raster line is looked at.
+    LOOK_WRITES: tuple[tuple[int, int], ...] = ()
     # From the unittest.TestCase each concrete harness also inherits.
     assertEqual: Callable[..., None]
     assertNotEqual: Callable[..., None]
@@ -125,6 +130,7 @@ class _HandlerHarness:
         self.assertEqual(
             writes,
             [
+                *self.LOOK_WRITES,
                 (self.FLIP_REG, self.FLIP_TO),
                 (kawari.VIDEO_MEM_1_ADDR, kawari.OVERLAY_PALETTE_RGB),
                 (kawari.VIDEO_MEM_1_ADDR + 1, 0x00),
@@ -139,7 +145,7 @@ class _HandlerHarness:
         mem[PALETTE_CUE_ADDR] = 1
         writes = self._watch_kawari(mem)
         self._run_field(mem, 128)
-        self.assertEqual(writes, [])
+        self.assertEqual(writes, [*self.LOOK_WRITES])
         self.assertEqual(mem[PALETTE_CUE_ADDR], 1)
 
     def test_an_uncued_frame_starts_no_copy(self):
@@ -147,7 +153,7 @@ class _HandlerHarness:
         self._stage(mem)
         writes = self._watch_kawari(mem)
         self._run_field(mem, RASTER_VBLANK_LINE)
-        self.assertEqual(writes, [(self.FLIP_REG, self.FLIP_TO)])
+        self.assertEqual(writes, [*self.LOOK_WRITES, (self.FLIP_REG, self.FLIP_TO)])
 
 
 class _UltimateCueHarness(_HandlerHarness):
@@ -259,6 +265,43 @@ class KawariHiresGateTest(_HandlerHarness, unittest.TestCase):
         self._stage(mem)
         self._run_field(mem, RASTER_VBLANK_LINE)
         self.assertEqual(mem[0xDD00], DD00_BANK_0)
+
+
+class KawariUnpackedGateTest(KawariHiresGateTest):
+    """The same flip where the co-processor unpacks the frame."""
+
+    CODE = kawari_hires_flip_irq(0x7DA4)
+    NUMBER = 9
+    LOOK_WRITES = ((kawari.VIDEO_MEM_1_ADDR, 0xA4), (kawari.VIDEO_MEM_1_ADDR + 1, 0x7D))
+
+    def _stage(self, mem):
+        super()._stage(mem)
+        mem[FRAME_TRACKER_ADDR + KAWARI_HIRES_TRACKER_OFF_NUMBER] = self.NUMBER
+        mem[kawari.VIDEO_MEM_1_VAL] = self.NUMBER
+
+    def test_a_frame_still_being_unpacked_waits(self):
+        mem = self._memory()
+        self._stage(mem)
+        mem[kawari.VIDEO_MEM_1_VAL] = self.NUMBER - 1
+        self._run_field(mem, RASTER_VBLANK_LINE)
+        self.assertFalse(self._committed(mem))
+        self.assertEqual(mem[kawari.VIDEO_MEM_FLAGS], kawari.FLAGS_BOTH_PORTS_DMA)
+        mem[kawari.VIDEO_MEM_1_VAL] = self.NUMBER
+        self._run_field(mem, RASTER_VBLANK_LINE)
+        self.assertTrue(self._committed(mem))
+
+    def test_the_hold_keeps_it_off_the_kawari(self):
+        mem = self._memory()
+        self._stage(mem)
+        hold = FRAME_TRACKER_ADDR + KAWARI_HIRES_TRACKER_OFF_HOLD
+        mem[hold] = 1
+        mem[kawari.VIDEO_MEM_FLAGS] = kawari.FLAGS_OVERLAY
+        self._run_field(mem, RASTER_VBLANK_LINE)
+        self.assertFalse(self._committed(mem))
+        self.assertEqual(mem[kawari.VIDEO_MEM_FLAGS], kawari.FLAGS_OVERLAY)
+        mem[hold] = 0
+        self._run_field(mem, RASTER_VBLANK_LINE)
+        self.assertTrue(self._committed(mem))
 
 
 class _ReportsCommits:

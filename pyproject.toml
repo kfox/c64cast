@@ -70,6 +70,7 @@ classifiers = [
 # pulls mediapipe, which requires opencv-contrib-python;
 # `doctor._probe_opencv_provider` reports the build that actually loaded.
 dependencies = [
+    "lz4>=4.4.5,<5",
     "numpy>=2.5.5,<3",
     "opencv-python>=5.1.0.95,<6",
     "py65>=1.2.0,<2",
@@ -272,7 +273,7 @@ follow_imports = "silent"
 
 [[tool.mypy.overrides]]
 module = ["sounddevice", "av", "av.*",
-          "uvicorn", "obsws_python", "mido", "py65", "py65.*",
+          "uvicorn", "obsws_python", "mido", "py65", "py65.*", "lz4", "lz4.*",
           "serial", "serial.*"]
 ignore_missing_imports = true
 
