@@ -41,8 +41,10 @@ _COMPRESSION_LEVEL = 9
 # co-processor less as part of the copy around it than as a sequence of its own.
 _MIN_KEPT = 8
 _PAD_TRIES = 4
-# How far past the frame's end a payload unpacked over its own target ends:
-# enough for a frame that does not compress.
+# How far past the frame's end a payload unpacked over its own target ends. The
+# payload still unread is longer than the picture still unwritten by no more
+# than its length bytes, one in 255 of a frame, so the program never overwrites
+# what it has yet to read.
 IN_PLACE_MARGIN = 160
 JOB_BYTES = 4  # payload address lo and hi, target address hi, frame number
 
@@ -51,16 +53,6 @@ class _Sequence(NamedTuple):
     literals: bytes
     distance: int
     length: int  # 0 for the last, which has no match
-
-
-class _Packed(NamedTuple):
-    payload: bytes
-    # The least the reader is ahead of the writer, both counted from their
-    # own starts.
-    lead: int
-
-    def fits_in_place(self, frame_bytes: int) -> bool:
-        return frame_bytes + IN_PLACE_MARGIN - len(self.payload) + self.lead >= 0
 
 
 class _Kept:
@@ -111,21 +103,15 @@ def pack(shown: bytes | None, new: bytes, target: bytes | None, *, in_place: boo
     sequences = list(_sequences(_compress(shown, new)))
     if target is not None:
         if not in_place:
-            return _encode(sequences, _Kept(new, target, size)).payload
-        room = len(_encode(sequences, None).payload)
+            return _encode(sequences, _Kept(new, target, size))
+        room = len(_encode(sequences, None))
         while room < size:
             # What the payload covers of its target is not there to be kept.
-            packed = _encode(sequences, _Kept(new, target, size + IN_PLACE_MARGIN - room))
-            if len(packed.payload) > room:
-                room = len(packed.payload)
-            elif packed.fits_in_place(size):
-                return packed.payload
-            else:
-                break
-    packed = _encode(sequences, None)
-    if in_place and not packed.fits_in_place(size):
-        return _encode([_Sequence(new, 0, 0)], None).payload
-    return packed.payload
+            payload = _encode(sequences, _Kept(new, target, size + IN_PLACE_MARGIN - room))
+            if len(payload) <= room:
+                return payload
+            room = len(payload)
+    return _encode(sequences, None)
 
 
 def _compress(shown: bytes | None, new: bytes) -> bytes:
@@ -180,26 +166,22 @@ def _sequences(block: bytes) -> Iterator[_Sequence]:
         yield _Sequence(literals, distance, length(token & 0x0F) + MIN_MATCH)
 
 
-def _encode(sequences: list[_Sequence], kept: _Kept | None) -> _Packed:
+def _encode(sequences: list[_Sequence], kept: _Kept | None) -> bytes:
     out = bytearray()
-    written = lead = 0
+    written = 0
     for literals, distance, length in sequences:
         start = written + len(literals)
-        end = start + length
-        pieces = kept.pieces(start, end) if kept is not None else [(False, length)]
+        written = start + length
+        pieces = kept.pieces(start, written) if kept is not None else [(False, length)]
         back = (0x10000 - distance).to_bytes(2, "big") if length else b""
-        written = start
         for in_target, count in pieces if length else [(False, 0)]:
             extra = max(count - MIN_MATCH, 0)
             out.append(min(len(literals), _NIBBLE_MAX) << 4 | min(extra, _NIBBLE_MAX))
             out += _further(len(literals)) + literals
             literals = b""
             out += b"\0" if in_target else back
-            written += count
-            # Counted before the further bytes, which are read between copies.
-            lead = min(lead, len(out) - written)
             out += _further(extra)
-    return _Packed(bytes(out), lead)
+    return bytes(out)
 
 
 def _further(count: int) -> bytes:

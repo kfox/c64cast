@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -31,6 +33,7 @@ from c64cast.hw.backend import (
     C64Backend,
 )
 from c64cast.hw.c64 import KERNAL, REU
+from c64cast.hw.delivery import CONFIRM_TRIES
 from c64cast.scenes import scenes
 from c64cast.scenes.setup_progress import BAR_ROW, make_setup_bar
 from c64cast.video import frame_delta, modes_irq
@@ -117,6 +120,24 @@ def _set_up(
     mode.nmi_audio = nmi_audio
     mode.setup(_api(machine))
     return mode
+
+
+@contextmanager
+def _first_release_lost(machine: _Machine, hold: int, *, times: int = 1) -> Iterator[None]:
+    """The link loses the first `times` writes that would clear `hold`."""
+    write = machine.write_memory
+    left = times
+
+    def lossy(address: str, data_hex: str) -> None:
+        nonlocal left
+        if left and (int(address, 16), data_hex) == (hold, "00"):
+            left -= 1
+            machine.losses += 1
+            return
+        write(address, data_hex)
+
+    with mock.patch.object(machine, "write_memory", lossy):
+        yield
 
 
 def _frame(color_bgr: tuple[int, int, int]) -> np.ndarray:
@@ -648,6 +669,33 @@ class CoprocessorTest(unittest.TestCase):
                 self.assertGreater(self._show(machine, mode, first), mode.frame_bytes)
                 self._show(machine, mode, second)
 
+    def test_a_frame_that_lost_its_payload_is_not_shown_by_the_restart(self):
+        for machine, mode in self._each_mode():
+            machine.lose_address = hires.STAGING_ADDRS[0]
+            mode.push(_api(machine), {"pixels": np.zeros(mode.frame_bytes, np.uint8)})
+            machine.lose_address = None
+            self.assertEqual(machine.ram[_READY], 1)
+            assert machine.kawari is not None
+            start = machine.kawari.start_coprocessor
+
+            def then_an_irq(address: int, machine=machine, start=start) -> bool:
+                started = start(address)
+                machine.field()
+                return started
+
+            with mock.patch.object(machine.kawari, "start_coprocessor", then_an_irq):
+                mode.push(_api(machine), _picture(mode, 1))
+            self.assertEqual(machine.hires_block, mode.unpack_layout.blocks[0])
+
+    def test_a_job_left_in_video_memory_is_not_taken(self):
+        for mode_class in self.MODES:
+            with self.subTest(mode=mode_class.name):
+                machine = _CoprocessorMachine()
+                machine.vram[:] = b"\x01" * len(machine.vram)
+                mode = _set_up(machine, mode_class)
+                machine.unpack()
+                self.assertEqual(machine.vram[mode.unpack_layout.done], 0)
+
     def test_a_program_that_does_not_load_shows_nothing_and_is_tried_again(self):
         for machine, mode in self._each_mode():
             pixels = _picture(mode, 1)["pixels"]
@@ -682,6 +730,24 @@ class CoprocessorTest(unittest.TestCase):
             self.assertEqual(machine.holds, [1, 0])
             machine.field()
             self.assertEqual(machine.hires_block, mode.unpack_layout.blocks[1])
+
+    def test_a_hold_whose_release_was_lost_is_released_again(self):
+        for machine, mode in self._each_mode():
+            assert machine.kawari is not None
+            with _first_release_lost(machine, _FLIP_HOLD):
+                machine.kawari.write_palette([21] * kawari.PALETTE_CHANNELS)
+            self.assertEqual(machine.losses, 1)
+            self._show(machine, mode, _picture(mode, 1)["pixels"])
+
+    def test_a_hold_that_is_never_released_is_logged(self):
+        machine = _CoprocessorMachine()
+        _set_up(machine)
+        assert machine.kawari is not None
+        with (
+            _first_release_lost(machine, _FLIP_HOLD, times=CONFIRM_TRIES),
+            self.assertLogs("c64cast.video.modes.kawari_hires", "WARNING"),
+        ):
+            machine.kawari.write_palette([21] * kawari.PALETTE_CHANNELS)
 
     def test_a_cued_frame_changes_the_palette_with_its_flip(self):
         for machine, mode in self._each_mode():
@@ -1447,6 +1513,12 @@ class UltimateHoldTest(unittest.TestCase):
         with mock.patch.object(hires.time, "sleep", lambda _s: events.append("settle")):
             self._write_palette()
         self.assertEqual(events[:3], ["hold 1", "flush", "settle"])
+
+    def test_a_release_the_link_lost_is_sent_again(self):
+        with _first_release_lost(self.machine, _HOLD):
+            self._write_palette()
+        self.assertEqual(self.machine.losses, 1)
+        self.assertEqual(self.machine.ram[_HOLD], 0)
 
     def test_nothing_moves_while_held(self):
         self.mode.push(_api(self.machine), _picture(self.mode, 11))

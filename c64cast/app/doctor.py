@@ -127,6 +127,7 @@ _EXTRAS: tuple[tuple[str, str, str], ...] = (
 _HARD_DEPS: tuple[tuple[str, str], ...] = (
     ("cv2", "opencv-python: video decode + palette quantize"),
     ("numpy", "array math everywhere"),
+    ("lz4", "Kawari frames for the co-processor"),
     ("requests", "U64 REST transport"),
     ("urllib3", "bounded remote-overlay fetches (rss, weather)"),
     ("py65", "host-side SID emulator"),

@@ -6,8 +6,10 @@ import contextlib
 import dataclasses
 import io
 import os
+import re
 import tempfile
 import textwrap
+import tomllib
 import unittest
 from collections.abc import Iterator
 from pathlib import Path
@@ -1444,6 +1446,13 @@ class EnvironmentProbeTest(unittest.TestCase):
         self.assertIn("c64cast version", subjects)
         for dep, _ in doctor._HARD_DEPS:
             self.assertIn(dep, subjects)
+
+    def test_every_declared_dependency_is_probed(self):
+        root = Path(__file__).resolve().parent.parent
+        project = tomllib.loads((root / "pyproject.toml").read_text())["project"]
+        modules = {"opencv-python": "cv2"}
+        names = {re.split(r"[^\w.-]", spec)[0] for spec in project["dependencies"]}
+        self.assertEqual({modules.get(n, n) for n in names}, set(dict(doctor._HARD_DEPS)))
 
     def test_version_line_is_first_and_explains_the_uninstalled_sentinel(self):
         # The version is the first thing a bug report needs, so it leads the

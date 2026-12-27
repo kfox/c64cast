@@ -114,6 +114,18 @@ class RoundTripTest(unittest.TestCase):
                 self.assertGreater(sizes[0], machine.frame_bytes)
                 self.assertLess(max(sizes[1:]), machine.frame_bytes // 20)
 
+    def test_a_payload_that_grows_to_the_end_is_not_overwritten_before_it_is_read(self):
+        for mode_class in _MODES:
+            with self.subTest(mode=mode_class.name):
+                machine = _Coprocessor(mode_class)
+                size = machine.frame_bytes
+                old = _noise(size, 3)
+                new = bytearray(_noise(size, 4))
+                for at in range(270, size - 16, 274):
+                    new[at : at + 4] = old[at : at + 4]
+                sizes = self._show(machine, [old, bytes(new)])
+                self.assertGreater(sizes[1], size + size // 300)
+
     def test_runs_of_every_length_near_a_length_byte(self):
         machine = _Coprocessor(Kawari160DisplayMode)
         old = _noise(machine.frame_bytes, 3)

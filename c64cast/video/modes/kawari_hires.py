@@ -13,6 +13,7 @@ import numpy as np
 from c64cast.audio.sampler import SAMPLER_LINK_BUDGET
 from c64cast.hw.backend import C64Backend, HardwareProfile
 from c64cast.hw.c64 import VIC, cpu_clock, cycles_per_frame
+from c64cast.hw.delivery import write_confirmed
 from c64cast.hw.kawari import (
     DMA_COUNT,
     DMA_WAIT_S,
@@ -486,28 +487,28 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
     def _copies_held(self) -> Iterator[None]:
         """Keep the C64 off the Kawari's registers: no part is fetched or
         copied, and no frame flips, until this exits."""
-        api = self._api
-        assert api is not None
-        api.write_memory(f"{_HOLD_ADDR:04X}", "01")
-        api.flush()
-        time.sleep(HOLD_SETTLE_S)
-        try:
+        with self._held(_HOLD_ADDR, HOLD_SETTLE_S):
             yield
-        finally:
-            api.write_memory(f"{_HOLD_ADDR:04X}", "00")
 
     @contextmanager
     def _flips_held(self) -> Iterator[None]:
         """Keep the flip IRQ off the Kawari's registers until this exits."""
+        with self._held(_FLIP_HOLD_ADDR, FLIP_HOLD_SETTLE_S):
+            yield
+
+    @contextmanager
+    def _held(self, address: int, settle_s: float) -> Iterator[None]:
         api = self._api
         assert api is not None
-        api.write_memory(f"{_FLIP_HOLD_ADDR:04X}", "01")
+        api.write_memory(f"{address:04X}", "01")
         api.flush()
-        time.sleep(FLIP_HOLD_SETTLE_S)
+        time.sleep(settle_s)
         try:
             yield
         finally:
-            api.write_memory(f"{_FLIP_HOLD_ADDR:04X}", "00")
+            # A hold left set shows no further frame.
+            if not write_confirmed(api, lambda: api.write_memory(f"{address:04X}", "00")):
+                log.warning("%s: the picture may stay frozen, its hold was not lifted", self.name)
 
     def _already_sent(self, pixels: np.ndarray) -> bool:
         if self._palette_cue or self._sent is None:
@@ -656,8 +657,7 @@ class Kawari320DisplayMode(KawariHiresDisplayMode):
     # made with FLAGS_OVERLAY set; the second ends below kawari.PALETTE_SLOT.
     blocks = (0, 1)
     block_bytes = 0x8000
-    # The program fills the 599 bytes between the first block's job and the
-    # second block.
+    # The program goes between the first block's job and the second block.
     unpack_layout = UnpackLayout(
         blocks=(0, 1),
         jobs=(32000 + IN_PLACE_MARGIN, 0x8000 + 32000 + IN_PLACE_MARGIN),
