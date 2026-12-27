@@ -147,6 +147,17 @@ class NmiRoutineTest(unittest.TestCase):
             "the routine stores only the sample, its own state, its PHA and the page-start copies",
         )
 
+    def test_the_routine_as_uploaded_copies_the_second_pages_first_samples(self):
+        second = RING_BUFFER_ADDR + 0x100
+        run = run_irq_handler(
+            NMI_ROUTINE,
+            addr=NMI_ROUTINE_ADDR,
+            seed={READ_PTR_LO_ADDR: 0x7F, second: 0x05, second + 1: 0x09},
+            rti=True,
+        )
+        ram = run.memory.ram
+        self.assertEqual(ram[RING_BUFFER_ADDR : RING_BUFFER_ADDR + 2], bytearray([0x05, 0x09]))
+
     def test_bring_up_uploads_the_routine_these_tests_run(self):
         s = _new_streamer()
         _start_pump(s)

@@ -393,28 +393,28 @@ PUMP_BODY_STUB = bytes([0x60])  # RTS
 # frame holds the previous one a field longer; it never shows two at once.
 #
 # A flip is invisible from the IRQ line through RASTER_COMMIT_LAST_SAFE_LINE,
-# i.e. $D012 in [251, 255] u [0, 42]; a commit that writes after its flip ends
+# i.e. $D012 in [251, 255] u [0, 41]; a commit that writes after its flip ends
 # earlier (PAGE_FLIP_COMMIT_LAST_SAFE_LINE, HIRES_COMMIT_LAST_SAFE_LINE,
 # MHIRES_COMMIT_LAST_SAFE_LINE). Adding 5 rotates that split range into a
-# contiguous 0..47, which is why the check costs one compare and one branch
+# contiguous 0..46, which is why the check costs one compare and one branch
 # instead of two of each.
 _RASTER_GATE_BIAS = (0x100 - RASTER_VBLANK_LINE) & 0xFF  # $05
-_RASTER_GATE_LIMIT = _RASTER_GATE_BIAS + RASTER_COMMIT_LAST_SAFE_LINE + 1  # $30
+_RASTER_GATE_LIMIT = _RASTER_GATE_BIAS + RASTER_COMMIT_LAST_SAFE_LINE + 1  # $2F
 assert _RASTER_GATE_LIMIT <= 0xFF
 
 # The last raster line a page flip's commit may start on. A cued Kawari
 # palette copy starts 24 cycles after its flip and colors the picture's first
-# line too, and under the flip's worst case a commit read on line 42 started
+# line too, and under the flip's worst case a commit read on line 40 started
 # it on line 51. The worst case is computed from these bytes in
 # tests/test_commit_window.py.
-PAGE_FLIP_COMMIT_LAST_SAFE_LINE = RASTER_COMMIT_LAST_SAFE_LINE - 1
-_PAGE_FLIP_GATE_LIMIT = _RASTER_GATE_BIAS + PAGE_FLIP_COMMIT_LAST_SAFE_LINE + 1  # $2F
+PAGE_FLIP_COMMIT_LAST_SAFE_LINE = RASTER_COMMIT_LAST_SAFE_LINE - 2
+_PAGE_FLIP_GATE_LIMIT = _RASTER_GATE_BIAS + PAGE_FLIP_COMMIT_LAST_SAFE_LINE + 1  # $2D
 
 # $D012 is 8 bits and cannot tell line n from line n+256, but every line that
 # aliases into the window is below the picture on both systems: NTSC 256-262
-# and PAL 256-299 read back as 0-43. PAL 300-311 alias onto 44-55 and are
+# and PAL 256-297 read back as 0-41. PAL 298-311 alias onto 42-55 and are
 # conservatively rejected, which only forgoes a commit opportunity. No
-# genuinely unsafe line (44-250) can alias into the window,
+# genuinely unsafe line (42-250) can alias into the window,
 # since none of them exceed 255. One formulation is correct for PAL and NTSC.
 
 
@@ -845,10 +845,10 @@ assert VIC_BANK_2.SCREEN == VIC_BANK_0.SCREEN | 0x8000
 # The last raster line a hires commit may start on. A cued Kawari palette copy
 # starts 44 cycles after the flip and has to beat the picture's first line too,
 # whose side border would otherwise show the previous frame's color beside the
-# new picture. Under the same worst case as the flip, a commit read on line 42
+# new picture. Under the same worst case as the flip, a commit read on line 40
 # started it on line 51. The worst case is computed from these bytes in
 # tests/test_commit_window.py.
-HIRES_COMMIT_LAST_SAFE_LINE = RASTER_COMMIT_LAST_SAFE_LINE - 1
+HIRES_COMMIT_LAST_SAFE_LINE = RASTER_COMMIT_LAST_SAFE_LINE - 2
 
 
 def _hires_dispatcher(
@@ -883,14 +883,15 @@ def _hires_dispatcher(
 # of that chunk the handler spends about 195 cycles of its own, 30 of them a
 # cued Kawari palette copy started ahead of the color RAM; audio NMIs at
 # the fastest rate the streamer arms take over half the CPU on top of that,
-# and one audio-ring write's DMA halt can land in it. That comes to about 13
-# PAL lines, so a commit read at the end of line 45 finished the chunk on line 58. The
+# and one audio-ring write's DMA halt can land in it. That comes to about 16
+# PAL lines, so a commit read at the end of line 45 finished the chunk on line 62. The
 # worst case is computed from these bytes in tests/test_commit_window.py.
-MHIRES_COMMIT_LAST_SAFE_LINE = 36
+MHIRES_COMMIT_LAST_SAFE_LINE = 32
 # The same when each REU register write is read back: row 0's colors take two
 # BANK_SWAP_CHUNK_SIZE_SHORT chunks, and the read-backs before their triggers
-# land past line 50 from a read on line 35.
-MHIRES_COMMIT_LAST_SAFE_LINE_VERIFIED = 34
+# land past line 50 from a read on line 32, or on line 30 in dmcm, whose
+# window ends _DMCM_EARLIER_LINES before this one.
+MHIRES_COMMIT_LAST_SAFE_LINE_VERIFIED = 30
 
 
 def _mhires_last_line(*, verify: bool) -> int:

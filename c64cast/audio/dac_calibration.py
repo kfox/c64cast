@@ -59,6 +59,7 @@ from c64cast.sid.sid_volume import VOL_ITEM, VOL_OFF, VOL_UNITY
 from .audio_handlers import (
     CIA2_CRA_STOP,
     CIA2_ICR_DISABLE_ALL,
+    LOOPING_RING_NMI_ROUTINE,
     RING_BUFFER_ADDR,
     RING_BUFFER_SIZE,
 )
@@ -433,7 +434,7 @@ def _bring_up_dac_env(be: C64Backend, cfg: Config, log_fn: Callable[[str], None]
         dsp_params=DSPParams(enabled=False),
     )
     st.running = True
-    st._upload_nmi_and_buffers()
+    st._upload_nmi_and_buffers(LOOPING_RING_NMI_ROUTINE)
     # The streamer's own arm, so a dropped CIA write is retried here too.
     st.nmi.start(adaptive=st.nmi_rate_adaptive)
     return st

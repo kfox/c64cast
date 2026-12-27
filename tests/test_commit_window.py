@@ -18,7 +18,9 @@ from _fakes import FakeAPI, nmi_routine_at
 
 from c64cast.audio.audio_handlers import (
     CHUNK_SIZE,
+    KERNAL_NMI_HOP_CYCLES,
     NMI_ROUTINE_ADDR,
+    NMI_SEQUENCE_CYCLES,
     REU_PUMP_BODY_SUBROUTINE_ADDR,
     RING_BUFFER_ADDR,
     RING_BUFFER_END,
@@ -341,7 +343,8 @@ CYCLES_PER_LINE_PAL = 63  # the tighter system: NTSC lines are 64-65 cycles
 
 def nmi_cycles(read_ptr: int) -> int:
     """One audio NMI with the streamer's read pointer at `read_ptr`: the
-    7-cycle interrupt sequence plus NMI_ROUTINE run to its RTI."""
+    interrupt sequence, the KERNAL's hop through $0318, and NMI_ROUTINE run to
+    its RTI."""
     from py65.devices.mpu6502 import MPU
     from py65.memory import ObservableMemory
 
@@ -354,7 +357,7 @@ def nmi_cycles(read_ptr: int) -> int:
         rti = mem[mpu.pc] == 0x40
         mpu.step()
         if rti:
-            return mpu.processorCycles + 7
+            return NMI_SEQUENCE_CYCLES + KERNAL_NMI_HOP_CYCLES + mpu.processorCycles
     raise AssertionError("NMI routine never returned")
 
 
@@ -409,10 +412,7 @@ def worst_case_cycles(own: int) -> int:
     bitmap scene enables them."""
     period = NMI_SAFE_MIN_PERIOD_CYCLES
     fast = nmi_cycles(RING_BUFFER_ADDR + 0x10)
-    slow = max(
-        nmi_cycles(r)
-        for r in (RING_BUFFER_ADDR + 0x7F, RING_BUFFER_END - 0x81, RING_BUFFER_END - 1)
-    )
+    slow = max(nmi_cycles(r) for r in range(RING_BUFFER_ADDR + 0x7F, RING_BUFFER_END, 0x80))
     halt = max(largest_ring_write(), MHIRES_FRAME_TRACKER_LEN)
     total = own + halt
     while True:

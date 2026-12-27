@@ -81,7 +81,7 @@ from ring_race_probe import arm, disarm, read_r, setup
 from c64cast.app.config import Config
 from c64cast.app.connect import apply_to_config, parse_connection_uri
 from c64cast.audio.audio_handlers import (
-    NMI_ROUTINE,
+    LOOPING_RING_NMI_ROUTINE,
     NMI_ROUTINE_ADDR,
     NMI_STORE_ADDR,
     RING_BUFFER_ADDR,
@@ -119,7 +119,7 @@ def store_timing_routine() -> bytes:
     """The $D418 routine with its sample read pointed at Timer B and its store
     pointed at the ring through a pointer of its own: the same opcodes and
     addressing modes, so the same cycles on every path."""
-    r = bytearray(NMI_ROUTINE)
+    r = bytearray(LOOPING_RING_NMI_ROUTINE)
     assert (
         r[4] == 0xAD
         and r[7] == 0x8D
@@ -136,10 +136,6 @@ def store_timing_routine() -> bytes:
         r[at : at + 2] = bytes([target & 0xFF, target >> 8])
     assert r[43] == 0xA9 and r[44] == RING_BUFFER_HI - 2
     r[44] = LOG_PARK_HI - 2
-    # The page-start copies would overwrite logged times; CMP costs the same.
-    for at in (70, 76):
-        assert r[at] == 0x8D
-        r[at] = 0xCD
     return bytes(r)
 
 

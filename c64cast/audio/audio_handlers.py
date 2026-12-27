@@ -56,9 +56,10 @@ READ_PTR_HI_ADDR = NMI_ROUTINE_ADDR + 6  # $C026
 # nests before the change repeats the path, so a value either path reads must
 # not be one that same path changes.
 #
-# Disassembly at $C020 (fast path = 41 cycles; the NMI period is latch+1 cycles,
-# 128 at NTSC 8 kHz, 85 at NTSC 12 kHz (the default), 80 at the safe
-# floor):
+# Disassembly at $C020 (fast path = 41 cycles, plus KERNAL_NMI_HOP_CYCLES; the
+# NMI period is latch+1 cycles, 128 at NTSC 8 kHz, 85 at NTSC 12 kHz (the
+# default), 80 at the safe floor):
+#
 #   $C020: 48           PHA                  ; save A
 #   $C021: AD 0D DD     LDA $DD0D            ; ack CIA #2 NMI immediately
 #   $C024: AD 00 40     LDA $4000            ; read sample (operand = R)
@@ -94,8 +95,8 @@ READ_PTR_HI_ADDR = NMI_ROUTINE_ADDR + 6  # $C026
 #   $C06F: 68           PLA
 #   $C070: 40           RTI
 #
-# With a badline (40 stolen cycles) the handler can take 81 cycles: 4 cycles
-# short of the NTSC 12 kHz period, and 1 past the 80-cycle floor the timer may
+# With the hop and a badline (43 stolen cycles) the handler can take 91 cycles:
+# past the NTSC 12 kHz period, and 11 past the 80-cycle floor the timer may
 # still arm. That floor rests on the measured latest $D418 store
 # (c64.NMI_STORE_WORST_CYCLES), not on this worst-case sum. Its upload
 # and its execution are pinned by tests/test_reu_audio.py's NmiRoutineTest.
@@ -159,6 +160,24 @@ NMI_ROUTINE = b"".join(
 assert len(NMI_ROUTINE) == 81, (
     "NMI_ROUTINE length changed — its self-modified addresses move with it"
 )
+
+_CMP = 0xCD
+
+
+def _without_copies() -> bytes:
+    routine = bytearray(NMI_ROUTINE)
+    for addr in COPY_DST_HI_ADDRS:
+        store = addr - 2 - NMI_ROUTINE_ADDR
+        assert routine[store] == _STA
+        routine[store] = _CMP
+    return bytes(routine)
+
+
+# For a ring that is written once and loops: there the page-start copies are
+# played on the next lap, and move a page further every lap after it. CMP costs
+# the same cycles as STA.
+LOOPING_RING_NMI_ROUTINE = _without_copies()
+
 assert NMI_ROUTINE[4] == 0xAD and NMI_ROUTINE_ADDR + 5 == READ_PTR_LO_ADDR, (
     "READ_PTR_* must name the routine's LDA operand"
 )
