@@ -70,39 +70,39 @@ classifiers = [
 # pulls mediapipe, which requires opencv-contrib-python;
 # `doctor._probe_opencv_provider` reports the build that actually loaded.
 dependencies = [
-    "numpy>=2.4.6,<3",
-    "opencv-python>=5.0.0.93,<6",
+    "numpy>=2.5.5,<3",
+    "opencv-python>=5.1.0.95,<6",
     "py65>=1.2.0,<2",
     "requests>=2.34.2,<3",
-    "urllib3>=2.2,<3",
+    "urllib3>=2.8.1,<3",
 ]
 
 [project.optional-dependencies]
-mic = ["sounddevice>=0.5.5,<0.6"]
-video = ["av>=18.0.0,<20"]
-control = ["fastapi>=0.140.0,<1", "uvicorn>=0.51.0,<1"]
-obs = ["obsws-python>=1.8.0,<2"]
+mic = ["sounddevice>=0.5.6,<0.6"]
+video = ["av>=19.1.0,<20"]
+control = ["fastapi>=0.169.0,<1", "uvicorn>=0.58.0,<1"]
+obs = ["obsws-python>=1.8.1,<2"]
 midi = ["mido>=1.3.3,<2", "python-rtmidi>=1.5.8,<2"]
 logging = ["rich>=15.0.0,<16"]
 tr = ["pyserial>=3.5,<4"]
-vision = ["mediapipe>=0.10.35,<1.5"]
+vision = ["mediapipe>=1.4.0,<1.5"]
 wizard = ["questionary>=2.1.1,<3"]
-camera = ["cv2-enumerate-cameras>=1.3.3,<2"]
+camera = ["cv2-enumerate-cameras>=1.4.0,<2"]
 # No ceiling: yt-dlp is network-facing, its site extractors break constantly,
 # and CalVer offers no "next breaking" number to bound against. The floor
 # blocks a downgrade. `[default]` is what brings yt-dlp-ejs, pinned to the
 # version this yt-dlp accepts: without it YouTube's JS challenge goes unsolved
 # and its combined format, the fallback for a video with no usable split pair,
 # is withheld.
-yt = ["yt-dlp[default]>=2026.7.4"]
+yt = ["yt-dlp[default]>=2026.12.12"]
 # `websockets` is named explicitly: bare uvicorn ships no ASGI WebSocket
 # implementation, so `/ws` upgrades fail and WLED clients report the device
 # offline even though the JSON REST API works.
 wled = [
-    "zeroconf>=0.150.0,<1",
-    "fastapi>=0.140.0,<1",
-    "uvicorn>=0.51.0,<1",
-    "websockets>=16.1.1,<18",
+    "zeroconf>=0.154.1,<1",
+    "fastapi>=0.169.0,<1",
+    "uvicorn>=0.58.0,<1",
+    "websockets>=17.4,<18",
 ]
 # `websockets` is named explicitly for the same reason as in `wled`: bare
 # uvicorn ships no ASGI WebSocket implementation, so the upgrade fails and the
@@ -110,35 +110,35 @@ wled = [
 # advertisement — lazily imported and logged at DEBUG on ImportError, so a
 # `web` install without it is simply not discoverable.
 web = [
-    "fastapi>=0.140.0,<1",
-    "uvicorn>=0.51.0,<1",
-    "websockets>=16.1.1,<18",
-    "zeroconf>=0.150.0,<1",
+    "fastapi>=0.169.0,<1",
+    "uvicorn>=0.58.0,<1",
+    "websockets>=17.4,<18",
+    "zeroconf>=0.154.1,<1",
 ]
 # Hand-maintained, and must stay exactly the union of every other extra above
 # — tests/test_packaging_metadata.py enforces it.
 all = [
-    "av>=18.0.0,<20",
-    "cv2-enumerate-cameras>=1.3.3,<2",
-    "fastapi>=0.140.0,<1",
-    "mediapipe>=0.10.35,<1.5",
+    "av>=19.1.0,<20",
+    "cv2-enumerate-cameras>=1.4.0,<2",
+    "fastapi>=0.169.0,<1",
+    "mediapipe>=1.4.0,<1.5",
     "mido>=1.3.3,<2",
-    "obsws-python>=1.8.0,<2",
+    "obsws-python>=1.8.1,<2",
     "pyserial>=3.5,<4",
     "python-rtmidi>=1.5.8,<2",
     "questionary>=2.1.1,<3",
     "rich>=15.0.0,<16",
-    "sounddevice>=0.5.5,<0.6",
-    "uvicorn>=0.51.0,<1",
-    "websockets>=16.1.1,<18",
-    "yt-dlp[default]>=2026.7.4",  # no ceiling on purpose — see the `yt` extra above
-    "zeroconf>=0.150.0,<1",
+    "sounddevice>=0.5.6,<0.6",
+    "uvicorn>=0.58.0,<1",
+    "websockets>=17.4,<18",
+    "yt-dlp[default]>=2026.12.12",  # no ceiling on purpose — see the `yt` extra above
+    "zeroconf>=0.154.1,<1",
 ]
 [dependency-groups]
 dev = [
     "ruff==0.17.8",
     "pre-commit==4.7.0",
-    "coverage==7.18.0",
+    "coverage==7.18.1",
     "mypy==2.5.0",
     "types-requests==2.33.0.20261030",
     "pyright==1.1.414",
@@ -160,7 +160,7 @@ dev = [
     "unittest-xml-reporting==4.0.0",
     # A parallel runner for the stdlib unittest suite, not a second test
     # framework: one forked process per test module.
-    "unittest-parallel==1.8.6",
+    "unittest-parallel==1.9.0",
 ]
 
 [project.scripts]
