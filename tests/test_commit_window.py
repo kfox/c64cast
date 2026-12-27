@@ -14,14 +14,11 @@ from functools import cache, partial
 from typing import cast
 
 import numpy as np
-from _fakes import FakeAPI
+from _fakes import FakeAPI, nmi_routine_at
 
 from c64cast.audio.audio_handlers import (
     CHUNK_SIZE,
-    NMI_ROUTINE,
     NMI_ROUTINE_ADDR,
-    READ_PTR_HI_ADDR,
-    READ_PTR_LO_ADDR,
     REU_PUMP_BODY_SUBROUTINE_ADDR,
     RING_BUFFER_ADDR,
     RING_BUFFER_END,
@@ -349,9 +346,8 @@ def nmi_cycles(read_ptr: int) -> int:
     from py65.memory import ObservableMemory
 
     mem = ObservableMemory()
-    for i, b in enumerate(NMI_ROUTINE):
+    for i, b in enumerate(nmi_routine_at(read_ptr)):
         mem[NMI_ROUTINE_ADDR + i] = b
-    mem[READ_PTR_LO_ADDR], mem[READ_PTR_HI_ADDR] = read_ptr & 0xFF, read_ptr >> 8
     mpu = MPU(memory=mem)
     mpu.pc = NMI_ROUTINE_ADDR
     for _ in range(64):
@@ -402,7 +398,7 @@ def worst_case_cycles(own: int) -> int:
     can take the bus while it runs.
 
     Audio NMIs at the fastest rate the streamer arms, each on the routine's
-    short path but one on its longest (the ring wrap, once per 8 KB), and one
+    short path but one on its longest (starting a page), and one
     host DMA halt as long as the longest the host sends while a REU-staged
     scene plays: an audio-ring write, since frames go to the REU without a
     halt and the frame tracker is shorter. Host writes are milliseconds apart
@@ -413,7 +409,10 @@ def worst_case_cycles(own: int) -> int:
     bitmap scene enables them."""
     period = NMI_SAFE_MIN_PERIOD_CYCLES
     fast = nmi_cycles(RING_BUFFER_ADDR + 0x10)
-    slow = max(nmi_cycles(RING_BUFFER_ADDR + 0xFF), nmi_cycles(RING_BUFFER_END - 1))
+    slow = max(
+        nmi_cycles(r)
+        for r in (RING_BUFFER_ADDR + 0x7F, RING_BUFFER_END - 0x81, RING_BUFFER_END - 1)
+    )
     halt = max(largest_ring_write(), MHIRES_FRAME_TRACKER_LEN)
     total = own + halt
     while True:
@@ -628,18 +627,18 @@ class CommitBudgetTest(unittest.TestCase):
         own = next(t for n, t in events if n == "row0")
         self.assertLess(latest_safe_read_line(worst_case_cycles(own)), RASTER_COMMIT_LAST_SAFE_LINE)
 
-    def test_the_full_window_was_too_long_for_the_hires_border(self):
+    def test_the_full_window_was_too_long_for_the_hires_palette_copy(self):
         """Pins the measurement behind HIRES_COMMIT_LAST_SAFE_LINE: the flip
-        fits the shared window, and the border written after it does not."""
+        fits the shared window, and the cued palette copy after it does not."""
         for name, handler, _ in HIRES_DISPATCHERS:
             with self.subTest(mode=name):
                 events = run_commit(handler, prime=partial(prime_reu, mhires=False), line=0)
-                flip, border = (next(t for n, t in events if n == w) for w in ("dd00", "d020"))
+                flip, palette = (next(t for n, t in events if n == w) for w in ("dd00", "palette"))
                 self.assertGreaterEqual(
                     latest_safe_read_line(worst_case_cycles(flip)), RASTER_COMMIT_LAST_SAFE_LINE
                 )
                 self.assertLess(
-                    latest_safe_read_line(worst_case_cycles(border)), RASTER_COMMIT_LAST_SAFE_LINE
+                    latest_safe_read_line(worst_case_cycles(palette)), RASTER_COMMIT_LAST_SAFE_LINE
                 )
 
 

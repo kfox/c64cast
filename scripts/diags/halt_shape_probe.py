@@ -129,14 +129,17 @@ def store_timing_routine() -> bytes:
     r[8:10] = bytes([RING_BUFFER_ADDR & 0xFF, RING_BUFFER_HI])
     for at, target in (
         (11, LOG_PTR_LO_ADDR),
-        (16, LOG_PTR_HI_ADDR),
-        (19, LOG_PTR_HI_ADDR),
-        (28, LOG_PTR_HI_ADDR),
+        (16, LOG_PTR_LO_ADDR),
+        (23, LOG_PTR_HI_ADDR),
     ):
         assert r[at - 1] in (0xEE, 0xAD, 0x8D)
         r[at : at + 2] = bytes([target & 0xFF, target >> 8])
-    assert r[25] == 0xA9 and r[26] == RING_BUFFER_HI
-    r[26] = LOG_PARK_HI
+    assert r[43] == 0xA9 and r[44] == RING_BUFFER_HI - 2
+    r[44] = LOG_PARK_HI - 2
+    # The page-start copies would overwrite logged times; CMP costs the same.
+    for at in (70, 76):
+        assert r[at] == 0x8D
+        r[at] = 0xCD
     return bytes(r)
 
 
@@ -152,7 +155,9 @@ def store_timing_trial(
     be.write_regs(f"{CIA2.ICR:04X}", 0x81)
     time.sleep(0.05)
     be.write_memory_file(f"{RING_BUFFER_ADDR:04X}", bytes([LOG_FILL]) * RING_BUFFER_SIZE)
-    be.write_regs(f"{LOG_PTR_LO_ADDR:04X}", RING_BUFFER_ADDR & 0xFF, RING_BUFFER_HI)
+    # The whole twin, not only its pointer: it keeps which half of the page it
+    # is in, and the next page, in its own bytes.
+    be.write_memory_file(f"{NMI_ROUTINE_ADDR:04X}", store_timing_routine())
     data = bytes([0x5A]) * payload
     be.write_regs(f"{CIA2_CRA:04X}", CIA_START_FORCE_LOAD, CIA_START_FORCE_LOAD)
     t0 = time.monotonic()

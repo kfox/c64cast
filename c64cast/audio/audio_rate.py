@@ -56,10 +56,9 @@ from .audio_handlers import (
     NMI_HANDLER_CYCLES,
     NMI_ROUTINE,
     NMI_ROUTINE_ADDR,
+    NMI_ROUTINE_STATE_ADDRS,
     NMI_STALL_WARN_CHUNKS,
     NMI_STORE_ADDR,
-    READ_PTR_HI_ADDR,
-    READ_PTR_LO_ADDR,
     RING_BUFFER_ADDR,
     RING_BUFFER_END,
     RING_BUFFER_SIZE,
@@ -114,9 +113,6 @@ def nmi_sample_store(latch: int, system: str, *, badlines: bool = True) -> NmiSa
     )
 
 
-_NMI_ROUTINE_OPERAND = (READ_PTR_LO_ADDR, READ_PTR_HI_ADDR)
-
-
 def machine_crash_sign(api: C64Backend, *, bitmap_scene: bool) -> str | None:
     """What says the C64 crashed under a stalled NMI consumer, or None when
     nothing does or a read failed. Read once per stall, never polled: polling
@@ -135,7 +131,7 @@ def machine_crash_sign(api: C64Backend, *, bitmap_scene: bool) -> str | None:
         changed = [
             NMI_ROUTINE_ADDR + i
             for i, (got, want) in enumerate(zip(routine, NMI_ROUTINE, strict=True))
-            if got != want and NMI_ROUTINE_ADDR + i not in _NMI_ROUTINE_OPERAND
+            if got != want and NMI_ROUTINE_ADDR + i not in NMI_ROUTINE_STATE_ADDRS
         ]
         if changed:
             return (

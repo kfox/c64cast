@@ -651,6 +651,29 @@ RTI_RETURN_ADDR = 0x0334
 _RTI_PUSHED_P = 0x20  # the unused bit only; RTI must hand it back unchanged
 
 
+def nmi_routine_at(r: int) -> bytes:
+    """NMI_ROUTINE with its state bytes as they are once it has played up to
+    ring address ``r``."""
+    from c64cast.audio import audio_handlers as h
+
+    page = r >> 8
+    following = h.RING_BUFFER_HI if page + 1 == h.RING_BUFFER_END_HI else page + 1
+    upper = r & 0xFF >= 0x80
+    state = {
+        h.READ_PTR_LO_ADDR: r & 0xFF,
+        h.READ_PTR_HI_ADDR: page,
+        h.NMI_HALF_BRANCH_ADDR: h.OP_BMI if upper else h.OP_BPL,
+        h.NMI_NEXT_PAGE_ADDR: following if upper else page,
+        **dict.fromkeys(h.COPY_SRC_HI_ADDRS, following),
+        **dict.fromkeys(h.COPY_DST_HI_ADDRS, page),
+    }
+    assert state.keys() == h.NMI_ROUTINE_STATE_ADDRS
+    routine = bytearray(h.NMI_ROUTINE)
+    for addr, value in state.items():
+        routine[addr - h.NMI_ROUTINE_ADDR] = value
+    return bytes(routine)
+
+
 def run_irq_handler(
     handler: bytes,
     *,

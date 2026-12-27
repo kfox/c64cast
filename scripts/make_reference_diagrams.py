@@ -825,7 +825,7 @@ _MEMORY: list[tuple[str, str, list[_Region]]] = [
     ),
 ]
 
-# A 32-byte interrupt handler is a twentieth of a pixel at 600px to the bank,
+# An 81-byte interrupt handler is an eighth of a pixel at 600px to the bank,
 # so every region gets a floor. The caption says the map is schematic.
 MIN_REGION = 22.0
 

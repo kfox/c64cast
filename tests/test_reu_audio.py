@@ -16,6 +16,7 @@ from _fakes import (
     FakeAPI,
     lose_writes_to,
     new_streamer,
+    nmi_routine_at,
     run_irq_handler,
     written_addresses,
 )
@@ -25,6 +26,8 @@ from c64cast.audio.audio import AudioStreamer, PumpInstallError
 from c64cast.audio.audio_handlers import (
     NMI_ROUTINE,
     NMI_ROUTINE_ADDR,
+    NMI_ROUTINE_STATE_ADDRS,
+    NMI_STORE_ADDR,
     READ_PTR_HI_ADDR,
     READ_PTR_LO_ADDR,
     REU_AUDIO_SRC_TRACKER_ADDR,
@@ -121,14 +124,13 @@ class NmiRoutineTest(unittest.TestCase):
     first sample that does not cross a page."""
 
     def _run(self, r: int, sample: int = 0x0B):
-        seed = {READ_PTR_LO_ADDR: r & 0xFF, READ_PTR_HI_ADDR: r >> 8, r: sample}
-        return run_irq_handler(NMI_ROUTINE, addr=NMI_ROUTINE_ADDR, seed=seed, rti=True)
+        return run_irq_handler(nmi_routine_at(r), addr=NMI_ROUTINE_ADDR, seed={r: sample}, rti=True)
 
     def _r(self, run) -> int:
         ram = run.memory.ram
         return ram[READ_PTR_LO_ADDR] | (ram[READ_PTR_HI_ADDR] << 8)
 
-    def _assert_clean_return(self, run) -> None:
+    def _assert_clean_return(self, run, *, copied_to: int | None = None) -> None:
         from c64cast.hw.c64 import CIA2
 
         self.assertEqual(
@@ -140,8 +142,9 @@ class NmiRoutineTest(unittest.TestCase):
         self.assertTrue(run.memory.access[CIA2.ICR], "the NMI must be acked at $DD0D")
         self.assertLessEqual(
             written_addresses(run),
-            {0xD418, READ_PTR_LO_ADDR, READ_PTR_HI_ADDR, 0x01FC},
-            "the routine stores only the sample, its own read pointer and its PHA",
+            {0xD418, 0x01FC, *NMI_ROUTINE_STATE_ADDRS}
+            | (set() if copied_to is None else {copied_to, copied_to + 1}),
+            "the routine stores only the sample, its own state, its PHA and the page-start copies",
         )
 
     def test_bring_up_uploads_the_routine_these_tests_run(self):
@@ -162,11 +165,127 @@ class NmiRoutineTest(unittest.TestCase):
         self.assertEqual(self._r(run), r + 1)
         self._assert_clean_return(run)
 
+    def test_halfway_through_a_page_it_copies_the_next_pages_first_samples(self):
+        for page, following in (
+            (RING_BUFFER_HI + 3, RING_BUFFER_HI + 4),
+            (RING_BUFFER_END_HI - 1, RING_BUFFER_HI),
+        ):
+            with self.subTest(page=f"${page:02X}"):
+                run = run_irq_handler(
+                    nmi_routine_at((page << 8) | 0x7F),
+                    addr=NMI_ROUTINE_ADDR,
+                    seed={following << 8: 0x05, (following << 8) + 1: 0x09},
+                    rti=True,
+                )
+                self.assertEqual(self._r(run), (page << 8) | 0x80)
+                ram = run.memory.ram
+                self.assertEqual([ram[page << 8], ram[(page << 8) + 1]], [0x05, 0x09])
+                self._assert_clean_return(run, copied_to=page << 8)
+
     def test_r_wraps_from_the_last_ring_byte_to_the_first(self):
         run = self._run(RING_BUFFER_END - 1, sample=0x0E)
         self.assertEqual(run.memory.ram[0xD418], 0x0E)
         self.assertEqual(self._r(run), RING_BUFFER_ADDR)
         self._assert_clean_return(run)
+
+
+class NestedNmiTest(unittest.TestCase):
+    """The CPU takes a second audio NMI between any two instructions of the
+    first, and a host DMA halt inside the routine makes that common. Every
+    sample must still play in stream order, whichever instruction the nested
+    NMIs land on.
+
+    Each ring byte carries the position in the stream it holds, followed
+    through the routine's own page-start copies."""
+
+    #: A nested NMI that lands before the outer one has advanced R replays its
+    #: sample, so each level of nesting may leave the order off by one.
+    DEPTH = 2
+    #: NMIs run after the nested ones return, enough to cross the next page.
+    FOLLOWING = 4
+
+    def _stream_from(self, r: int) -> dict[int, int]:
+        start = r - RING_BUFFER_ADDR
+        stream = {
+            RING_BUFFER_ADDR + i: (i - start) % RING_BUFFER_SIZE for i in range(RING_BUFFER_SIZE)
+        }
+        if r & 0xFF >= 0x80:
+            following = RING_BUFFER_ADDR + ((start | 0xFF) + 1) % RING_BUFFER_SIZE
+            for i in range(2):
+                stream[(r & 0xFF00) + i] = stream[following + i]
+        return stream
+
+    def _play(self, r: int, nest_at: tuple[int, ...]) -> tuple[list[int], list[int], bytes]:
+        """Run NMIs from R = ``r``, with one nested ``nest_at[0]`` instructions
+        into the first, one ``nest_at[1]`` instructions into that, and so on.
+        Returns the stream positions played, the instruction count of the
+        first NMI at each depth, and the routine afterwards."""
+        from py65.devices.mpu6502 import MPU
+
+        routine = nmi_routine_at(r)
+        ram = [0] * 0x10000
+        ram[NMI_ROUTINE_ADDR : NMI_ROUTINE_ADDR + len(routine)] = routine
+        mpu = MPU(memory=ram)
+        stream = self._stream_from(r)
+        played: list[int] = []
+        lengths: list[int] = []
+
+        def nmi(depth: int) -> None:
+            back = mpu.pc
+            for b in (back >> 8, back & 0xFF, mpu.p):
+                mpu.stPush(b)
+            mpu.pc = NMI_ROUTINE_ADDR
+            loaded = -1
+            count = 0
+            while True:
+                if depth < len(nest_at) and count == nest_at[depth]:
+                    nmi(depth + 1)
+                op = ram[mpu.pc]
+                target = ram[mpu.pc + 1] | (ram[mpu.pc + 2] << 8)
+                if op == 0xAD:
+                    loaded = stream.get(target, -1)
+                elif op == 0x8D and target == NMI_STORE_ADDR:
+                    played.append(loaded)
+                elif op == 0x8D and target in stream:
+                    stream[target] = loaded
+                mpu.step()
+                count += 1
+                if op == 0x40:
+                    break
+            if len(lengths) <= len(nest_at):
+                lengths.append(count)
+
+        nmi(0)
+        for _ in range(self.FOLLOWING):
+            nmi(len(nest_at))
+        return played, lengths, bytes(ram[NMI_ROUTINE_ADDR : NMI_ROUTINE_ADDR + len(routine)])
+
+    def _instructions(self, r: int) -> int:
+        return self._play(r, ())[1][0]
+
+    def _assert_in_order(self, r: int, nest_at: tuple[int, ...]) -> None:
+        played, _, routine = self._play(r, nest_at)
+        where = f"R=${r:04X}, nested after instructions {nest_at}"
+        for i, position in enumerate(played):
+            self.assertLessEqual(abs(position - i), self.DEPTH, f"{where}: played {played}")
+        end = RING_BUFFER_ADDR + (r - RING_BUFFER_ADDR + len(played)) % RING_BUFFER_SIZE
+        self.assertEqual(routine, nmi_routine_at(end), f"{where}: the routine's state afterwards")
+
+    def _starts(self) -> list[int]:
+        pages = (RING_BUFFER_HI + 0x0F, RING_BUFFER_END_HI - 1)
+        return [(p << 8) | lo for p in pages for lo in (0x10, 0x7D, 0x7E, 0x7F, 0xFD, 0xFE, 0xFF)]
+
+    def test_one_nested_nmi_at_any_instruction(self):
+        for r in self._starts():
+            for first in range(1, self._instructions(r)):
+                self._assert_in_order(r, (first,))
+
+    def test_two_nested_nmis_at_any_instructions(self):
+        for r in self._starts():
+            for first in range(1, self._instructions(r)):
+                nested = self._play(r, (first,))[1][0]
+                for second in range(1, nested):
+                    self._assert_in_order(r, (first, second))
 
 
 class ReuPumpChunkSizeOverrideTest(unittest.TestCase):

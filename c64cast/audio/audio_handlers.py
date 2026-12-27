@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from c64cast.hw.c64 import NMI_SAFE_MIN_PERIOD_CYCLES, REU, halt_quantum_bytes
+from c64cast.hw.c64 import CIA2, NMI_SAFE_MIN_PERIOD_CYCLES, REU, halt_quantum_bytes
 
 # Where the NMI routine lives in C64 RAM ($C000-$C01F is big_text's).
 NMI_ROUTINE_ADDR = 0xC020
@@ -33,15 +33,28 @@ RING_BUFFER_HI = RING_BUFFER_ADDR >> 8
 RING_BUFFER_END_HI = RING_BUFFER_END >> 8
 
 # The NMI read pointer R is the routine's own LDA operand (offsets 5/6), which
-# the routine increments in place. The host reads it for the servo and both
+# the routine advances in place. The host reads it for the servo and both
 # governed pumps read its HI byte on-chip; nothing else writes it.
 READ_PTR_LO_ADDR = NMI_ROUTINE_ADDR + 5  # $C025
 READ_PTR_HI_ADDR = NMI_ROUTINE_ADDR + 6  # $C026
 
-# $D418 DAC NMI routine at NMI_ROUTINE_ADDR (32 bytes), assembled here against
+# $D418 DAC NMI routine at NMI_ROUTINE_ADDR (81 bytes), assembled here against
 # the addresses above: the self-modifying operands come from READ_PTR_* and the
 # ring bounds from RING_BUFFER_*, so moving either is a one-line change and the
 # bytes uploaded are exactly these. Saves/restores only A; X and Y are untouched.
+#
+# The CPU takes a nested NMI between any two instructions, and R's two bytes
+# cannot change together. A nested NMI between INC R lo and STA R hi reads the
+# first bytes of the page R is leaving, so halfway through each page the routine
+# copies the next page's first two samples over this page's, which have already
+# played. The branch at $C02D holds which half R is in: BPL in the lower, BMI in
+# the upper, so it falls through once at $80 and once at $00.
+#
+# Both slow paths change the branch before their longer work, so that an NMI
+# nested in that work takes the fast path: with the branch changed last, every
+# nested NMI took the slow path too, and the nesting never unwound. An NMI that
+# nests before the change repeats the path, so a value either path reads must
+# not be one that same path changes.
 #
 # Disassembly at $C020 (fast path = 41 cycles; the NMI period is latch+1 cycles,
 # 128 at NTSC 8 kHz, 85 at NTSC 12 kHz (the default), 80 at the safe
@@ -51,71 +64,113 @@ READ_PTR_HI_ADDR = NMI_ROUTINE_ADDR + 6  # $C026
 #   $C024: AD 00 40     LDA $4000            ; read sample (operand = R)
 #   $C027: 8D 18 D4     STA $D418            ; write to SID master volume
 #   $C02A: EE 25 C0     INC $C025            ; advance R LO
-#   $C02D: D0 0F        BNE $C03E            ; skip HI bump if no wrap
-#   $C02F: EE 26 C0     INC $C026            ; advance R HI
-#   $C032: AD 26 C0     LDA $C026            ; load HI for end-of-ring check
-#   $C035: C9 60        CMP #$60             ; RING_BUFFER_END_HI
-#   $C037: D0 05        BNE $C03E            ; not at end → done
-#   $C039: A9 40        LDA #$40             ; RING_BUFFER_HI
-#   $C03B: 8D 26 C0     STA $C026            ; restore R HI
-#   $C03E: 68           PLA                  ; restore A
-#   $C03F: 40           RTI
+#   $C02D: 10 27        BPL $C056            ; same half of the page → done
+#   $C02F: AD 25 C0     LDA $C025            ; a nested NMI may have moved R LO,
+#   $C032: 30 24        BMI $C058            ;   so the INC's flags can be stale
+#   $C034: A9 41        LDA #$41             ; the next page (operand = its HI)
+#   $C036: 8D 26 C0     STA $C026            ; advance R HI
+#   $C039: A9 10        LDA #$10             ; BPL
+#   $C03B: 8D 2D C0     STA $C02D
+#   $C03E: AD 35 C0     LDA $C035            ; R HI, the page to copy to
+#   $C041: 8D 68 C0     STA $C068
+#   $C044: 8D 6E C0     STA $C06E
+#   $C047: C9 5F        CMP #$5F             ; the ring's last page: carry set
+#   $C049: 90 02        BCC $C04D
+#   $C04B: A9 3E        LDA #$3E             ; + 1 + carry = RING_BUFFER_HI
+#   $C04D: D8           CLD                  ; the NMI can land in decimal mode
+#   $C04E: 69 01        ADC #$01
+#   $C050: 8D 65 C0     STA $C065            ; the page to copy from
+#   $C053: 8D 6B C0     STA $C06B
+#   $C056: 68           PLA                  ; restore A
+#   $C057: 40           RTI
+#   $C058: A9 30        LDA #$30             ; BMI
+#   $C05A: 8D 2D C0     STA $C02D
+#   $C05D: AD 65 C0     LDA $C065
+#   $C060: 8D 35 C0     STA $C035            ; the page R goes to at $00
+#   $C063: AD 00 41     LDA $4100
+#   $C066: 8D 00 40     STA $4000
+#   $C069: AD 01 41     LDA $4101
+#   $C06C: 8D 01 40     STA $4001
+#   $C06F: 68           PLA
+#   $C070: 40           RTI
 #
 # With a badline (40 stolen cycles) the handler can take 81 cycles: 4 cycles
 # short of the NTSC 12 kHz period, and 1 past the 80-cycle floor the timer may
 # still arm. That floor rests on the measured latest $D418 store
 # (c64.NMI_STORE_WORST_CYCLES), not on this worst-case sum. Its upload
 # and its execution are pinned by tests/test_reu_audio.py's NmiRoutineTest.
-NMI_ROUTINE = bytes(
+NMI_STORE_ADDR = 0xD418
+OP_BPL = 0x10
+OP_BMI = 0x30
+NMI_HALF_BRANCH_ADDR = NMI_ROUTINE_ADDR + 13  # $C02D
+NMI_NEXT_PAGE_ADDR = NMI_ROUTINE_ADDR + 21  # $C035
+COPY_SRC_HI_ADDRS = (NMI_ROUTINE_ADDR + 69, NMI_ROUTINE_ADDR + 75)
+COPY_DST_HI_ADDRS = (NMI_ROUTINE_ADDR + 72, NMI_ROUTINE_ADDR + 78)
+# Every byte the routine changes in itself while it plays.
+NMI_ROUTINE_STATE_ADDRS = frozenset(
+    {
+        READ_PTR_LO_ADDR,
+        READ_PTR_HI_ADDR,
+        NMI_HALF_BRANCH_ADDR,
+        NMI_NEXT_PAGE_ADDR,
+        *COPY_SRC_HI_ADDRS,
+        *COPY_DST_HI_ADDRS,
+    }
+)
+
+
+def _abs(opcode: int, addr: int) -> bytes:
+    """One absolute-addressed 6502 instruction."""
+    return bytes([opcode, addr & 0xFF, addr >> 8])
+
+
+_LDA, _STA, _INC = 0xAD, 0x8D, 0xEE
+NMI_ROUTINE = b"".join(
     [
-        0x48,  # PHA
-        0xAD,
-        0x0D,
-        0xDD,  # LDA $DD0D     ; ack NMI
-        0xAD,
-        RING_BUFFER_ADDR & 0xFF,
-        RING_BUFFER_HI,  # LDA R         ; read sample
-        0x8D,
-        0x18,
-        0xD4,  # STA $D418
-        0xEE,
-        READ_PTR_LO_ADDR & 0xFF,
-        READ_PTR_LO_ADDR >> 8,  # INC R LO
-        0xD0,
-        0x0F,  # BNE +15 → PLA
-        0xEE,
-        READ_PTR_HI_ADDR & 0xFF,
-        READ_PTR_HI_ADDR >> 8,  # INC R HI
-        0xAD,
-        READ_PTR_HI_ADDR & 0xFF,
-        READ_PTR_HI_ADDR >> 8,  # LDA R HI
-        0xC9,
-        RING_BUFFER_END_HI,  # CMP #end_hi
-        0xD0,
-        0x05,  # BNE +5 → PLA
-        0xA9,
-        RING_BUFFER_HI,  # LDA #start_hi
-        0x8D,
-        READ_PTR_HI_ADDR & 0xFF,
-        READ_PTR_HI_ADDR >> 8,  # STA R HI
-        0x68,  # PLA
-        0x40,  # RTI
+        bytes([0x48]),
+        _abs(_LDA, CIA2.ICR),
+        _abs(_LDA, RING_BUFFER_ADDR),
+        _abs(_STA, NMI_STORE_ADDR),
+        _abs(_INC, READ_PTR_LO_ADDR),
+        bytes([OP_BPL, 0x27]),
+        _abs(_LDA, READ_PTR_LO_ADDR),
+        bytes([OP_BMI, 0x24]),
+        bytes([0xA9, RING_BUFFER_HI + 1]),
+        _abs(_STA, READ_PTR_HI_ADDR),
+        bytes([0xA9, OP_BPL]),
+        _abs(_STA, NMI_HALF_BRANCH_ADDR),
+        _abs(_LDA, NMI_NEXT_PAGE_ADDR),
+        *(_abs(_STA, addr) for addr in COPY_DST_HI_ADDRS),
+        bytes([0xC9, RING_BUFFER_END_HI - 1, 0x90, 0x02, 0xA9, RING_BUFFER_HI - 2]),
+        bytes([0xD8, 0x69, 0x01]),
+        *(_abs(_STA, addr) for addr in COPY_SRC_HI_ADDRS),
+        bytes([0x68, 0x40]),
+        bytes([0xA9, OP_BMI]),
+        _abs(_STA, NMI_HALF_BRANCH_ADDR),
+        _abs(_LDA, COPY_SRC_HI_ADDRS[0]),
+        _abs(_STA, NMI_NEXT_PAGE_ADDR),
+        _abs(_LDA, RING_BUFFER_ADDR + 0x100),
+        _abs(_STA, RING_BUFFER_ADDR),
+        _abs(_LDA, RING_BUFFER_ADDR + 0x101),
+        _abs(_STA, RING_BUFFER_ADDR + 1),
+        bytes([0x68, 0x40]),
     ]
 )
-assert len(NMI_ROUTINE) == 32, "NMI_ROUTINE length changed — both BNEs must still land on PLA"
+assert len(NMI_ROUTINE) == 81, (
+    "NMI_ROUTINE length changed — its self-modified addresses move with it"
+)
 assert NMI_ROUTINE[4] == 0xAD and NMI_ROUTINE_ADDR + 5 == READ_PTR_LO_ADDR, (
     "READ_PTR_* must name the routine's LDA operand"
 )
 
-# A halt that starts right after the store still has INC, BNE, PLA and RTI to
+# A halt that starts right after the store still has INC, BPL, PLA and RTI to
 # wait for, so what bounds nesting is the average: the handler, the halt and
 # whatever else the period holds must fit in it, or each NMI is taken inside
 # the last and the stack grows until it wraps. The cycles spent finishing the
 # interrupted instruction are the main program's, not the handler's.
-NMI_STORE_ADDR = 0xD418
 NMI_SEQUENCE_CYCLES = 7
 KERNAL_NMI_HOP_CYCLES = 2 + 5  # $FE43: SEI, JMP ($0318)
-# PHA, LDA, LDA, STA, INC, taken BNE, PLA, RTI
+# PHA, LDA, LDA, STA, INC, taken BPL or BMI, PLA, RTI
 NMI_FAST_PATH_CYCLES = 3 + 4 + 4 + 4 + 6 + 3 + 4 + 6
 NMI_HANDLER_CYCLES = NMI_SEQUENCE_CYCLES + KERNAL_NMI_HOP_CYCLES + NMI_FAST_PATH_CYCLES
 assert NMI_ROUTINE[7:10] == bytes([0x8D, NMI_STORE_ADDR & 0xFF, NMI_STORE_ADDR >> 8])
