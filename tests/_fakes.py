@@ -21,7 +21,7 @@ import threading
 import time
 import unittest
 from collections import deque
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from typing import Any
 from unittest import mock
 
@@ -501,6 +501,18 @@ def make_psid(
     )
     header[0x76:0x78] = flags.to_bytes(2, "big")
     return bytes(header) + bytes(payload)
+
+
+def make_websid(extra_sids: Sequence[int], *, terminated: bool = True, **psid_fields: Any) -> bytes:
+    """A `make_psid` tune under the unofficial websid header (version $4E),
+    whose `extra_sids` words, `(address byte << 8) | flags`, run from $7A to the
+    payload."""
+    psid = make_psid(**psid_fields)
+    words = [*extra_sids, 0] if terminated else extra_sids
+    header = bytearray(psid[:0x7A]) + b"".join(word.to_bytes(2, "big") for word in words)
+    header[4:6] = (0x4E).to_bytes(2, "big")
+    header[6:8] = len(header).to_bytes(2, "big")
+    return bytes(header) + psid[124:]
 
 
 def fake_system_stack(name: str, scenes: list | None = None):

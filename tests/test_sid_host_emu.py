@@ -20,7 +20,7 @@ import unittest
 from typing import cast
 from unittest.mock import patch
 
-from _fakes import FrozenClock, quiet_logging
+from _fakes import FrozenClock, make_websid, quiet_logging
 
 from c64cast.hw.c64 import cpu_clock
 from c64cast.sid.sid_host_emu import (
@@ -1399,6 +1399,123 @@ class HeaderSidModelsTest(unittest.TestCase):
         h = parse_sid_header(_sid_with_extra_addrs(version=2, flags=2 << 4))  # model1=8580
         self.assertEqual(h.sid_addresses, (0xD400,))
         self.assertEqual(h.sid_models, ("8580",))
+
+
+class WebsidHeaderTest(unittest.TestCase):
+    """parse_sid_header on the unofficial websid header (version $4E)."""
+
+    _RIGHT = 0x40
+    _6581 = 0x10
+    _8580 = 0x20
+
+    def _assert_chips(self, sid: bytes, *chips: tuple[int, str | None]) -> None:
+        h = parse_sid_header(sid)
+        self.assertEqual(tuple(zip(h.sid_addresses, h.sid_models, strict=True)), chips)
+
+    def test_second_sid_flags_do_not_declare_a_third_sid(self):
+        # Read as v4's thirdSIDAddress, $50 is $D500 and $60 is $D600.
+        for flags, model in (
+            (self._RIGHT | self._6581, "6581"),
+            (self._RIGHT | self._8580, "8580"),
+        ):
+            with self.subTest(flags=flags):
+                self._assert_chips(
+                    make_websid([0x4200 | flags], model="8580"),
+                    (0xD400, "8580"),
+                    (0xD420, model),
+                )
+
+    def test_four_sids_each_keep_their_own_model(self):
+        self._assert_chips(
+            make_websid(
+                [0x4200 | self._RIGHT | self._6581, 0x4400 | self._8580, 0x4600 | 0x30],
+                model="8580",
+            ),
+            (0xD400, "8580"),
+            (0xD420, "6581"),
+            (0xD440, "8580"),
+            (0xD460, "6581+8580"),
+        )
+
+    def test_a_sid_without_a_model_takes_the_first_sids(self):
+        self._assert_chips(
+            make_websid([0x4200 | self._RIGHT, 0x4400 | self._6581, 0x4600], model="8580"),
+            (0xD400, "8580"),
+            (0xD420, "8580"),
+            (0xD440, "6581"),
+            (0xD460, "8580"),
+        )
+
+    def test_a_refused_entry_takes_its_model_with_it(self):
+        refused = {
+            0x00: "no address, but flags, so not the terminator",
+            0x43: "odd",
+            0xC0: "$DC00, CIA #1",
+            0xF0: "$DF00, the REU's command registers",
+            0x42: "already declared",
+        }
+        for addr_byte, why in refused.items():
+            with self.subTest(addr_byte=addr_byte, why=why):
+                self._assert_chips(
+                    make_websid(
+                        [0x4200 | self._6581, addr_byte << 8 | self._8580, 0x4400 | self._6581],
+                        model="8580",
+                    ),
+                    (0xD400, "8580"),
+                    (0xD420, "6581"),
+                    (0xD440, "6581"),
+                )
+
+    def test_nothing_after_the_terminator_is_read(self):
+        self._assert_chips(
+            make_websid([0x4200 | self._6581, 0, 0x4400 | self._6581]),
+            (0xD400, "?"),
+            (0xD420, "6581"),
+        )
+
+    def test_an_unterminated_list_ends_where_the_payload_starts(self):
+        payload_naming_d440 = (0x44, self._6581, 0x60)
+        self._assert_chips(
+            make_websid([0x4200 | self._6581], terminated=False, payload=payload_naming_d440),
+            (0xD400, "?"),
+            (0xD420, "6581"),
+        )
+
+    def test_a_truncated_file_yields_the_entries_it_still_has(self):
+        sid = make_websid([0x4200 | self._6581, 0x4400 | self._6581])
+        only_d400 = ((0xD400, "?"),)
+        through_d420 = (*only_d400, (0xD420, "6581"))
+        for length, chips in (
+            (0x7A, only_d400),
+            (0x7B, only_d400),
+            (0x7C, through_d420),
+            (0x7D, through_d420),
+        ):
+            with self.subTest(length=length):
+                self._assert_chips(sid[:length], *chips)
+
+    def test_a_long_list_stops_at_eight_sids(self):
+        sid = make_websid([addr_byte << 8 for addr_byte in range(0x42, 0x60, 2)])
+        eight = tuple(range(0xD400, 0xD500, 0x20))
+        self.assertEqual(parse_sid_header(sid).sid_addresses, eight)
+        self.assertEqual(detect_sid_addresses("tune.sid", sid), eight)
+
+    def test_the_tune_runs_from_the_data_offset_past_a_long_list(self):
+        lda_sta_d464_rts = (0xA9, 0x5A, 0x8D, 0x64, 0xD4, 0x60)
+        sid = make_websid([0x4200, 0x4400, 0x4600], payload=(0x60, *lda_sta_d464_rts))
+        emu = SidHostEmu(sid)
+        emu.tick_play()
+        self.assertEqual(emu.regs(3)[4], 0x5A)
+
+
+class UnassignedVersionTest(unittest.TestCase):
+    def test_other_versions_above_4_read_as_v4(self):
+        for version in (5, 0x4D, 0x4F, 0xFFFF):
+            with self.subTest(version=version):
+                h = parse_sid_header(
+                    _sid_with_extra_addrs(version=version, second=0x42, third=0x50)
+                )
+                self.assertEqual(h.sid_addresses, (0xD400, 0xD420, 0xD500))
 
 
 class DetectSidAddressesTest(unittest.TestCase):
