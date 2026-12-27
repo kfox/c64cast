@@ -661,6 +661,32 @@ class CoprocessorTest(unittest.TestCase):
         self.assertEqual(bus.vram[0x0200:0x0203], b"\xa9\x01\x60")
         self.assertEqual([found.read_vram(0x0200 + i) for i in range(3)], [0xA9, 0x01, 0x60])
 
+    def test_a_read_is_not_offset_by_a_count_left_in_the_index_registers(self):
+        bus, found = self.found()
+        found.stage_palette([0] * kawari.PALETTE_CHANNELS, stop=lambda: False)
+        found.drop_palette()
+        self.assertEqual(bus.dma_count, kawari.PALETTE_BYTES)
+        bus.vram[0x0200] = 0xA5
+        self.assertEqual(found.read_vram(0x0200), 0xA5)
+
+    def test_an_unanswered_read_is_none(self):
+        bus, found = self.found()
+        answer = bus.read_memory
+
+        def unanswered(address: int, length: int) -> bytes | None:
+            return None if address == kawari.VIDEO_MEM_1_VAL else answer(address, length)
+
+        with mock.patch.object(bus, "read_memory", unanswered):
+            self.assertIsNone(found.read_vram(0x0200))
+        self.assertFalse(bus.active)
+
+    def test_a_kawari_that_will_not_activate_fails_every_operation(self):
+        bus, found = self.found()
+        bus.stock = True
+        self.assertIsNone(found.read_vram(0x0200))
+        self.assertFalse(found.start_coprocessor(0x0200))
+        self.assertFalse(found.stop_coprocessor())
+
     def test_a_load_the_link_lost_copies_nothing(self):
         bus, found = self.found()
         found.enter_hires(kawari.HIRES_160X200, 1)

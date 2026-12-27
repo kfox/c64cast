@@ -460,6 +460,8 @@ class Kawari:
                 return None
             try:
                 _write_flags(bus, 0)
+                # Port A's index, as in `stage_palette`.
+                _write_word(bus, DMA_COUNT, 0)
                 _write_word(bus, VIDEO_MEM_1_ADDR, address)
                 bus.flush()
                 data = bus.read_memory(VIDEO_MEM_1_VAL, 1)
