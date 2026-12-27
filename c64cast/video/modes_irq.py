@@ -403,7 +403,7 @@ _RASTER_GATE_LIMIT = _RASTER_GATE_BIAS + RASTER_COMMIT_LAST_SAFE_LINE + 1  # $2F
 assert _RASTER_GATE_LIMIT <= 0xFF
 
 # The last raster line a page flip's commit may start on. A cued Kawari
-# palette copy starts 24 cycles after its flip and colors the picture's first
+# palette copy starts up to 30 cycles after its flip and colors the picture's first
 # line too, and under the flip's worst case a commit read on line 40 started
 # it on line 51. The worst case is computed from these bytes in
 # tests/test_commit_window.py.
