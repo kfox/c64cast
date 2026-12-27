@@ -1049,7 +1049,9 @@ picture tears at the full system rate.
 Defaults (all overridable with an explicit `target_fps`):
 
 * **Bitmap + digitized audio → 20 fps** (both NTSC and PAL). The aggressive
-  cap that keeps the combined DMA load under the bus-halt ceiling.
+  cap that keeps the combined DMA load under the bus-halt ceiling. A `video` in
+  a Kawari mode takes the half rate below instead: its pushes already
+  wait for the machine, which leaves the audio its share of the link.
 * **Always-fresh source + digitized audio → 20 fps in *any* mode**, char modes
   included. `generative` and live `webcam` render a new frame every tick, so
   unlike `video` they have nothing to dedup: a char mode still rewrites the

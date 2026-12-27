@@ -67,11 +67,19 @@ OVERLAY_AMPLITUDE = 0xC0  # 16 chroma amplitudes, 4 bits
 OVERLAY_COMPOSITE_END = 0xD0
 OVERLAY_VERSION = 0x83
 OVERLAY_CAP_LO = 0x87
+OVERLAY_CAP_HI = 0x88
 OVERLAY_VARIANT = 0x90
+OVERLAY_COPROCESSOR_START = 0x20  # lo then hi
+OVERLAY_COPROCESSOR_CONTROL = 0x22
+OVERLAY_COPROCESSOR_SPEED = 0x2B
 VARIANT_BYTES = 16
 CAP_COMPOSITE = 0x04
 CAP_CONFIG_RGB = 0x08
 CAP_HIRES = 0x80
+CAP_HI_COPROCESSOR = 0x01
+COPROCESSOR_IN_RESET = 0x01
+COPROCESSOR_RUNNING = 0x00
+COPROCESSOR_FULL_SPEED = 0
 HIRES_ENABLE = 0x10
 # Modes 010 and 100 in bits 7-5. Bit 3 would bring back the legacy modes' badlines,
 # which only take bus cycles from the DRAM copies.
@@ -185,6 +193,7 @@ class KawariInfo:
     palette_spare: tuple[int, ...]
     composite: tuple[int, ...] | None = None
     between: tuple[int, ...] = ()
+    cap_hi: int = 0
 
     @property
     def configurable_rgb(self) -> bool:
@@ -193,6 +202,10 @@ class KawariInfo:
     @property
     def has_hires(self) -> bool:
         return bool(self.cap_lo & CAP_HIRES)
+
+    @property
+    def has_coprocessor(self) -> bool:
+        return bool(self.cap_hi & CAP_HI_COPROCESSOR)
 
 
 _VIC_BANKS = (
@@ -400,6 +413,13 @@ class Kawari:
             self._frames_held = nullcontext if hold is None else hold
             self._c64_copies = hold is not None
 
+    def flips_held_by(self, hold: Callable[[], AbstractContextManager[object]] | None) -> None:
+        """While a hires picture's flip IRQ reads video memory, `hold` keeps
+        it off the registers for each palette operation; None once it no
+        longer does."""
+        with self._lock:
+            self._frames_held = nullcontext if hold is None else hold
+
     @contextmanager
     def frame_copies(self) -> Iterator[None]:
         """Keep every other user off the registers while a hires frame's
@@ -423,6 +443,66 @@ class Kawari:
                 return _wait_for_dma(bus)
             finally:
                 self._release()
+
+    def load_vram(self, dest: int, data: bytes, staged_at: int) -> bool:
+        """Put `data` in video memory at `dest` by way of C64 RAM at
+        `staged_at`, which must lie within one VIC bank. Only while a hires
+        picture shows, since the copy selects that bank. False when the C64
+        RAM does not read back as `data` or the copy did not finish."""
+        bus = self._bus
+        with self._lock:
+            bus.write_memory(f"{staged_at:04X}", data.hex())
+            bus.flush()
+            if bus.read_memory(staged_at, len(data)) != data:
+                return False
+            for address, value in dram_copy_spans(staged_at, dest, len(data)):
+                bus.write_memory(f"{address:04X}", value.hex())
+            return _wait_for_dma(bus)
+
+    def read_vram(self, address: int) -> int | None:
+        """One byte of video memory, or None when the read went unanswered."""
+        bus = self._bus
+        with self._lock:
+            if not _activate(bus):
+                return None
+            try:
+                _write_flags(bus, 0)
+                # Port A's index, as in `stage_palette`.
+                _write_word(bus, DMA_COUNT, 0)
+                _write_word(bus, VIDEO_MEM_1_ADDR, address)
+                bus.flush()
+                data = bus.read_memory(VIDEO_MEM_1_VAL, 1)
+            finally:
+                self._release()
+        return data[0] if data else None
+
+    def start_coprocessor(self, address: int) -> bool:
+        """Run the 6502 co-processor from video memory `address`, from its
+        reset. False when the Kawari would not activate."""
+        return self._set_coprocessor(
+            (OVERLAY_COPROCESSOR_CONTROL, COPROCESSOR_IN_RESET),
+            (OVERLAY_COPROCESSOR_START, address & 0xFF),
+            (OVERLAY_COPROCESSOR_START + 1, address >> 8),
+            (OVERLAY_COPROCESSOR_SPEED, COPROCESSOR_FULL_SPEED),
+            (OVERLAY_COPROCESSOR_CONTROL, COPROCESSOR_RUNNING),
+        )
+
+    def stop_coprocessor(self) -> bool:
+        """Hold the co-processor in reset, which a C64 reset does not do."""
+        return self._set_coprocessor((OVERLAY_COPROCESSOR_CONTROL, COPROCESSOR_IN_RESET))
+
+    def _set_coprocessor(self, *registers: tuple[int, int]) -> bool:
+        bus = self._bus
+        with self._lock:
+            if not _activate(bus):
+                return False
+            try:
+                _write_flags(bus, FLAGS_OVERLAY)
+                for offset, value in registers:
+                    _write_overlay(bus, offset, value)
+            finally:
+                self._release()
+        return True
 
     def _release(self) -> None:
         if self._hires:
@@ -526,7 +606,8 @@ def probe(bus: KawariBus) -> Kawari | None:
     """The run's `Kawari` when the C64's VIC is one that answers, else None.
 
     A hires mode an earlier run or program left on survives a C64 reset, and
-    nothing c64cast draws shows through one, so it is turned off here. The
+    nothing c64cast draws shows through one, so it is turned off here. So does
+    a co-processor program, which could go on writing to video memory. The
     extra registers are locked again before returning, and nothing is written
     with the persist flag, so the Kawari's saved settings are untouched.
     """
@@ -536,6 +617,8 @@ def probe(bus: KawariBus) -> Kawari | None:
     try:
         info = _read_info(bus)
         if info is not None:
+            if info.has_coprocessor:
+                _write_overlay(bus, OVERLAY_COPROCESSOR_CONTROL, COPROCESSOR_IN_RESET)
             _clear_hires(bus)
     finally:
         _deactivate(bus)
@@ -552,8 +635,9 @@ def _read_info(bus: MemoryBus) -> KawariInfo | None:
     spare = [_overlay_byte(bus, offset) for offset in _SPARE_OFFSETS]
     version = [_overlay_byte(bus, OVERLAY_VERSION + i) for i in range(2)]
     cap_lo = _overlay_byte(bus, OVERLAY_CAP_LO)
+    cap_hi = _overlay_byte(bus, OVERLAY_CAP_HI)
     variant = [_overlay_byte(bus, OVERLAY_VARIANT + i) for i in range(VARIANT_BYTES)]
-    answers = [*channels, *spare, *version, cap_lo, *variant]
+    answers = [*channels, *spare, *version, cap_lo, cap_hi, *variant]
     if any(v is None for v in answers):
         log.debug("Kawari: an overlay byte went unanswered")
         return None
@@ -571,6 +655,7 @@ def _read_info(bus: MemoryBus) -> KawariInfo | None:
         palette_spare=tuple(v for v in spare if v is not None),
         composite=None if composite is None else composite[0],
         between=() if composite is None else composite[1],
+        cap_hi=cap_hi or 0,
     )
 
 

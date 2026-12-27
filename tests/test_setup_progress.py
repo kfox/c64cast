@@ -7,6 +7,7 @@ writes."""
 # pyright: reportArgumentType=false
 from __future__ import annotations
 
+import threading
 import time
 import unittest
 
@@ -143,10 +144,17 @@ class SegmentedProgressTest(unittest.TestCase):
         self.assertEqual(seen, [])
 
     def test_a_step_with_nothing_to_count_creeps_until_it_is_done(self):
-        model, seen = self._model([("open", 1.0), ("upload", 1.0)])
+        seen: list[float] = []
+        third_step = threading.Event()
+
+        def on_change(fraction: float) -> None:
+            seen.append(fraction)
+            if len(seen) == 3:
+                third_step.set()
+
+        model = sp.SegmentedProgress([("open", 1.0), ("upload", 1.0)], on_change)
         with model.creeping("open", expected_s=0.2):
-            time.sleep(0.45)
-        self.assertGreaterEqual(len(seen), 3)
+            self.assertTrue(third_step.wait(timeout=30))
         self.assertEqual(seen, sorted(seen))
         self.assertGreater(seen[-1], 0.3)
         self.assertLess(seen[-1], 0.5)

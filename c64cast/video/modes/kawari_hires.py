@@ -6,7 +6,6 @@ import logging
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
-from itertools import pairwise
 from typing import Any, ClassVar, NamedTuple
 
 import numpy as np
@@ -14,6 +13,7 @@ import numpy as np
 from c64cast.audio.sampler import SAMPLER_LINK_BUDGET
 from c64cast.hw.backend import C64Backend, HardwareProfile
 from c64cast.hw.c64 import VIC, cpu_clock, cycles_per_frame
+from c64cast.hw.delivery import write_confirmed
 from c64cast.hw.kawari import (
     DMA_COUNT,
     DMA_WAIT_S,
@@ -24,6 +24,7 @@ from c64cast.hw.kawari import (
 )
 from c64cast.hw.spans import Span, changed_spans
 from c64cast.video import frame_delta
+from c64cast.video.kawari_unpack import IN_PLACE_MARGIN, JOB_BYTES, Unpacker, pack
 from c64cast.video.modes_irq import (
     FRAME_TRACKER_ADDR,
     KAWARI_DELTA_OFF_ARMED,
@@ -32,6 +33,7 @@ from c64cast.video.modes_irq import (
     KAWARI_DELTA_WALKER_ADDR,
     KAWARI_HIRES_FLIP_IRQ_HANDLER,
     KAWARI_HIRES_TRACKER_LEN,
+    KAWARI_HIRES_TRACKER_OFF_HOLD,
     KAWARI_HIRES_TRACKER_OFF_READY,
     KAWARI_MAX_RUN_BYTES,
     KAWARI_REU_SLOTS_BYTES,
@@ -39,6 +41,7 @@ from c64cast.video.modes_irq import (
     install_bank_swap_irq,
     kawari_delta_code,
     kawari_delta_tracker,
+    kawari_hires_flip_irq,
     kawari_irq_budget_bytes,
     kawari_reu_base,
     kawari_reu_slot,
@@ -55,12 +58,17 @@ from .packed import PackedComposeBuffers, PackedPixelDisplayMode
 log = logging.getLogger(__name__)
 
 PART_BYTES = 8000
-# Where a frame's parts are staged, in turn: VIC bank 1 above the DAC audio
-# ring, and bank 3 under the KERNAL. The Kawari's copy reads C64 RAM through
-# the VIC's address path, so the char ROM would shadow $x1000 of banks 0 and 2.
-STAGING_ADDRS = (0x6000, 0xE000)
+# Where a frame's parts are staged, in turn: above the DAC audio ring, and where
+# the bitmap modes draw. The Kawari's copy reads C64 RAM through the VIC's
+# address path, so the char ROM would shadow $x1000 of banks 0 and 2, and a
+# TeensyROM+ loses some of the bytes it writes to RAM that has a ROM over it.
+STAGING_ADDRS = (0x6000, 0x2000)
 # How long copying a part takes, so it is not polled for before it can be done.
 PART_COPY_S = 0.0125
+_FLIP_HOLD_ADDR = FRAME_TRACKER_ADDR + KAWARI_HIRES_TRACKER_OFF_HOLD
+# How long a flip IRQ that began before its hold landed can still use the
+# Kawari's registers: under a tenth of this, audio NMIs included.
+FLIP_HOLD_SETTLE_S = 0.001
 _READY_ADDR = FRAME_TRACKER_ADDR + KAWARI_HIRES_TRACKER_OFF_READY
 # Display on, 25 rows, the kernal's text-mode default.
 _D011_TEXT = 0x1B
@@ -102,13 +110,26 @@ class FramePace(NamedTuple):
 
 
 class FramePart(NamedTuple):
-    """A stretch of a frame: the writes that stage it in C64 RAM at
-    `staged_at`, and the `count` bytes from `offset` that it fills."""
+    """A stretch of what a frame sends: the writes that stage it in C64 RAM
+    at `staged_at`, and the `count` bytes of video memory from `dest` that it
+    fills."""
 
     writes: list[Span]
     staged_at: int
-    offset: int
+    dest: int
     count: int
+
+
+class UnpackLayout(NamedTuple):
+    """Where a mode's frames unpack in video memory: the two values of $D038
+    the picture then flips between, where the job for each of those blocks
+    goes, with its payload right below it, and the program with the byte it
+    reports in. `in_place` when a payload lies over the end of its own target."""
+
+    blocks: tuple[int, int]
+    jobs: tuple[int, int]
+    done: int
+    in_place: bool
 
 
 class KawariHiresDisplayMode(PackedPixelDisplayMode):
@@ -119,16 +140,21 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
     sent again.
 
     Over a TeensyROM+ a frame crosses C64 RAM in parts of up to `PART_BYTES`,
-    and the host stages each part and waits on its copy. Over an Ultimate,
-    which cannot read the C64 while a picture plays, the host writes the runs
-    a frame changed into the REU (`frame_delta`), and the C64 copies and flips
-    them itself (`modes_irq.kawari_delta_code`)."""
+    and the host stages each part and waits on its copy. Where the Kawari has
+    a co-processor, what crosses is a payload that it unpacks into the block
+    (`kawari_unpack`). Over an Ultimate, which cannot read the C64 while a
+    picture plays, the host writes the runs a frame changed into the REU
+    (`frame_delta`), and the C64 copies and flips them itself
+    (`modes_irq.kawari_delta_code`)."""
+
+    paces_its_pushes = True
 
     hires_mode: ClassVar[int]
     # The two values of $D038 the picture flips between, and how much video
     # memory each step of that register moves it by.
     blocks: ClassVar[tuple[int, int]]
     block_bytes: ClassVar[int]
+    unpack_layout: ClassVar[UnpackLayout]
 
     def __init__(self, **picture: Any):
         super().__init__(**picture)
@@ -153,6 +179,13 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
         self._irq_budget_bytes = 0
         self._run_cost_bytes = 0
         self._reu_base = 0
+        self._shown_blocks = self.blocks
+        self._next_area = 0
+        self._last_copy_at = 0.0
+        # Set while the co-processor unpacks the frames.
+        self._unpacker: Unpacker | None = None
+        # False when a job may have been lost, or its frame never appeared.
+        self._unpacker_in_step = False
 
     @property
     def frame_bytes(self) -> int:
@@ -182,6 +215,12 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
         self._forget_frames()
         self._armed = False
         self._palette_cue = 0
+        self._unpacker = None
+        self._shown_blocks = self.blocks
+        if found.info.has_coprocessor and not c64_copies:
+            layout = self.unpack_layout
+            self._unpacker = Unpacker(self.frame_bytes, layout.jobs, layout.done)
+            self._shown_blocks = layout.blocks
         mask_irq_sources(api, drain_reu_copy=api.profile.supports_reu)
         # The text screen shows until the Kawari's own mode covers it.
         clear_char_screen(api)
@@ -189,11 +228,23 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
         # Bit 7 is bit 8 of the raster compare. The TeensyROM+ boot can leave
         # it set, which moves the flip IRQ's line off the bottom of the frame.
         api.write_memory(f"{VIC.D011_CONTROL_1:04X}", f"{_D011_TEXT:02X}")
-        for block in self.blocks:
-            if not found.fill_vram(block * self.block_bytes, self.frame_bytes, 0):
-                raise RuntimeError("the Kawari did not clear its video memory")
-        if not found.enter_hires(self.hires_mode, self.blocks[self._shown]):
+        self._clear_video_memory(found)
+        if not found.enter_hires(self.hires_mode, self._shown_blocks[self._shown]):
             raise RuntimeError(f"the Kawari would not enter its {self.name} mode")
+        if self._unpacker is not None:
+            if not self._start_unpacker(self._unpacker):
+                raise RuntimeError("the Kawari's co-processor did not take its program")
+            # Starting leaves three bytes on its stack, inside a 320x200
+            # picture's first block.
+            self._clear_video_memory(found)
+            install_bank_swap_irq(
+                api,
+                kawari_hires_flip_irq(self._unpacker.done),
+                KAWARI_HIRES_TRACKER_LEN,
+                audio_pump_active=False,
+            )
+            found.flips_held_by(self._flips_held)
+            return
         if not c64_copies:
             install_bank_swap_irq(
                 api,
@@ -222,14 +273,40 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
         )
         found.copies_driven_by_the_c64(self._copies_held)
 
+    def _clear_video_memory(self, found: Kawari) -> None:
+        """Both blocks black, and no job waiting."""
+        cleared = [(block * self.block_bytes, self.frame_bytes) for block in self._shown_blocks]
+        if self._unpacker is not None:
+            cleared += [(job, JOB_BYTES) for job in self._unpacker.jobs]
+        for dest, count in cleared:
+            if not found.fill_vram(dest, count, 0):
+                raise RuntimeError("the Kawari did not clear its video memory")
+
+    def _start_unpacker(self, unpacker: Unpacker) -> bool:
+        """Load the co-processor's program afresh, in step with the last
+        frame number used, and run it."""
+        assert self._kawari is not None
+        self._unpacker_in_step = (
+            self._kawari.stop_coprocessor()
+            and self._kawari.load_vram(
+                unpacker.done, unpacker.image(self._frame_number), STAGING_ADDRS[0]
+            )
+            and self._kawari.start_coprocessor(unpacker.start)
+        )
+        return self._unpacker_in_step
+
     def teardown(self, api: C64Backend) -> None:
         if not self._hooked:
             return
         self._hooked = False
         if self._kawari is not None and self._c64_copies:
             self._kawari.copies_driven_by_the_c64(None)
+        if self._kawari is not None and self._unpacker is not None:
+            self._kawari.flips_held_by(None)
         uninstall_bank_swap_irq(api, drain_reu_copy=self._c64_copies)
         if self._kawari is not None:
+            if self._unpacker is not None:
+                self._kawari.stop_coprocessor()
             self._kawari.leave_hires()
         api.invalidate_cache()
 
@@ -238,11 +315,12 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
         from line `top`. Only between setup and the first push: the staging
         area and the block on screen are then no frame's."""
         assert self._kawari is not None
-        offset = top * self.frame_target_size[0] // 2
+        dest = self._shown_blocks[self._shown] * self.block_bytes
+        dest += top * self.frame_target_size[0] // 2
         staged_at = STAGING_ADDRS[0]
-        part = FramePart([(staged_at, rows.tobytes())], staged_at, offset, len(rows))
+        part = FramePart([(staged_at, rows.tobytes())], staged_at, dest, len(rows))
         with self._kawari.frame_copies():
-            api.write_spans([*part.writes, *self._copy(self.blocks[self._shown], part)])
+            api.write_spans([*part.writes, *self._copy(part)])
             api.flush()
             if self._c64_copies:
                 # Timed, because polling the count over an Ultimate is a REST
@@ -261,33 +339,84 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
             if not self._await_flip(api):
                 self._forget_frames()
             return
-        parts = self._parts(api, pixels)
+        if self._unpacker is not None and not self._unpacker_in_step:
+            # The frame that lost step may still be armed.
+            api.write_memory(f"{_READY_ADDR:04X}", "00")
+            api.flush()
+            if not self._start_unpacker(self._unpacker):
+                return
+        hidden = 1 - self._shown
+        block = self._shown_blocks[hidden]
+        tracker = bytes([block, 1])
+        if self._unpacker is None:
+            parts = self._parts(api, pixels, block * self.block_bytes)
+        else:
+            parts = self._packed_parts(pixels, hidden)
+            tracker += bytes([self._frame_number])
         last_frame = self._sent
         self._forget_frames()
-        mark = api.write_loss_mark()
-        # The only copy of the last frame that can still be running is its
-        # final part's, which reads the other staging area.
-        for part in parts[:1]:
-            api.write_spans(part.writes)
-        if not self._await_flip(api):
-            return
-        hidden = 1 - self._shown
-        block = self.blocks[hidden]
-        with self._kawari.frame_copies():
-            for part, following in pairwise(parts):
-                api.write_spans(self._copy(block, part))
-                started = time.monotonic()
-                api.write_spans(following.writes)
-                if not self._await_copy(api, started) or api.writes_lost_since(mark):
-                    return
-            final = [span for part in parts[-1:] for span in self._copy(block, part)]
-            arm = arming_span(bytes([block, 1]), cue=self._take_palette_cue())
-            api.write_spans([*final, arm])
-        if api.writes_lost_since(mark):
+        if not self._deliver(api, parts, tracker):
             return
         self._sent, self._hidden_frame = pixels.copy(), last_frame
+        self._unpacker_in_step = True
         self._armed = True
         self._shown = hidden
+
+    def _deliver(self, api: C64Backend, parts: list[FramePart], tracker: bytes) -> bool:
+        """Stage and copy `parts` once the last frame is on screen, and arm
+        `tracker` behind them. False when any of it may not have landed."""
+        assert self._kawari is not None
+        mark = api.write_loss_mark()
+        # The only copy of the last frame that can still be running is its
+        # final part's, which reads the area the second part goes to.
+        for part in parts[:1]:
+            api.write_spans(part.writes)
+        for part in parts[1:2]:
+            if self._armed and not self._await_copy(api, self._last_copy_at):
+                return False
+            api.write_spans(part.writes)
+        if not self._await_flip(api):
+            return False
+        with self._kawari.frame_copies():
+            for number, part in enumerate(parts[:-1], start=1):
+                api.write_spans(self._copy(part))
+                started = time.monotonic()
+                if number > 1:
+                    api.write_spans(parts[number].writes)
+                if not self._await_copy(api, started) or api.writes_lost_since(mark):
+                    return False
+            final = [span for part in parts[-1:] for span in self._copy(part)]
+            arm = arming_span(tracker, cue=self._take_palette_cue())
+            api.write_spans([*final, arm])
+            self._last_copy_at = time.monotonic()
+        return not api.writes_lost_since(mark)
+
+    def _packed_parts(self, pixels: np.ndarray, hidden: int) -> list[FramePart]:
+        """The payload that unpacks to `pixels` in block `hidden`, and the
+        job that starts it, under the next frame number."""
+        layout = self.unpack_layout
+        payload = pack(
+            None if self._sent is None else self._sent.tobytes(),
+            pixels.tobytes(),
+            None if self._hidden_frame is None else self._hidden_frame.tobytes(),
+            in_place=layout.in_place,
+        )
+        self._frame_number = (self._frame_number + 1) & 0xFF
+        start = layout.jobs[hidden] - len(payload)
+        target = layout.blocks[hidden] * self.block_bytes
+        job = start.to_bytes(2, "little") + bytes([target >> 8, self._frame_number])
+        return self._split(start, payload + job)
+
+    def _split(self, dest: int, data: bytes) -> list[FramePart]:
+        """`data` as parts that take turns in the staging areas, across
+        frames too."""
+        parts = []
+        for offset in range(0, len(data), PART_BYTES):
+            piece = data[offset : offset + PART_BYTES]
+            address = STAGING_ADDRS[self._next_area]
+            self._next_area = 1 - self._next_area
+            parts.append(FramePart([(address, piece)], address, dest + offset, len(piece)))
+        return parts
 
     def _push_through_the_reu(self, api: C64Backend, pixels: np.ndarray) -> None:
         """Write the runs that turn the frame two before into this one into
@@ -358,15 +487,28 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
     def _copies_held(self) -> Iterator[None]:
         """Keep the C64 off the Kawari's registers: no part is fetched or
         copied, and no frame flips, until this exits."""
+        with self._held(_HOLD_ADDR, HOLD_SETTLE_S):
+            yield
+
+    @contextmanager
+    def _flips_held(self) -> Iterator[None]:
+        """Keep the flip IRQ off the Kawari's registers until this exits."""
+        with self._held(_FLIP_HOLD_ADDR, FLIP_HOLD_SETTLE_S):
+            yield
+
+    @contextmanager
+    def _held(self, address: int, settle_s: float) -> Iterator[None]:
         api = self._api
         assert api is not None
-        api.write_memory(f"{_HOLD_ADDR:04X}", "01")
+        api.write_memory(f"{address:04X}", "01")
         api.flush()
-        time.sleep(HOLD_SETTLE_S)
+        time.sleep(settle_s)
         try:
             yield
         finally:
-            api.write_memory(f"{_HOLD_ADDR:04X}", "00")
+            # A hold left set shows no further frame.
+            if not write_confirmed(api, lambda: api.write_memory(f"{address:04X}", "00")):
+                log.warning("%s: the picture may stay frozen, its hold was not lifted", self.name)
 
     def _already_sent(self, pixels: np.ndarray) -> bool:
         if self._palette_cue or self._sent is None:
@@ -377,16 +519,16 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
         self._sent = self._hidden_frame = None
         self._armed_frames = {}
         self._since_keyframes = 0
+        self._unpacker_in_step = False
 
-    def _parts(self, api: C64Backend, pixels: np.ndarray) -> list[FramePart]:
-        """What has to be staged and copied to turn the hidden block into
-        `pixels`. Parts next to each other use different staging areas, and
+    def _parts(self, api: C64Backend, pixels: np.ndarray, base: int) -> list[FramePart]:
+        """What has to be staged and copied to turn the hidden block, which
+        starts at video memory `base`, into `pixels`. Parts next to each other use different staging areas, and
         the first a different one from the last frame's final part."""
         raise NotImplementedError
 
-    def _copy(self, block: int, part: FramePart) -> list[Span]:
-        dest = block * self.block_bytes + part.offset
-        return dram_copy_spans(part.staged_at, dest, part.count)
+    def _copy(self, part: FramePart) -> list[Span]:
+        return dram_copy_spans(part.staged_at, part.dest, part.count)
 
     def _await_flip(self, api: C64Backend) -> bool:
         """Hold the next frame until the IRQ has shown the last one, so it
@@ -484,8 +626,11 @@ class Kawari160DisplayMode(KawariHiresDisplayMode):
     # where a shot's palette is staged (kawari.PALETTE_SLOT).
     blocks = (1, 2)
     block_bytes = 0x4000
+    # Block 2 holds the payload. Block 3's picture ends below
+    # kawari.PALETTE_SLOT, and block 0 has the program above its stack.
+    unpack_layout = UnpackLayout(blocks=(1, 3), jobs=(0xBFFC, 0xBFFC), done=0x0200, in_place=False)
 
-    def _parts(self, api: C64Backend, pixels: np.ndarray) -> list[FramePart]:
+    def _parts(self, api: C64Backend, pixels: np.ndarray, base: int) -> list[FramePart]:
         """Each half has a staging area to itself, which still holds that half
         of the last frame."""
         parts = []
@@ -496,7 +641,7 @@ class Kawari160DisplayMode(KawariHiresDisplayMode):
             else:
                 staged = self._sent[offset : offset + PART_BYTES]
                 writes = changed_spans(staged, half, address, api.span_window_bytes)
-            parts.append(FramePart(writes, address, offset, PART_BYTES))
+            parts.append(FramePart(writes, address, base + offset, PART_BYTES))
         return parts
 
 
@@ -512,20 +657,17 @@ class Kawari320DisplayMode(KawariHiresDisplayMode):
     # made with FLAGS_OVERLAY set; the second ends below kawari.PALETTE_SLOT.
     blocks = (0, 1)
     block_bytes = 0x8000
+    # The program goes between the first block's job and the second block.
+    unpack_layout = UnpackLayout(
+        blocks=(0, 1),
+        jobs=(32000 + IN_PLACE_MARGIN, 0x8000 + 32000 + IN_PLACE_MARGIN),
+        done=32000 + IN_PLACE_MARGIN + JOB_BYTES,
+        in_place=True,
+    )
 
-    def __init__(self, **picture: Any):
-        super().__init__(**picture)
-        self._next_area = 0
-
-    def _parts(self, api: C64Backend, pixels: np.ndarray) -> list[FramePart]:
+    def _parts(self, api: C64Backend, pixels: np.ndarray, base: int) -> list[FramePart]:
         start, end = 0, self.frame_bytes
         if self._hidden_frame is not None:
             changed = np.flatnonzero(pixels != self._hidden_frame)
             start, end = (int(changed[0]), int(changed[-1]) + 1) if changed.size else (0, 0)
-        parts = []
-        for offset in range(start, end, PART_BYTES):
-            data = pixels[offset : min(offset + PART_BYTES, end)].tobytes()
-            address = STAGING_ADDRS[self._next_area]
-            self._next_area = 1 - self._next_area
-            parts.append(FramePart([(address, data)], address, offset, len(data)))
-        return parts
+        return self._split(base + start, pixels[start:end].tobytes())

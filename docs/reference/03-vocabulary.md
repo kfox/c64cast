@@ -64,7 +64,8 @@ interstitial appears.
 | Scene | Default cap |
 |---|---|
 | Bitmap `video` / `webcam` / `generative`, streaming digitized audio | 20 fps |
-| The same, muted | half system rate (30 / 25) |
+| A `video` in `kawari160` or `kawari320`, streaming digitized audio | half system rate (30 / 25) |
+| The first row's scenes, muted | half system rate (30 / 25) |
 | `generative` and live `webcam` with audio on the 4-bit DAC | 20 fps *in any mode*, character modes included |
 | `waveform`, `midi`, `asid` | half system rate (30 / 25) |
 | Everything else | system rate |

@@ -1162,21 +1162,49 @@ HOSTDMA_SWAP_IRQ_HANDLER = _hostdma_swap(_PAGE_FLIP_CUE)
 # no answer to accept.
 KAWARI_HIRES_TRACKER_OFF_BLOCK = 0
 KAWARI_HIRES_TRACKER_OFF_READY = 1
-KAWARI_HIRES_TRACKER_LEN = 2
+# Only where the co-processor unpacks the frames: the armed one's number.
+KAWARI_HIRES_TRACKER_OFF_NUMBER = 2
+KAWARI_HIRES_TRACKER_OFF_HOLD = 3
+KAWARI_HIRES_TRACKER_LEN = 4
 # A line before the page flips' own, for the registers a cued palette copy sets
 # up after the flip.
 KAWARI_HIRES_COMMIT_LAST_SAFE_LINE = PAGE_FLIP_COMMIT_LAST_SAFE_LINE - 1
-KAWARI_HIRES_FLIP_IRQ_HANDLER = assemble(
-    f"""
+
+
+def kawari_hires_flip_irq(unpacked_at: int | None = None) -> bytes:
+    """The handler, for frames the co-processor unpacks when `unpacked_at` is
+    given: the video memory byte that holds the number of the last frame it
+    finished. An armed frame then waits for its own number there. The hold
+    byte keeps that read off port A while the host uses it for something
+    other than a frame."""
+    held = unpacked = ""
+    if unpacked_at is not None:
+        held = f"""
+            LDA ${FRAME_TRACKER_ADDR + KAWARI_HIRES_TRACKER_OFF_HOLD:04X}
+            BNE to_kernal"""
+        unpacked = f"""
+            LDA #$00
+            STA ${VIDEO_MEM_FLAGS:04X}
+            LDA #${unpacked_at & 0xFF:02X}
+            STA ${VIDEO_MEM_1_ADDR:04X}
+            LDA #${unpacked_at >> 8:02X}
+            STA ${VIDEO_MEM_1_ADDR + 1:04X}
+            LDX ${VIDEO_MEM_1_VAL:04X}
+            LDA #${FLAGS_BOTH_PORTS_DMA:02X}
+            STA ${VIDEO_MEM_FLAGS:04X}
+            CPX ${FRAME_TRACKER_ADDR + KAWARI_HIRES_TRACKER_OFF_NUMBER:04X}
+            BNE to_kernal"""
+    return assemble(
+        f"""
             LDA ${VIC.D019_IRQ_FLAGS:04X}
             AND #$01
             BEQ to_kernal
             STA ${VIC.D019_IRQ_FLAGS:04X}
             LDA ${FRAME_TRACKER_ADDR + KAWARI_HIRES_TRACKER_OFF_READY:04X}
-            BEQ to_kernal
+            BEQ to_kernal{held}
             LDA ${DMA_COUNT:04X}
             ORA ${DMA_COUNT + 1:04X}
-            BNE to_kernal
+            BNE to_kernal{unpacked}
             LDA ${VIC.D012_RASTER:04X}
             CLC
             ADC #${_RASTER_GATE_BIAS:02X}
@@ -1195,8 +1223,12 @@ KAWARI_HIRES_FLIP_IRQ_HANDLER = assemble(
         to_kernal:
             JMP ${KERNAL.IRQ_HANDLER:04X}
     """,
-    BANK_SWAP_IRQ_HANDLER_ADDR,
-)
+        BANK_SWAP_IRQ_HANDLER_ADDR,
+    )
+
+
+KAWARI_HIRES_FLIP_IRQ_HANDLER = kawari_hires_flip_irq()
+
 
 # A Kawari's hires picture driven through an Ultimate, whose reads of the C64
 # are REST requests that wedge it during playback, so the host cannot wait on a
