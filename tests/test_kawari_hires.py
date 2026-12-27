@@ -481,6 +481,15 @@ class Kawari320Test(unittest.TestCase):
         self.assertEqual(self._show(second), self.BYTES)
 
 
+class StagingAreaTest(unittest.TestCase):
+    def test_no_rom_covers_a_staging_area(self):
+        for start in hires.STAGING_ADDRS:
+            with self.subTest(start=hex(start)):
+                end = start + hires.PART_BYTES
+                for window in (range(0x1000, 0x2000), range(0x8000, 0x10000)):
+                    self.assertFalse(range(max(start, window.start), min(end, window.stop)))
+
+
 class TeardownTest(unittest.TestCase):
     def test_turns_hires_off_and_locks_the_kawari(self):
         machine = _Machine()

@@ -55,10 +55,11 @@ from .packed import PackedComposeBuffers, PackedPixelDisplayMode
 log = logging.getLogger(__name__)
 
 PART_BYTES = 8000
-# Where a frame's parts are staged, in turn: VIC bank 1 above the DAC audio
-# ring, and bank 3 under the KERNAL. The Kawari's copy reads C64 RAM through
-# the VIC's address path, so the char ROM would shadow $x1000 of banks 0 and 2.
-STAGING_ADDRS = (0x6000, 0xE000)
+# Where a frame's parts are staged, in turn: above the DAC audio ring, and where
+# the bitmap modes draw. The Kawari's copy reads C64 RAM through the VIC's
+# address path, so the char ROM would shadow $x1000 of banks 0 and 2, and a
+# TeensyROM+ loses some of the bytes it writes to RAM that has a ROM over it.
+STAGING_ADDRS = (0x6000, 0x2000)
 # How long copying a part takes, so it is not polled for before it can be done.
 PART_COPY_S = 0.0125
 _READY_ADDR = FRAME_TRACKER_ADDR + KAWARI_HIRES_TRACKER_OFF_READY
