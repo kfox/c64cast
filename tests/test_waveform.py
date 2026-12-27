@@ -19,6 +19,7 @@ from _fakes import (
     bare_waveform_scene,
     fake_host_emu,
     make_psid,
+    make_websid,
     quiet_logging,
     unspendable_budget,
 )
@@ -2807,6 +2808,17 @@ class WaveformPoolPickTest(unittest.TestCase):
             random.seed(seed)
             scene = self._scene_on(chips=((0xD400, "6581"),))
             self.assertEqual(os.path.basename(scene._sid_file), "mono.sid")
+
+    def test_pool_judges_a_websid_tune_by_its_whole_list(self):
+        # The machine lacks only the eighth SID, whose entry is the last one a
+        # websid header can hold.
+        seven_bases = tuple(range(0xD400, 0xD4E0, 0x20))
+        too_wide = os.path.join(self.tmpdir, "eight.sid")
+        with open(too_wide, "wb") as f:
+            f.write(make_websid([addr_byte << 8 for addr_byte in range(0x42, 0x50, 2)]))
+        fits = self._write_psid("mono.sid", model="6581")
+        scene = self._scene_on(chips=tuple((base, "6581") for base in seven_bases))
+        self.assertEqual(scene._order_by_host_fit([too_wide, fits]), [fits, too_wide])
 
     def test_off_leaves_the_pool_alone(self):
         self._write_psid("match.sid", model="6581")

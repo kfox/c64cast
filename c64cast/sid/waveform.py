@@ -64,6 +64,7 @@ from .sid_hold import SidHold
 # imports parse_sid_header / _play_bank_for_footprints from this module.
 from .sid_host_emu import (
     ANALYSIS_BUDGET_S,
+    MAX_SID_HEADER_BYTES,
     PREFLIGHT_TICKS,
     FootprintSample,
     HostEmuBudget,
@@ -510,11 +511,6 @@ class WaveformScene(VoiceScopeRenderer, Scene):
     # of a silent retry.
     _MAX_PICK_ATTEMPTS = 8
 
-    # Enough of a candidate to answer "does this tune fit this machine's SID
-    # chips?": the PSID header ends at $7C, and the extra-SID address bytes
-    # this turns on ($7A/$7B) are the last fields that matter here.
-    _HOST_FIT_HEADER_BYTES = 0x80
-
     def _resolve_candidates(self) -> list[str]:
         """Re-resolve the spec at setup time so directory contents can
         change between iterations (newly dropped SIDs are picked up)."""
@@ -558,7 +554,7 @@ class WaveformScene(VoiceScopeRenderer, Scene):
         self.sid_bytes = sid_bytes
         self.header = header
         self.song = self._song_arg if self._song_arg > 0 else header.start_song
-        # From the PSID v3/v4 header, raised by an ``_NSID.sid`` filename hint.
+        # From the PSID header, raised by an ``_NSID.sid`` filename hint.
         # See detect_sid_addresses.
         self._sid_addresses = detect_sid_addresses(path, sid_bytes)
         self._n_sids = len(self._sid_addresses)
@@ -637,14 +633,14 @@ class WaveformScene(VoiceScopeRenderer, Scene):
         """One candidate's host-chip verdict from its PSID header alone, or
         None when the machine declares nothing to judge against.
 
-        Only the header is read (`_HOST_FIT_HEADER_BYTES`), so ordering a large
+        Only the header is read (`MAX_SID_HEADER_BYTES`), so ordering a large
         directory costs a few hundred short reads rather than loading every
         tune. A file that can't be read or parsed counts as a miss: it is going
         to fail `_load_sid_file` too, and sorting it to the back means the real
         error is reported by the loader that can describe it properly."""
         try:
             with open(path, "rb") as f:
-                head = f.read(self._HOST_FIT_HEADER_BYTES)
+                head = f.read(MAX_SID_HEADER_BYTES)
             header = parse_sid_header(head)
             addresses = detect_sid_addresses(path, head)
         except (OSError, ValueError):

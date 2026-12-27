@@ -22,7 +22,7 @@ from __future__ import annotations
 import logging
 import re
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from typing import NamedTuple
 
@@ -250,7 +250,8 @@ class SidHeader:
         str | None
     )  # "6581", "8580", "6581+8580", "?" or None — chip 0 only, == sid_models[0]
     # $Dxxx base of every SID chip the tune drives, chip 0 first (always
-    # $D400), from the PSID v3/v4 second/third SID-address bytes ($7A/$7B).
+    # $D400), from the PSID v3/v4 second/third SID-address bytes ($7A/$7B) or
+    # the websid extra-SID list that replaces them.
     sid_addresses: tuple[int, ...] = (SID.BASE,)
     # Same length/order as sid_addresses (sid_models[0] == sid_model). An entry
     # is None when that chip's model bits aren't trustworthy: the header
@@ -342,6 +343,44 @@ def _decode_header_text(field: bytes) -> str:
     return text.translate(_CONTROL_TO_SPACE).rstrip()
 
 
+_MAX_SIDS = 8
+
+# The unofficial "websid" header, laid out as VICE's src/c64/psid.c reads it.
+# The v3/v4 address bytes are replaced by a zero-terminated list of big-endian
+# words, one per extra SID: address byte high, flags low (model in bits 4-5,
+# where 0 means "same as SID 1", and stereo channel in bit 6). The flags word at
+# $76 describes SID 1 alone, so its v3/v4 model2/model3 bits mean nothing here.
+_WEBSID_VERSION = 0x4E
+_WEBSID_LIST = 0x7A
+_WEBSID_ENTRY_BYTES = 2
+# The end of the longest header parse_sid_header reads, whatever its version.
+MAX_SID_HEADER_BYTES = _WEBSID_LIST + (_MAX_SIDS - 1) * _WEBSID_ENTRY_BYTES
+
+
+def _declare_extra_sid(
+    addresses: list[int], models: list[str | None], addr_byte: int, model: str | None
+) -> None:
+    """Add the chip a header's address byte names to both lists, or to neither
+    when the address is refused."""
+    base = _decode_extra_sid_addr(addr_byte)
+    if base is not None and _append_distinct_sid_base(addresses, base):
+        models.append(model)
+
+
+def _websid_extra_sids(data: bytes, model1: str | None) -> Iterator[tuple[int, str | None]]:
+    """The (address byte, model) of each entry in a websid header's extra-SID
+    list. The payload starts at the header's data offset, so a list missing its
+    terminator ends there."""
+    data_offset = int.from_bytes(data[6:8], "big")
+    end = min(data_offset, len(data), MAX_SID_HEADER_BYTES)
+    for at in range(_WEBSID_LIST, end - _WEBSID_ENTRY_BYTES + 1, _WEBSID_ENTRY_BYTES):
+        addr_byte, flags = data[at], data[at + 1]
+        if addr_byte == 0 and flags == 0:
+            return
+        model_bits = (flags >> 4) & 0x03
+        yield addr_byte, _MODEL_TABLE[model_bits] if model_bits else model1
+
+
 def parse_sid_header(data: bytes) -> SidHeader:
     """Parse the PSID/RSID v1+ header. Validates magic, returns metadata.
 
@@ -351,7 +390,11 @@ def parse_sid_header(data: bytes) -> SidHeader:
     the second/third SID-address bytes ($7A/$7B) into `sid_addresses` (chip
     0 = $D400 first), and gates model2/model3 on those same address bytes
     being present — a chip's model is only trusted if the header actually
-    declares that chip exists (mirrors the firmware's ConfigSIDs)."""
+    declares that chip exists (mirrors the firmware's ConfigSIDs).
+
+    Version $4E is the unofficial websid header, whose extra SIDs come from
+    `_websid_extra_sids` instead. Any other version above 4 is unassigned and
+    reads as v4."""
     if len(data) < 22:
         raise ValueError("SID file too short to contain a header")
     magic = data[:4]
@@ -370,17 +413,18 @@ def parse_sid_header(data: bytes) -> SidHeader:
             model2 = _MODEL_TABLE[(flags >> 6) & 0x03]
         if version >= 4:
             model3 = _MODEL_TABLE[(flags >> 8) & 0x03]
-    # Extra SID chips (v3 adds a 2nd, v4 a 3rd). Chip 0 is always $D400.
+    # Extra SID chips (v3 adds a 2nd, v4 a 3rd, websid a list). Chip 0 is
+    # always $D400.
     addresses = [SID.BASE]
     models = [model1]
-    if version >= 3 and len(data) > _SECOND_SID_ADDR:
-        second = _decode_extra_sid_addr(data[_SECOND_SID_ADDR])
-        if second is not None and _append_distinct_sid_base(addresses, second):
-            models.append(model2)
-    if version >= 4 and len(data) > _THIRD_SID_ADDR and len(addresses) == 2:
-        third = _decode_extra_sid_addr(data[_THIRD_SID_ADDR])
-        if third is not None and _append_distinct_sid_base(addresses, third):
-            models.append(model3)
+    if version == _WEBSID_VERSION:
+        for addr_byte, model in _websid_extra_sids(data, model1):
+            _declare_extra_sid(addresses, models, addr_byte, model)
+    else:
+        if version >= 3 and len(data) > _SECOND_SID_ADDR:
+            _declare_extra_sid(addresses, models, data[_SECOND_SID_ADDR], model2)
+        if version >= 4 and len(data) > _THIRD_SID_ADDR and len(addresses) == 2:
+            _declare_extra_sid(addresses, models, data[_THIRD_SID_ADDR], model3)
     return SidHeader(
         magic=magic.decode("ascii"),
         version=version,
@@ -404,7 +448,6 @@ _FILENAME_SID_COUNT_RE = re.compile(r"(?i)(\d)sid\.sid$")
 # filename but the header gives no addresses ($D400, $D420, $D440, ...). Matches
 # plan_sid_map's default UltiSID split stride and the most common HVSC layout.
 _CANONICAL_SID_STRIDE = 0x20
-_MAX_SIDS = 8
 # How many canonical slots the filename fallback may walk looking for one the
 # header has not claimed — enough that _MAX_SIDS chips fit even when every
 # header address collides.
@@ -414,7 +457,7 @@ _CANONICAL_SLOT_LIMIT = 2 * _MAX_SIDS
 def detect_sid_addresses(path: str | None, data: bytes) -> tuple[int, ...]:
     """The $Dxxx base of every SID chip a tune drives, chip 0 ($D400) first.
 
-    Authoritative source is the PSID v3/v4 header (`SidHeader.sid_addresses`). A
+    Authoritative source is the PSID header (`SidHeader.sid_addresses`). A
     filename ``_<N>SID.sid`` hint can *raise* the count above what the header
     declares (the ambiguous case of a v1/v2 header that can't declare extra
     chips) — the extra chips get canonical stride-$20 bases appended, since the

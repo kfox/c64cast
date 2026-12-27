@@ -356,7 +356,8 @@ remain installed for any later scene that re-arms audio.
 
 A multi-SID PSID writes to extra SID chips at fixed `$Dxxx` addresses
 declared in its v3/v4 header (`secondSIDAddress` `$7A`, `thirdSIDAddress`
-`$7B`; each byte `b` → base `$D000 | b<<4`). `WaveformScene` auto-detects the
+`$7B`; each byte `b` → base `$D000 | b<<4`), or in the longer list of an
+unofficial websid header (version `$4E`, up to eight SIDs). `WaveformScene` auto-detects the
 count (`sid_host_emu.detect_sid_addresses`, with an `_<N>SID.sid` filename
 fallback when the header understates it) and shows a **split scope** — one
 side-by-side window per chip in each voice row. The single host `SidHostEmu`
