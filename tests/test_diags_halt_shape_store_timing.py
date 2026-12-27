@@ -113,5 +113,35 @@ class StoreTimingRefusesLockedSlicingTest(unittest.TestCase):
         trial.assert_not_called()
 
 
+class StoreTimingRoutineTest(unittest.TestCase):
+    def test_the_twin_logs_every_store_once_and_parks_in_the_last_page(self) -> None:
+        from py65.devices.mpu6502 import MPU
+
+        from c64cast.audio.audio_handlers import NMI_ROUTINE_ADDR, RING_BUFFER_ADDR
+
+        probe = _load("halt_shape_probe")
+        twin = probe.store_timing_routine()
+        ram = [0] * 0x10000
+        ram[NMI_ROUTINE_ADDR : NMI_ROUTINE_ADDR + len(twin)] = twin
+        mpu = MPU(memory=ram)
+
+        def tick(stamp: int) -> None:
+            ram[probe.CIA2_TIMER_B_LO] = stamp
+            for b in (0x09, 0x00, mpu.p):
+                mpu.stPush(b)
+            mpu.pc = NMI_ROUTINE_ADDR
+            while mpu.pc != 0x0900:
+                mpu.step()
+
+        stamps = [1 + i % 251 for i in range(probe.LOG_ENTRIES)]
+        for stamp in stamps:
+            tick(stamp)
+        for _ in range(3 * 256):
+            tick(0xFF)
+        log = ram[RING_BUFFER_ADDR : RING_BUFFER_ADDR + probe.LOG_ENTRIES]
+        self.assertEqual(log, stamps)
+        self.assertEqual(ram[probe.LOG_PTR_HI_ADDR], probe.LOG_PARK_HI)
+
+
 if __name__ == "__main__":
     unittest.main()

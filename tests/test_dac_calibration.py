@@ -16,6 +16,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import patch
 
 import numpy as np
@@ -30,6 +31,7 @@ from c64cast.audio import dac_slot_ring as dsr
 from c64cast.audio.dac_curves import MAHONEY_ULTISID
 from c64cast.control import camera
 from c64cast.control.camera import CameraInfo
+from c64cast.hw.backend import C64Backend
 from c64cast.sid.asid_sidmap import CAT_ADDRESSING, CAT_SOCKETS
 from c64cast.sid.emusid_mixer import CAT_EMUSID
 from c64cast.sid.sid_panning import CAT_MIXER
@@ -885,6 +887,40 @@ class EntrySelectionByMachineTest(DataDirIsolated):
         cfg = _u64_cfg()
         self.save(cfg, {"1": _result(1), "2": _result(2)})
         self.assertIsNone(dcs.load_calibrated_table(cfg))
+
+
+class LoopingRingTest(unittest.TestCase):
+    def test_the_uploaded_routine_leaves_the_slot_ring_as_written(self):
+        """A calibration writes each ring once and captures several laps."""
+        from py65.devices.mpu6502 import MPU
+
+        from c64cast.audio.audio_handlers import NMI_ROUTINE, NMI_ROUTINE_ADDR, RING_BUFFER_ADDR
+
+        api = FakeAPI()
+        with (
+            patch.object(dc.time, "sleep"),
+            patch.object(api, "reset", create=True),
+            patch.object(api, "run_basic_clear_loop", create=True),
+            patch("c64cast.audio.audio_rate.NmiTimer.start"),
+        ):
+            dc._bring_up_dac_env(cast(C64Backend, api), Config(), lambda _msg: None)
+        routine = api.mem_files[f"{NMI_ROUTINE_ADDR:04X}"]
+        self.assertEqual(len(routine), len(NMI_ROUTINE))
+        ring = dsr.build_slot_ring(range(dsr.codes_per_ring(RING)), RING)
+        ram = [0] * 0x10000
+        ram[NMI_ROUTINE_ADDR : NMI_ROUTINE_ADDR + len(routine)] = routine
+        ram[RING_BUFFER_ADDR : RING_BUFFER_ADDR + RING] = ring
+        mpu = MPU(memory=ram)
+        played = []
+        for _ in range(RING):
+            for b in (0x09, 0x00, mpu.p):
+                mpu.stPush(b)
+            mpu.pc = NMI_ROUTINE_ADDR
+            while mpu.pc != 0x0900:
+                mpu.step()
+            played.append(ram[0xD418])
+        self.assertEqual(bytes(played), ring)
+        self.assertEqual(bytes(ram[RING_BUFFER_ADDR : RING_BUFFER_ADDR + RING]), ring)
 
 
 class CalibrateNeedsAPhysicalSidTest(unittest.TestCase):

@@ -1684,7 +1684,7 @@ class BankSwapDispatcherExecutionTest(unittest.TestCase):
                 self.assertIn(("dd00", CIA2.PORT_A_BANK_2, 0), log)
 
     def test_every_line_of_the_window_commits(self):
-        # [251, 255] and [0, 42] (mhires: 37), and the lines the 8-bit $D012
+        # [251, 255] and [0, 39] (mhires: 32), and the lines the 8-bit $D012
         # aliases there.
         for name, handler, mhires, _ in self.CASES[:2]:
             last = (

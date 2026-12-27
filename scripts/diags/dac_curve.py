@@ -59,7 +59,11 @@ import numpy as np
 import sounddevice as sd
 
 from c64cast.audio.audio import AudioStreamer
-from c64cast.audio.audio_handlers import RING_BUFFER_ADDR, RING_BUFFER_SIZE
+from c64cast.audio.audio_handlers import (
+    LOOPING_RING_NMI_ROUTINE,
+    RING_BUFFER_ADDR,
+    RING_BUFFER_SIZE,
+)
 
 # c64cast imports work because _diaglib put the repo root on sys.path.
 from c64cast.hw.api import Ultimate64API
@@ -258,7 +262,9 @@ def set_bias(api: Ultimate64API, voices: int, sustain: int) -> None:
 def play_sequence(streamer: AudioStreamer, voices: int, sustain: int, seg_s: float) -> None:
     """Bring up NMI (no worker) and walk the segment order by rewriting the
     ring, with code-0 silence gaps between segments."""
-    streamer._upload_nmi_and_buffers()  # NMI routine + neutral ring (no digiboost)
+    streamer._upload_nmi_and_buffers(
+        LOOPING_RING_NMI_ROUTINE
+    )  # NMI routine + neutral ring (no digiboost)
     set_bias(streamer.api, voices, sustain)  # parameterized bias
     streamer.nmi.start(adaptive=streamer.nmi_rate_adaptive)  # arm NMI; ring loops forever
     api = streamer.api

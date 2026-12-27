@@ -80,6 +80,7 @@ from c64cast.audio.audio_handlers import (
     CIA2_ICR_DISABLE_ALL,
     CIA2_ICR_ENABLE_TIMER_A_NMI,
     CIA2_TIMER_A_CONTINUOUS,
+    LOOPING_RING_NMI_ROUTINE,
     RING_BUFFER_ADDR,
     RING_BUFFER_SIZE,
 )
@@ -153,7 +154,7 @@ def setup(be, system: str) -> None:
         dsp_params=DSPParams(enabled=False),
     )
     st.running = True
-    st._upload_nmi_and_buffers()  # handler + neutral ring + NMI vector
+    st._upload_nmi_and_buffers(LOOPING_RING_NMI_ROUTINE)  # handler + neutral ring + NMI vector
     write_mahoney_env(be)
     # Arm the NMI once; the rate never changes, only the ring contents do.
     latch = nmi_latch_for_rate(NMI_RATE, system)

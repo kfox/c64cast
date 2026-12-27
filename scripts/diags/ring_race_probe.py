@@ -72,6 +72,7 @@ from c64cast.audio.audio_handlers import (
     CIA2_ICR_DISABLE_ALL,
     CIA2_ICR_ENABLE_TIMER_A_NMI,
     CIA2_TIMER_A_CONTINUOUS,
+    LOOPING_RING_NMI_ROUTINE,
     READ_PTR_LO_ADDR,
     RING_BUFFER_ADDR,
     RING_BUFFER_END,
@@ -118,7 +119,7 @@ def setup(be, system: str) -> None:
         dsp_params=DSPParams(enabled=False),
     )
     st.running = True
-    st._upload_nmi_and_buffers()
+    st._upload_nmi_and_buffers(LOOPING_RING_NMI_ROUTINE)
     be.write_memory_file(f"{RING_BUFFER_ADDR:04X}", bytes([SENTINEL]) * RING_BUFFER_SIZE)
 
 

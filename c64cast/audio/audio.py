@@ -563,8 +563,10 @@ class AudioStreamer:
         REU pre-encoding so their bytes match the realtime callback paths."""
         return self._dac_curve
 
-    def _upload_nmi_and_buffers(self) -> None:
-        self.api.write_memory_file(f"{NMI_ROUTINE_ADDR:04X}", NMI_ROUTINE)
+    def _upload_nmi_and_buffers(self, routine: bytes = NMI_ROUTINE) -> None:
+        """``routine`` is LOOPING_RING_NMI_ROUTINE for a caller that fills the
+        ring once and lets it loop."""
+        self.api.write_memory_file(f"{NMI_ROUTINE_ADDR:04X}", routine)
         self.api.write_memory_file(
             f"{RING_BUFFER_ADDR:04X}", bytes([self._neutral_byte] * RING_BUFFER_SIZE)
         )

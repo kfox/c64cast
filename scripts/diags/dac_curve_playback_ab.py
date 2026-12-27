@@ -45,6 +45,7 @@ from c64cast.audio.audio_handlers import (
     CIA2_ICR_DISABLE_ALL,
     CIA2_ICR_ENABLE_TIMER_A_NMI,
     CIA2_TIMER_A_CONTINUOUS,
+    LOOPING_RING_NMI_ROUTINE,
     RING_BUFFER_ADDR,
     RING_BUFFER_SIZE,
     encode_floats_to_dac,
@@ -137,7 +138,7 @@ def main() -> int:
             dsp_params=DSPParams(enabled=False),
         )
         st.running = True
-        st._upload_nmi_and_buffers()  # installs the Mahoney SID env
+        st._upload_nmi_and_buffers(LOOPING_RING_NMI_ROUTINE)  # installs the Mahoney SID env
         latch = nmi_latch_for_rate(dsr.NMI_RATE, args.system)
         be.write_regs(f"{CIA2.ICR:04X}", CIA2_ICR_DISABLE_ALL, CIA2_CRA_STOP)
         be.write_regs(f"{CIA2.TIMER_A_LO:04X}", latch & 0xFF, (latch >> 8) & 0xFF)

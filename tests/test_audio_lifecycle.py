@@ -30,7 +30,9 @@ from _fakes import (
     FrozenClock,
     SleepDrivenClock,
     discard_retired,
+    nmi_routine_at,
     quiet_logging,
+    run_irq_handler,
 )
 
 from c64cast.audio import audio as audio_mod
@@ -1629,6 +1631,7 @@ class StallFindsACrashedMachineTest(unittest.TestCase):
     # $C000-$C04F as a TeensyROM+ left it after a REU copy aimed by a lost
     # register write ran on from $BF40: screen codes over the routine.
     OVERWRITTEN = bytes.fromhex("131313131313244612121212133717131313131e131313171313171716171713")
+    OVERWRITTEN += audio_mod.NMI_ROUTINE[len(OVERWRITTEN) :]
 
     def test_an_overwritten_handler_is_a_crash(self):
         api = _CrashedMachineAPI(nmi_vector=audio_mod.NMI_ROUTINE_ADDR, routine=self.OVERWRITTEN)
@@ -1655,13 +1658,19 @@ class StallFindsACrashedMachineTest(unittest.TestCase):
         self.assertEqual(s.servo.gap_max, -1, "a reading outside the ring paced nothing")
 
     def test_a_moved_read_pointer_is_not_an_overwritten_handler(self):
-        routine = bytearray(audio_mod.NMI_ROUTINE)
-        routine[5:7] = bytes([0x34, 0x52])  # R = $5234, its own operand
-        api = _CrashedMachineAPI(nmi_vector=audio_mod.NMI_ROUTINE_ADDR, routine=bytes(routine))
-        with self.assertNoLogs(audio_rate_mod.log, level="ERROR"):
-            with self.assertLogs(audio_rate_mod.log, level="WARNING"):
-                s = self._stall(api, bitmap=True)
-        self.assertFalse(s.machine_crashed.is_set())
+        # The lower half of a page, then the upper with the copies made.
+        for r in (0x5234, 0x5280):
+            run = run_irq_handler(
+                nmi_routine_at(r - 1), addr=audio_mod.NMI_ROUTINE_ADDR, seed={}, rti=True
+            )
+            start = audio_mod.NMI_ROUTINE_ADDR
+            routine = bytes(run.memory.ram[start : start + len(audio_mod.NMI_ROUTINE)])
+            api = _CrashedMachineAPI(nmi_vector=start, routine=routine)
+            with self.subTest(r=f"${r:04X}"):
+                with self.assertNoLogs(audio_rate_mod.log, level="ERROR"):
+                    with self.assertLogs(audio_rate_mod.log, level="WARNING"):
+                        s = self._stall(api, bitmap=True)
+                self.assertFalse(s.machine_crashed.is_set())
 
     def test_an_unanswered_look_is_not_taken_for_a_crash(self):
         api = _CrashedMachineAPI(nmi_vector=None)
