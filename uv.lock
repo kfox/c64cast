@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version >= '3.15'",
@@ -343,8 +343,8 @@ requires-dist = [
     { name = "fastapi", marker = "extra == 'web'", specifier = ">=0.169.0,<1" },
     { name = "fastapi", marker = "extra == 'wled'", specifier = ">=0.169.0,<1" },
     { name = "lz4", specifier = ">=4.4.5,<5" },
-    { name = "mediapipe", marker = "extra == 'all'", specifier = ">=1.4.0,<1.5" },
-    { name = "mediapipe", marker = "extra == 'vision'", specifier = ">=1.4.0,<1.5" },
+    { name = "mediapipe", marker = "extra == 'all'", specifier = ">=1.4.0,<1.6" },
+    { name = "mediapipe", marker = "extra == 'vision'", specifier = ">=1.4.0,<1.6" },
     { name = "mido", marker = "extra == 'all'", specifier = ">=1.3.3,<2" },
     { name = "mido", marker = "extra == 'midi'", specifier = ">=1.3.3,<2" },
     { name = "numpy", specifier = ">=2.5.5,<3" },
@@ -1503,7 +1503,7 @@ wheels = [
 
 [[package]]
 name = "mediapipe"
-version = "1.4.0"
+version = "1.5.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "absl-py" },
@@ -1515,11 +1515,11 @@ dependencies = [
     { name = "sounddevice" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/7f/28/e8553478aa3690c3c6fe23ea8e75c997742facc8a534b39f978b69a7c01d/mediapipe-1.4.0-py3-none-macosx_11_0_arm64.whl", hash = "sha256:375da7a3b4e4d5ffbcdbef53b849bc51e029c0d8a306da961df43a2964710b31", size = 33531870, upload-time = "2026-12-11T21:38:59.009Z" },
-    { url = "https://files.pythonhosted.org/packages/c8/e1/f2382e6b0fc13d9224d2c6b93a8d95b127e81fe7bb9e3ffc2534d8f7a573/mediapipe-1.4.0-py3-none-manylinux_2_28_aarch64.whl", hash = "sha256:ade464874424f2ac2b6562f20fa66e28b9107792bfa123073fe29e6bd698a835", size = 39258183, upload-time = "2026-12-11T21:39:02.235Z" },
-    { url = "https://files.pythonhosted.org/packages/14/e0/bbdf6948cc8013ba8fd694c3ea91759b2d077d1fb91fe71eef91e19cb6cf/mediapipe-1.4.0-py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:cb7847db594a20f00b057105000508492d00af1036824528c9a206e29a8f6b76", size = 41896337, upload-time = "2026-12-11T21:39:05.231Z" },
-    { url = "https://files.pythonhosted.org/packages/e2/d7/39833dd73c62f82802000b98c579a7e0beabb0b0a67b26c2536ccb0f1582/mediapipe-1.4.0-py3-none-win_amd64.whl", hash = "sha256:584822d48995141ba4ee0611b710258dfbe06ec8e413ccbe0de52a903d20daef", size = 34730902, upload-time = "2026-12-11T21:39:07.988Z" },
-    { url = "https://files.pythonhosted.org/packages/f7/74/e6cca479c5d10a8116f058f5a6664276e693b1065bf6dc7837897e165453/mediapipe-1.4.0-py3-none-win_arm64.whl", hash = "sha256:63aad82bec623f9a94f5a685432b2d9af4948eb6c14d282774f447e1babb2162", size = 32502986, upload-time = "2026-12-11T21:39:10.913Z" },
+    { url = "https://files.pythonhosted.org/packages/4e/8a/fa5091743e6c40176bd46bf4b5281937c53374ff0eec4a9b2b3c74f71549/mediapipe-1.5.0-py3-none-macosx_11_0_arm64.whl", hash = "sha256:bc0e7f2d19f75b8ff87ec6f160d7957e86ad6c03dc798ca1bb71700014605e72", size = 18003293, upload-time = "2026-12-18T17:11:29.627Z" },
+    { url = "https://files.pythonhosted.org/packages/10/08/1ff0bf755562962b3460a20c6c2305facdc167325a7143cdd556068223ca/mediapipe-1.5.0-py3-none-manylinux_2_28_aarch64.whl", hash = "sha256:348ac5dace0f7ae35562b4121192bde27662a08715358b2c297ce2bede211785", size = 23336783, upload-time = "2026-12-18T17:11:33.525Z" },
+    { url = "https://files.pythonhosted.org/packages/6a/43/228438b0d3758fa2796fc0cdc3e01a6c5a193646c9b0f2bd1260c8008c95/mediapipe-1.5.0-py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:1d1b1ef3be8037627342b19cfb8b16e482a406850d8c3f8439664b59774b6223", size = 25714050, upload-time = "2026-12-18T17:11:36.628Z" },
+    { url = "https://files.pythonhosted.org/packages/b3/e6/6dfe1e42762837831be891206f7a860acb5f6df56c0b911c03d58b6adcbf/mediapipe-1.5.0-py3-none-win_amd64.whl", hash = "sha256:7e259ee37ddbdfa3acf9f76f45d30ba366c78ac22c31093a0eeaaf05113eada7", size = 33751064, upload-time = "2026-12-18T17:11:40.555Z" },
+    { url = "https://files.pythonhosted.org/packages/8e/99/6ce55112a527069beaff7bdc97bbc0f65b7d8bacd089ccbd2ab91e3ac913/mediapipe-1.5.0-py3-none-win_arm64.whl", hash = "sha256:a30ba3ef45817555fd0622057861741165aa1bf3b5935e9e504aa203b566b454", size = 31519111, upload-time = "2026-12-18T17:11:44.806Z" },
 ]
 
 [[package]]
