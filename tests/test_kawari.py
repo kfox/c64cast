@@ -62,6 +62,7 @@ class FakeKawari:
         active: bool = False,
         hires_mode: int = 0,
         cap_lo: int = 0b11001110,
+        cap_hi: int = 0,
         drop_offset: int | None = None,
         lose_offset: int | None = None,
         version: tuple[int, int] = (1, 17),
@@ -83,6 +84,14 @@ class FakeKawari:
         self.overlay[kawari.OVERLAY_CHIP_MODEL] = model
         self.overlay[kawari.OVERLAY_VERSION : kawari.OVERLAY_VERSION + 2] = bytes(version)
         self.overlay[kawari.OVERLAY_CAP_LO] = cap_lo
+        self.overlay[kawari.OVERLAY_CAP_HI] = cap_hi
+        # Every start of the co-processor: its start address and speed.
+        self.coprocessor_starts: list[tuple[int, int]] = []
+        if cap_hi & kawari.CAP_HI_COPROCESSOR:
+            # As a board on firmware 1.20 was found: reset, IRQ, NMI and hold
+            # all set, at the slowest speed.
+            self.overlay[kawari.OVERLAY_COPROCESSOR_START : 0x23] = b"\xff\xff\x0f"
+            self.overlay[kawari.OVERLAY_COPROCESSOR_SPEED] = 3
         self.overlay[kawari.OVERLAY_VARIANT : kawari.OVERLAY_VARIANT + 6] = b"MAINLG"
         self.overlay[kawari.OVERLAY_LUMA : kawari.OVERLAY_COMPOSITE_END] = bytes(_COMPOSITE)
         self.overlay[0x80:0x82] = bytes([_BLACK_LEVEL, _BURST])
@@ -173,6 +182,8 @@ class FakeKawari:
                 self.lose_offset = None
                 self.losses += 1
             elif self._takes(self.port_addr & 0xFF):
+                if self.port_addr == kawari.OVERLAY_COPROCESSOR_CONTROL:
+                    self._control_coprocessor(value)
                 self.overlay[self.port_addr & 0xFF] = value
         elif addr == kawari.VIDEO_MEM_1_VAL:
             self.vram[(self.port_addr + (self.dma_count & 0xFF)) & 0xFFFF] = value
@@ -182,6 +193,13 @@ class FakeKawari:
             self.hires_mode = value
         elif addr == kawari.HIRES_BLOCK:
             self.hires_block = value
+
+    def _control_coprocessor(self, value: int) -> None:
+        was_in_reset = self.overlay[kawari.OVERLAY_COPROCESSOR_CONTROL] & 1
+        if was_in_reset and value == kawari.COPROCESSOR_RUNNING:
+            start = self.overlay[kawari.OVERLAY_COPROCESSOR_START :][:2]
+            speed = self.overlay[kawari.OVERLAY_COPROCESSOR_SPEED]
+            self.coprocessor_starts.append((int.from_bytes(start, "little"), speed))
 
     def _copy(self) -> None:
         self.copies += 1
@@ -216,6 +234,8 @@ class FakeKawari:
             if self._takes(self.port_addr & 0xFF):
                 self.last_read = self.overlay[self.port_addr & 0xFF]
             return bytes([self.last_read])
+        if address == kawari.VIDEO_MEM_1_VAL and not self.flags & kawari.FLAGS_BOTH_PORTS_DMA:
+            return bytes([self.vram[(self.port_addr + (self.dma_count & 0xFF)) & 0xFFFF]])
         return b"\xff" * length
 
     def flush(self) -> None:
@@ -573,6 +593,86 @@ class HiresTest(unittest.TestCase):
         found = _a_kawari(fake)
         with mock.patch.object(kawari, "DMA_WAIT_S", 0.01):
             self.assertFalse(found.fill_vram(0, 4, 0))
+
+
+class CoprocessorTest(unittest.TestCase):
+    """The 6502 co-processor in a Kawari on firmware 1.20 or later."""
+
+    CONTROL = kawari.OVERLAY_COPROCESSOR_CONTROL
+
+    def found(self, **options) -> tuple[FakeKawari, kawari.Kawari]:
+        bus = FakeKawari(cap_hi=kawari.CAP_HI_COPROCESSOR, **options)
+        found = kawari.probe(bus)
+        assert found is not None
+        return bus, found
+
+    def test_the_capability_is_cap_hi_bit_0(self):
+        self.assertTrue(self.found()[1].info.has_coprocessor)
+        without = kawari.probe(FakeKawari(cap_hi=0b10))
+        assert without is not None
+        self.assertFalse(without.info.has_coprocessor)
+
+    def test_a_program_left_running_is_stopped_at_the_probe(self):
+        bus = FakeKawari(cap_hi=kawari.CAP_HI_COPROCESSOR)
+        bus.overlay[self.CONTROL] = kawari.COPROCESSOR_RUNNING
+        kawari.probe(bus)
+        self.assertEqual(bus.overlay[self.CONTROL], kawari.COPROCESSOR_IN_RESET)
+
+    def test_the_probe_leaves_the_control_byte_of_a_board_without_one_alone(self):
+        bus = FakeKawari()
+        bus.overlay[self.CONTROL] = 0x55
+        kawari.probe(bus)
+        self.assertEqual(bus.overlay[self.CONTROL], 0x55)
+
+    def test_starting_runs_from_the_address_at_full_speed(self):
+        bus, found = self.found()
+        self.assertTrue(found.start_coprocessor(0x7E12))
+        self.assertEqual(bus.coprocessor_starts, [(0x7E12, kawari.COPROCESSOR_FULL_SPEED)])
+
+    def test_starting_again_resets_a_running_program(self):
+        bus, found = self.found()
+        found.start_coprocessor(0x0200)
+        found.start_coprocessor(0x0300)
+        self.assertEqual([address for address, _speed in bus.coprocessor_starts], [0x0200, 0x0300])
+
+    def test_stopping_holds_it_in_reset(self):
+        bus, found = self.found()
+        found.start_coprocessor(0x0200)
+        self.assertTrue(found.stop_coprocessor())
+        self.assertEqual(bus.overlay[self.CONTROL], kawari.COPROCESSOR_IN_RESET)
+
+    def test_outside_hires_the_registers_are_locked_again(self):
+        bus, found = self.found()
+        found.start_coprocessor(0x0200)
+        self.assertFalse(bus.active)
+
+    def test_during_hires_the_ports_go_back_to_dma(self):
+        bus, found = self.found()
+        found.enter_hires(kawari.HIRES_160X200, 1)
+        found.start_coprocessor(0x0200)
+        self.assertEqual(bus.flags, kawari.FLAGS_BOTH_PORTS_DMA)
+        self.assertIsNotNone(found.read_vram(0x0200))
+        self.assertEqual(bus.flags, kawari.FLAGS_BOTH_PORTS_DMA)
+
+    def test_loaded_bytes_read_back_from_video_memory(self):
+        bus, found = self.found()
+        found.enter_hires(kawari.HIRES_160X200, 1)
+        self.assertTrue(found.load_vram(0x0200, b"\xa9\x01\x60", 0x6000))
+        self.assertEqual(bus.vram[0x0200:0x0203], b"\xa9\x01\x60")
+        self.assertEqual([found.read_vram(0x0200 + i) for i in range(3)], [0xA9, 0x01, 0x60])
+
+    def test_a_load_the_link_lost_copies_nothing(self):
+        bus, found = self.found()
+        found.enter_hires(kawari.HIRES_160X200, 1)
+        with mock.patch.object(bus, "write_memory"):
+            self.assertFalse(found.load_vram(0x0200, b"\xa9\x01", 0x6000))
+        self.assertEqual(bus.vram[0x0200:0x0202], b"\0\0")
+
+    def test_a_load_whose_copy_never_finishes_fails(self):
+        _bus, found = self.found(stall_dma=True)
+        found.enter_hires(kawari.HIRES_160X200, 1)
+        with mock.patch.object(kawari, "DMA_WAIT_S", 0.0):
+            self.assertFalse(found.load_vram(0x0200, b"\xa9", 0x6000))
 
 
 class HiresPaletteTest(unittest.TestCase):
