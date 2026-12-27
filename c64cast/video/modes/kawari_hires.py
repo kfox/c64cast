@@ -146,6 +146,8 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
     (`frame_delta`), and the C64 copies and flips them itself
     (`modes_irq.kawari_delta_code`)."""
 
+    paces_its_pushes = True
+
     hires_mode: ClassVar[int]
     # The two values of $D038 the picture flips between, and how much video
     # memory each step of that register moves it by.

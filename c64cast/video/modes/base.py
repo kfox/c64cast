@@ -7,7 +7,7 @@ from __future__ import annotations
 import itertools
 import logging
 from dataclasses import dataclass
-from typing import TypedDict
+from typing import ClassVar, TypedDict
 
 import cv2
 import numpy as np
@@ -566,6 +566,9 @@ class DisplayMode:
     # override target_fps. None = the playlist default (60 NTSC / 50 PAL);
     # bitmap modes cannot sustain that over HTTP and cap at 30.
     default_target_fps: float | None = None
+    # True when push() itself holds frames back to what the machine keeps up
+    # with, so a video needs no lower cap for the DAC audio's sake.
+    paces_its_pushes: ClassVar[bool] = False
     # True if compose() + push() are implemented, which lets overlays mutate the
     # buffers between them so one set of writes carries scene and overlay
     # together. Two separate write passes stomp each other on alternate frames.

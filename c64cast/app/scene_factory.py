@@ -2556,6 +2556,10 @@ def _frame_push_default_fps(
     protect, and off-bus sampler audio does not contend at all — both keep the
     playlist system default.
 
+    A mode whose push holds frames back itself (``paces_its_pushes``, the
+    Kawari ones) plays a video at half the system rate with the DAC too: at
+    30 fps on NTSC its audio ring writes were late no more often than at 20.
+
     Otherwise char modes (petscii/mcm/blank) are cheap — a ~1 KB delta-cached
     screen — so they keep the playlist system default; this returns ``None``
     for them and the caller leaves ``target_fps`` unset.
@@ -2584,7 +2588,9 @@ def _frame_push_default_fps(
     Worth revisiting the DAC/muted caps once the firmware no longer halts the
     CPU on DMA writes (see ``u64ii_firmware_build`` / ``u64_zero_halt_dma_path``).
     """
-    if has_digitized_audio and (mode.is_bitmapped or always_fresh):
+    if has_digitized_audio and (always_fresh or mode.is_bitmapped):
+        if mode.paces_its_pushes and not always_fresh:
+            return _half_system_rate(system)
         return 20.0
     if not mode.is_bitmapped:
         return None

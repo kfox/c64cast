@@ -28,14 +28,18 @@ from c64cast.app import config as cfgmod
 from c64cast.app import scene_factory
 from c64cast.app.scene_factory import _frame_push_default_fps
 from c64cast.video.modes import DisplayMode
+from c64cast.video.modes.kawari_hires import Kawari160DisplayMode, Kawari320DisplayMode
 
 sys.path.insert(0, os.path.dirname(__file__))
 from _fakes import FakeAPI, quiet_logging  # noqa: E402
 
 
 def _mode(is_bitmapped: bool) -> DisplayMode:
-    """Minimal stand-in — the helper only reads `mode.is_bitmapped`."""
-    return cast(DisplayMode, types.SimpleNamespace(is_bitmapped=is_bitmapped))
+    """Minimal stand-in, with the two flags the helper reads."""
+    return cast(
+        DisplayMode,
+        types.SimpleNamespace(is_bitmapped=is_bitmapped, paces_its_pushes=False),
+    )
 
 
 class FramePushDefaultFpsTest(unittest.TestCase):
@@ -89,6 +93,15 @@ class FramePushDefaultFpsTest(unittest.TestCase):
     def test_bitmap_with_digitized_audio_is_20_both_standards(self):
         self.assertEqual(_frame_push_default_fps(_mode(True), True, "NTSC"), 20.0)
         self.assertEqual(_frame_push_default_fps(_mode(True), True, "PAL"), 20.0)
+
+    def test_a_kawari_video_with_dac_audio_is_half_system_rate(self):
+        for mode in (Kawari160DisplayMode(), Kawari320DisplayMode()):
+            with self.subTest(mode=mode.name):
+                self.assertEqual(_frame_push_default_fps(mode, True, "NTSC"), 30.0)
+                self.assertEqual(_frame_push_default_fps(mode, True, "PAL"), 25.0)
+                self.assertEqual(
+                    _frame_push_default_fps(mode, True, "NTSC", always_fresh=True), 20.0
+                )
 
     def test_bitmap_without_audio_is_half_system_rate(self):
         self.assertEqual(_frame_push_default_fps(_mode(True), False, "NTSC"), 30.0)
