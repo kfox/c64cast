@@ -226,6 +226,7 @@ class NestedNmiTest(unittest.TestCase):
         ram = [0] * 0x10000
         ram[NMI_ROUTINE_ADDR : NMI_ROUTINE_ADDR + len(routine)] = routine
         mpu = MPU(memory=ram)
+        mpu.p |= mpu.DECIMAL  # as an interrupted SED would leave it
         stream = self._stream_from(r)
         played: list[int] = []
         lengths: list[int] = []
@@ -272,7 +273,7 @@ class NestedNmiTest(unittest.TestCase):
         self.assertEqual(routine, nmi_routine_at(end), f"{where}: the routine's state afterwards")
 
     def _starts(self) -> list[int]:
-        pages = (RING_BUFFER_HI + 0x0F, RING_BUFFER_END_HI - 1)
+        pages = range(RING_BUFFER_END_HI - 3, RING_BUFFER_END_HI)
         return [(p << 8) | lo for p in pages for lo in (0x10, 0x7D, 0x7E, 0x7F, 0xFD, 0xFE, 0xFF)]
 
     def test_one_nested_nmi_at_any_instruction(self):
