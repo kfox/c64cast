@@ -46,6 +46,13 @@ _PAD_TRIES = 4
 # than its length bytes, one in 255 of a frame, so the program never overwrites
 # what it has yet to read.
 IN_PLACE_MARGIN = 160
+# What each step of the program takes, page crossings included.
+_FRAME_CYCLES = 500
+_SEQUENCE_CYCLES = 95
+_LENGTH_CYCLES = 60
+_LITERAL_CYCLES = 26
+_COPIED_CYCLES = 19
+_PAYLOAD_BYTE_CYCLES = 0.5
 JOB_BYTES = 4  # payload address lo and hi, target address hi, frame number
 
 
@@ -141,29 +148,17 @@ def _lz4(new: bytes, dictionary: bytes) -> bytes:
 
 def _sequences(block: bytes) -> Iterator[_Sequence]:
     at = 0
-
-    def length(nibble: int) -> int:
-        nonlocal at
-        total = nibble
-        more = nibble == _NIBBLE_MAX
-        while more:
-            total += block[at]
-            more = block[at] == 255
-            at += 1
-        return total
-
     while True:
         token = block[at]
-        at += 1
-        count = length(token >> 4)
+        count, at = _length(block, at + 1, token >> 4)
         literals = block[at : at + count]
         at += count
         if at == len(block):
             yield _Sequence(literals, 0, 0)
             return
         distance = block[at] | block[at + 1] << 8
-        at += 2
-        yield _Sequence(literals, distance, length(token & 0x0F) + MIN_MATCH)
+        extra, at = _length(block, at + 2, token & _NIBBLE_MAX)
+        yield _Sequence(literals, distance, extra + MIN_MATCH)
 
 
 def _encode(sequences: list[_Sequence], kept: _Kept | None) -> bytes:
@@ -191,13 +186,52 @@ def _further(count: int) -> bytes:
     return b"\xff" * whole + bytes([rest])
 
 
+def unpack_cycles(payload: bytes, frame_bytes: int) -> float:
+    """The co-processor cycles, or a few percent more, that `payload` takes."""
+    cycles = _FRAME_CYCLES + len(payload) * _PAYLOAD_BYTE_CYCLES
+    at = written = 0
+    while True:
+        token = payload[at]
+        start = at + 1
+        literals, at = _length(payload, start, token >> 4)
+        cycles += (at - start) * _LENGTH_CYCLES + literals * _LITERAL_CYCLES
+        at += literals
+        written += literals
+        if written >= frame_bytes:
+            return cycles
+        kept = payload[at] == 0
+        start = at + (1 if kept else 2)
+        extra, at = _length(payload, start, token & _NIBBLE_MAX)
+        length = extra + MIN_MATCH
+        written += length
+        cycles += _SEQUENCE_CYCLES + (at - start) * _LENGTH_CYCLES
+        if not kept:
+            cycles += length * _COPIED_CYCLES
+        if written >= frame_bytes:
+            return cycles
+
+
+def _length(payload: bytes, at: int, nibble: int) -> tuple[int, int]:
+    """The count a token's `nibble` starts, with its further bytes from
+    `at`, and where they end."""
+    total = nibble
+    more = nibble == _NIBBLE_MAX
+    while more:
+        total += payload[at]
+        more = payload[at] == 255
+        at += 1
+    return total, at
+
+
 @dataclass(frozen=True)
 class Unpacker:
     """The program that unpacks each payload whose job reaches one of `jobs`.
 
     A job is `JOB_BYTES` long, its number last. The program takes the job
     numbered one more than the byte at `done`, and stores that number there
-    once the frame is whole. It runs from the byte after `done`.
+    once the frame is whole. While it waits it keeps reading `done`, so
+    whoever skips a number can store the one before the next. It runs from
+    the byte after `done`.
 
     It uses no zero page and no stack, which are the first lines of the
     picture in one of a 320x200 mode's two blocks, so its variables are the
@@ -271,11 +305,10 @@ def _source(frame_bytes: int, jobs: tuple[int, ...], done: int) -> str:
         idle:
             LDX ${done:04X}
             INX
-        wait:
             CPX ${first + 3:04X}
             BEQ at_first
             CPX ${last + 3:04X}
-            BNE wait
+            BNE idle
             LDA #${last >> 8:02X}
             BNE take
         at_first:

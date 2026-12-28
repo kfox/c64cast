@@ -587,13 +587,18 @@ class CommitBudgetTest(unittest.TestCase):
         """The flip after a frame's runs are applied. The walk it starts next
         writes only to the hidden block."""
         for blocks, block_bytes in (((1, 2), 0x4000), ((0, 1), 0x8000)):
-            for chunk_bytes, verify in ((40, False), (20, True)):
+            for chunk_bytes, verify, unpacked_at in (
+                (40, False, None),
+                (20, True, None),
+                (40, False, 0x7DA4),
+            ):
                 code = modes_irq.kawari_delta_code(
                     blocks,
                     block_bytes,
                     reu_base=modes_irq.KAWARI_REU_BASE,
                     chunk_bytes=chunk_bytes,
                     verify=verify,
+                    unpacked_at=unpacked_at,
                 )
 
                 def prime(mem):
@@ -610,7 +615,7 @@ class CommitBudgetTest(unittest.TestCase):
                     ]
                     if stamps:
                         flips[line] = stamps[0]
-                with self.subTest(blocks=blocks, chunk_bytes=chunk_bytes):
+                with self.subTest(blocks=blocks, chunk_bytes=chunk_bytes, unpacked_at=unpacked_at):
                     last = max(flips)
                     self.assertEqual(sorted(flips), list(range(last + 1)))
                     self.assertLessEqual(

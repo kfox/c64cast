@@ -80,6 +80,8 @@ CAP_HI_COPROCESSOR = 0x01
 COPROCESSOR_IN_RESET = 0x01
 COPROCESSOR_RUNNING = 0x00
 COPROCESSOR_FULL_SPEED = 0
+# How many cycles it runs in one of the C64's, at full speed.
+COPROCESSOR_CLOCK_RATIO = 16
 HIRES_ENABLE = 0x10
 # Modes 010 and 100 in bits 7-5. Bit 3 would bring back the legacy modes' badlines,
 # which only take bus cycles from the DRAM copies.

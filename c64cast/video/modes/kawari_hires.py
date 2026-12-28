@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -15,6 +16,7 @@ from c64cast.hw.backend import C64Backend, HardwareProfile
 from c64cast.hw.c64 import VIC, cpu_clock, cycles_per_frame
 from c64cast.hw.delivery import write_confirmed
 from c64cast.hw.kawari import (
+    COPROCESSOR_CLOCK_RATIO,
     DMA_COUNT,
     DMA_WAIT_S,
     HIRES_160X200,
@@ -24,14 +26,13 @@ from c64cast.hw.kawari import (
 )
 from c64cast.hw.spans import Span, changed_spans
 from c64cast.video import frame_delta
-from c64cast.video.kawari_unpack import IN_PLACE_MARGIN, JOB_BYTES, Unpacker, pack
+from c64cast.video.kawari_unpack import IN_PLACE_MARGIN, JOB_BYTES, Unpacker, pack, unpack_cycles
 from c64cast.video.modes_irq import (
     FRAME_TRACKER_ADDR,
     KAWARI_DELTA_OFF_ARMED,
     KAWARI_DELTA_OFF_HOLD,
     KAWARI_DELTA_TRACKER_LEN,
     KAWARI_DELTA_WALKER_ADDR,
-    KAWARI_HIRES_FLIP_IRQ_HANDLER,
     KAWARI_HIRES_TRACKER_LEN,
     KAWARI_HIRES_TRACKER_OFF_HOLD,
     KAWARI_HIRES_TRACKER_OFF_READY,
@@ -98,7 +99,8 @@ VIDEO_LINK_SHARE = 1 - SAMPLER_LINK_BUDGET
 
 class FramePace(NamedTuple):
     """How long a frame keeps the link busy within its share, and the fields
-    the C64 takes to walk it and flip, and how long those take."""
+    the C64 and the co-processor take to put it on screen, and how long those
+    take."""
 
     link_s: float
     fields: int
@@ -140,12 +142,12 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
     sent again.
 
     Over a TeensyROM+ a frame crosses C64 RAM in parts of up to `PART_BYTES`,
-    and the host stages each part and waits on its copy. Where the Kawari has
-    a co-processor, what crosses is a payload that it unpacks into the block
-    (`kawari_unpack`). Over an Ultimate, which cannot read the C64 while a
-    picture plays, the host writes the runs a frame changed into the REU
-    (`frame_delta`), and the C64 copies and flips them itself
-    (`modes_irq.kawari_delta_code`)."""
+    and the host stages each part and waits on its copy. Over an Ultimate,
+    which cannot read the C64 while a picture plays, the host writes the runs
+    a frame changed into the REU (`frame_delta`), and the C64 copies and flips
+    them itself (`modes_irq.kawari_delta_code`). Where the Kawari has a
+    co-processor, what crosses either way is a payload that it unpacks into
+    the block (`kawari_unpack`)."""
 
     paces_its_pushes = True
 
@@ -217,7 +219,7 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
         self._palette_cue = 0
         self._unpacker = None
         self._shown_blocks = self.blocks
-        if found.info.has_coprocessor and not c64_copies:
+        if found.info.has_coprocessor:
             layout = self.unpack_layout
             self._unpacker = Unpacker(self.frame_bytes, layout.jobs, layout.done)
             self._shown_blocks = layout.blocks
@@ -237,29 +239,25 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
             # Starting leaves three bytes on its stack, inside a 320x200
             # picture's first block.
             self._clear_video_memory(found)
-            install_bank_swap_irq(
-                api,
-                kawari_hires_flip_irq(self._unpacker.done),
-                KAWARI_HIRES_TRACKER_LEN,
-                audio_pump_active=False,
-            )
-            found.flips_held_by(self._flips_held)
-            return
+        unpacked_at = None if self._unpacker is None else self._unpacker.done
         if not c64_copies:
             install_bank_swap_irq(
                 api,
-                KAWARI_HIRES_FLIP_IRQ_HANDLER,
+                kawari_hires_flip_irq(unpacked_at),
                 KAWARI_HIRES_TRACKER_LEN,
                 audio_pump_active=False,
             )
+            if self._unpacker is not None:
+                found.flips_held_by(self._flips_held)
             return
         chunk_bytes = reu_chunk_bytes(api.profile, nmi_audio=self.nmi_audio)
         code = kawari_delta_code(
-            self.blocks,
+            self._shown_blocks,
             self.block_bytes,
             reu_base=self._reu_base,
             chunk_bytes=chunk_bytes,
             verify=api.profile.reu_register_writes_unreliable,
+            unpacked_at=unpacked_at,
         )
         self._irq_budget_bytes = kawari_irq_budget_bytes(chunk_bytes)
         self._run_cost_bytes = kawari_run_cost_bytes(chunk_bytes)
@@ -269,7 +267,7 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
             code.handler,
             KAWARI_DELTA_TRACKER_LEN,
             audio_pump_active=False,
-            tracker_init=kawari_delta_tracker(self.blocks[self._shown]),
+            tracker_init=kawari_delta_tracker(self._shown_blocks[self._shown]),
         )
         found.copies_driven_by_the_c64(self._copies_held)
 
@@ -301,7 +299,7 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
         self._hooked = False
         if self._kawari is not None and self._c64_copies:
             self._kawari.copies_driven_by_the_c64(None)
-        if self._kawari is not None and self._unpacker is not None:
+        elif self._kawari is not None and self._unpacker is not None:
             self._kawari.flips_held_by(None)
         uninstall_bank_swap_irq(api, drain_reu_copy=self._c64_copies)
         if self._kawari is not None:
@@ -392,20 +390,32 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
         return not api.writes_lost_since(mark)
 
     def _packed_parts(self, pixels: np.ndarray, hidden: int) -> list[FramePart]:
-        """The payload that unpacks to `pixels` in block `hidden`, and the
-        job that starts it, under the next frame number."""
-        layout = self.unpack_layout
-        payload = pack(
-            None if self._sent is None else self._sent.tobytes(),
-            pixels.tobytes(),
-            None if self._hidden_frame is None else self._hidden_frame.tobytes(),
-            in_place=layout.in_place,
-        )
+        """What unpacks to `pixels` in block `hidden`, under the next frame
+        number."""
+        payload = self._packed(self._sent, pixels, self._hidden_frame)
         self._frame_number = (self._frame_number + 1) & 0xFF
+        start, job = self._job(payload, hidden, self._frame_number)
+        return self._split(start, payload + job)
+
+    def _packed(
+        self, shown: np.ndarray | None, pixels: np.ndarray, target: np.ndarray | None
+    ) -> bytes:
+        """The payload that unpacks to `pixels`, given the frame on screen
+        and the one in the block it goes to, where they are known."""
+        return pack(
+            None if shown is None else shown.tobytes(),
+            pixels.tobytes(),
+            None if target is None else target.tobytes(),
+            in_place=self.unpack_layout.in_place,
+        )
+
+    def _job(self, payload: bytes, hidden: int, number: int) -> tuple[int, bytes]:
+        """Where in video memory `payload` goes to be unpacked into block
+        `hidden`, and the job that follows it there."""
+        layout = self.unpack_layout
         start = layout.jobs[hidden] - len(payload)
         target = layout.blocks[hidden] * self.block_bytes
-        job = start.to_bytes(2, "little") + bytes([target >> 8, self._frame_number])
-        return self._split(start, payload + job)
+        return start, start.to_bytes(2, "little") + bytes([target >> 8, number])
 
     def _split(self, dest: int, data: bytes) -> list[FramePart]:
         """`data` as parts that take turns in the staging areas, across
@@ -419,8 +429,8 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
         return parts
 
     def _push_through_the_reu(self, api: C64Backend, pixels: np.ndarray) -> None:
-        """Write the runs that turn the frame two before into this one into
-        the next REU slot, in one write, and arm its number. A frame that
+        """Write what turns the frames before into this one into the next
+        REU slot, in one write, and arm its number. A frame that
         comes before the link and the C64 are done with the last is dropped."""
         assert self._kawari is not None
         newest = self._armed_frames.get(self._frame_number)
@@ -433,16 +443,8 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
             self._keyframes_due = len(self.blocks)
             self._since_keyframes = 0
         number = (self._frame_number + 1) & 0xFF
-        base_number = (number - 2) & 0xFF
-        base = None if self._keyframes_due else self._armed_frames.get(base_number)
-        payload = frame_delta.encode(
-            base,
-            pixels,
-            number=number,
-            base_number=base_number,
-            max_runs=KAWARI_MAX_RUNS,
-            max_run_bytes=KAWARI_MAX_RUN_BYTES,
-            cost=lambda size, runs: self._pace(api.profile, size, runs).interval_s,
+        payload, unpack_s = (self._changed_runs if self._unpacker is None else self._packed_runs)(
+            api.profile, pixels, number
         )
         mark = api.write_loss_mark()
         with self._kawari.frame_copies():
@@ -450,7 +452,7 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
             api.write_memory(f"{_ARMED_ADDR:04X}", f"{number:02X}")
         self._frame_number = number
         head = frame_delta.header(payload)
-        pace = self._pace(api.profile, len(payload), head.runs)
+        pace = self._pace(api.profile, len(payload), head.runs, unpack_s)
         self._link_free_at = now + pace.interval_s
         log.debug(
             "%s frame %d%s: %d bytes, %d runs; link %.1f ms, C64 %d fields (%.1f ms); "
@@ -474,13 +476,60 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
         self._since_keyframes += 1
         self._keyframes_due = max(0, self._keyframes_due - 1)
 
-    def _pace(self, profile: HardwareProfile, size: int, runs: int) -> FramePace:
+    def _changed_runs(
+        self, profile: HardwareProfile, pixels: np.ndarray, number: int
+    ) -> tuple[bytes, None]:
+        """The runs that turn the frame two before into frame `number`."""
+        base_number = (number - 2) & 0xFF
+        base = None if self._keyframes_due else self._armed_frames.get(base_number)
+        payload = frame_delta.encode(
+            base,
+            pixels,
+            number=number,
+            base_number=base_number,
+            max_runs=KAWARI_MAX_RUNS,
+            max_run_bytes=KAWARI_MAX_RUN_BYTES,
+            cost=lambda size, runs: self._pace(profile, size, runs, None).interval_s,
+        )
+        return payload, None
+
+    def _packed_runs(
+        self, profile: HardwareProfile, pixels: np.ndarray, number: int
+    ) -> tuple[bytes, float]:
+        """The runs that put what unpacks to frame `number` into video
+        memory, and how long the co-processor then takes. It copies from both
+        the frames before, so without them it is a keyframe."""
+        base_number = (number - 2) & 0xFF
+        shown = self._armed_frames.get((number - 1) & 0xFF)
+        target = self._armed_frames.get(base_number)
+        keyframe = bool(self._keyframes_due) or target is None
+        if keyframe:
+            shown = target = None
+        packed = self._packed(shown, pixels, target)
+        start, job = self._job(packed, number & 1, number)
+        payload = frame_delta.place(
+            packed + job,
+            start,
+            number=number,
+            base_number=None if keyframe else base_number,
+            max_run_bytes=KAWARI_MAX_RUN_BYTES,
+        )
+        clock_hz = COPROCESSOR_CLOCK_RATIO * cpu_clock(profile.system)
+        return payload, unpack_cycles(packed, self.frame_bytes) / clock_hz
+
+    def _pace(
+        self, profile: HardwareProfile, size: int, runs: int, unpack_s: float | None
+    ) -> FramePace:
         """What a payload of `size` bytes in `runs` runs costs the link, with
-        its arming, and the C64, to walk and flip."""
+        its arming, and the C64, to walk and flip, with the co-processor's
+        `unpack_s` between the two."""
         link_s = (profile.write_cost_s(size) + profile.write_cost_s(1)) / VIDEO_LINK_SHARE
         work = size + runs * self._run_cost_bytes
-        fields = -(-work // self._irq_budget_bytes) + 1
         field_s = cycles_per_frame(profile.system) / cpu_clock(profile.system)
+        if unpack_s is None:
+            fields = -(-work // self._irq_budget_bytes) + 1
+        else:
+            fields = math.ceil(work / self._irq_budget_bytes + unpack_s / field_s)
         return FramePace(link_s, fields, fields * field_s)
 
     @contextmanager
@@ -565,7 +614,7 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
 
 
 def reu_transport(profile: HardwareProfile) -> bool:
-    """Whether frames cross as runs written to the REU, which the C64 applies
+    """Whether frames cross as runs written to the REU, which the C64 copies
     itself, rather than as parts the host stages and copies."""
     if profile.family == "ultimate":
         return True

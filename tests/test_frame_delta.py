@@ -100,6 +100,20 @@ class HeaderTest(unittest.TestCase):
         self.assertEqual(payload[fd.BASE], 0)
 
 
+class PlaceTest(unittest.TestCase):
+    def test_data_is_written_where_it_was_placed(self):
+        base, new = _frames(1, 10)
+        data = new[: 2 * MAX_RUN_BYTES + 5]
+        payload = fd.place(data, 3000, number=7, base_number=5, max_run_bytes=MAX_RUN_BYTES)
+        self.assertEqual(fd.header(payload), fd.Header(7, 5, False, 3))
+        expected = base[:3000] + data + base[3000 + len(data) :]
+        self.assertEqual(fd.apply(base, payload), expected)
+
+    def test_without_a_base_it_counts_as_a_keyframe(self):
+        payload = fd.place(b"\x01", 0, number=7, base_number=None, max_run_bytes=MAX_RUN_BYTES)
+        self.assertTrue(fd.header(payload).keyframe)
+
+
 class RunShapeTest(unittest.TestCase):
     def test_no_run_is_longer_than_the_cap(self):
         for seed in range(10):

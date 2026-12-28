@@ -75,6 +75,19 @@ def encode(
     return _payload(number, 0, KEYFRAME, frame, [(0, len(frame))], max_run_bytes)
 
 
+def place(
+    data: Buffer, at: int, *, number: int, base_number: int | None, max_run_bytes: int
+) -> bytes:
+    """The payload for frame `number` that writes `data` from offset `at`
+    on, over whatever is there. It counts as a keyframe unless it needs
+    frame `base_number`."""
+    flags = KEYFRAME if base_number is None else 0
+    whole = _array(data)
+    return _payload(
+        number, base_number or 0, flags, whole, [(0, len(whole))], max_run_bytes, first_offset=at
+    )
+
+
 def header(payload: bytes) -> Header:
     return Header(
         number=payload[NUMBER],
@@ -194,6 +207,7 @@ def _payload(
     frame: NDArray[np.uint8],
     spans: list[tuple[int, int]],
     max_run_bytes: int,
+    first_offset: int = 0,
 ) -> bytes:
     pieces = [
         (offset, min(offset + max_run_bytes, end))
@@ -203,6 +217,6 @@ def _payload(
     out = bytearray([number & 0xFF, base_number & 0xFF, flags])
     out += len(pieces).to_bytes(2, "little")
     for start, end in pieces:
-        out += start.to_bytes(2, "little") + (end - start).to_bytes(2, "little")
+        out += (first_offset + start).to_bytes(2, "little") + (end - start).to_bytes(2, "little")
         out += frame[start:end].tobytes()
     return bytes(out)

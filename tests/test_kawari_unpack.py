@@ -36,6 +36,9 @@ class _Coprocessor:
         self.vram[self.layout.done : self.layout.done + len(image)] = image
         self.number = first_number
         self.mpu = MPU(memory=self.vram, pc=self.unpacker.start)
+        # py65 charges a DEC of an absolute address 3 cycles.
+        self.mpu.cycletime = [*self.mpu.cycletime]
+        self.mpu.cycletime[0xCE] = 6
 
     def give(self, payload: bytes, target: int) -> None:
         self.number = (self.number + 1) & 0xFF
@@ -201,6 +204,40 @@ class JobTest(unittest.TestCase):
             frame = bytes([n]) * machine.frame_bytes
             self.assertEqual(machine.run(ku.pack(None, frame, None, in_place=False), n & 1), frame)
         self.assertEqual(machine.vram[machine.layout.done], 1)
+
+    def test_a_number_moved_on_while_it_waits_is_followed(self):
+        machine = _Coprocessor(Kawari160DisplayMode)
+        for _ in range(200):
+            machine.mpu.step()
+        machine.vram[machine.layout.done] = machine.number = 8
+        frame = bytes([9]) * machine.frame_bytes
+        self.assertEqual(machine.run(ku.pack(None, frame, None, in_place=False), 1), frame)
+
+
+class CyclesTest(unittest.TestCase):
+    def test_a_payloads_time_is_never_told_short_nor_long_by_a_tenth(self):
+        for mode_class in _MODES:
+            size = _Coprocessor(mode_class).frame_bytes
+            noise = _noise(size, 1)
+            for name, frames in {
+                "solid": [bytes(size), b"\x11" * size, bytes(size)],
+                "noise": [noise, _noise(size, 2), noise],
+                "scroll": [noise, _scrolled(noise, 80), _scrolled(noise, 160)],
+                "sparse changes": [noise, _dotted(noise, 300), _dotted(noise, 299)],
+                "dense changes": [noise, _dotted(noise, 9), _dotted(noise, 7)],
+            }.items():
+                with self.subTest(mode=mode_class.name, frames=name):
+                    machine = _Coprocessor(mode_class)
+                    shown = target = None
+                    for n, frame in enumerate(frames):
+                        payload = ku.pack(shown, frame, target, in_place=machine.layout.in_place)
+                        before = machine.mpu.processorCycles
+                        machine.run(payload, n & 1)
+                        took = machine.mpu.processorCycles - before
+                        told = ku.unpack_cycles(payload, size)
+                        self.assertGreaterEqual(told, took)
+                        self.assertLess(told, took * 1.1 + 500)
+                        shown, target = frame, shown
 
 
 class PackTest(unittest.TestCase):
