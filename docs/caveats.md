@@ -802,8 +802,9 @@ IDENTIFY round-trip gets no reply while the first connection is open.
 On firmware before 3.15 the first connection was observed to block new
 ones for a few seconds after it closed; on 3.15a a new connection after
 a clean close is served at once (about 7 ms including IDENTIFY).
-Firmware 3.15 also closes a DMA connection that has sent nothing for
-one second. `SocketDMAClient` checks for that close before every
+Firmware 3.15 and 3.15a, and C64 Ultimate 1.2.1, also close a DMA
+connection that has sent nothing for one second; 3.16 keeps it open, so an
+idle c64cast holds the service until its show ends. `SocketDMAClient` checks for that close before every
 command and reopens the connection first, so the write is not lost
 (c64cast#520; details in
 [hardware-io.md](architecture/hardware-io.md#apipy--ultimate64api--socket_dmapy--socketdmaclient)).

@@ -49,8 +49,8 @@ path and the render path share a single client rather than opening a socket
 each: a second connection is accepted but not answered while the first is
 open. On firmware before 3.15 the first one was also seen to hold new
 connections off for several seconds after it closed; 3.15 serves the next one
-at once. From 3.15 the machine also drops a connection that has been idle for a
-second. c64cast checks for that before every write and reopens the connection
+at once. Firmware 3.15 and 3.15a also drop a connection that has been idle for a
+second, as C64 Ultimate 1.2.1 does; 3.16 keeps it open. c64cast checks for that before every write and reopens the connection
 first, about 7 ms, so a pause in a slideshow costs a reconnect rather than a
 write. The `--profile` latency line counts those as `reconnects=`. The shared
 client serializes commands
@@ -107,14 +107,14 @@ Ultimate firmware 1.2.1 answer all of the ones below, and C64 Ultimate firmware
 | Live palette read, for `host_palette = auto` | ≥ 3.15a | ≥ 1.2.1 | The Ultimate 64's built-in palette is assumed, with a warning when the machine has a custom `.vpl` loaded |
 | Palette push, for `[color].hardware_palette = "source"` | ≥ 3.15a | ≥ 1.2.1 | Scenes show the machine's own palette, after one warning |
 | `Vol Master`, the mixer's master level: read when deciding whether audio is audible, and raised from `OFF` for a run that wants audio | ≥ 3.15 | ≥ 1.2.1 | Nothing to read or raise; every source plays at its own level |
-| Closes a DMA connection idle for one second | ≥ 3.15a | ≥ 1.2.1 | Nothing to recover from: the connection stays open, and the check before each write finds it alive |
+| Closes a DMA connection idle for one second | 3.15 and 3.15a only | 1.2.1 | Nothing to recover from: the connection stays open, and the check before each write finds it alive |
 | Telling that the Ultimate menu is open, in `--doctor` and at startup | ≥ 3.15 | ≥ 1.2.1 | No warning: an open menu takes the keyboard and hides the picture with nothing on the host side to say why |
 | The `[midi_control]` `joystick` action, driving a launched program's joystick ports | ≥ 3.15 | ≥ 1.2.1 | The mapping does nothing, with one warning per launcher scene |
 
 The `mouse_button` and `mouse_move` actions need the mouse that route gained
 later: c64cast looks for a `mouse` object in the route's reply when it
-connects, rather than at a version number. C64 Ultimate firmware 1.2.1 has it;
-without it the mapping does nothing, with one warning per launcher scene.
+connects, rather than at a version number. Ultimate 64 firmware 3.16 and C64
+Ultimate firmware 1.2.1 have it; without it the mapping does nothing, with one warning per launcher scene.
 
 The palette read goes over the Command Interface, and is asked of an Ultimate
 64 only: an Ultimate II+ drives a real VIC-II, so `auto` assumes that rendering

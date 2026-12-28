@@ -443,8 +443,8 @@ both a `joystick` with `port = 1` and a mouse action is refused when it loads.
 c64cast sends the motion gathered between requests in one go and holds the
 rest back while the machine still has more than a couple of reports queued,
 so a fast pad does not build up lag. The mouse needs the input route to have
-one: c64cast asks the machine when it connects, and C64 Ultimate firmware
-1.2.1 has it. On a machine without it the mouse entries do nothing, the
+one: c64cast asks the machine when it connects, and Ultimate 64 firmware 3.16
+and C64 Ultimate firmware 1.2.1 have it. On a machine without it the mouse entries do nothing, the
 connect log says so, and the launcher logs one warning per scene.
 
 ### What Ships Mapped

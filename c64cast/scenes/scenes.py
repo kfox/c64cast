@@ -2936,8 +2936,8 @@ class VideoScene(MediaFileMixin, Scene):
 # joystick state after that post failed too.
 _INJECT_RESYNC_RETRY_S = 0.25
 # The shortest time an injected press stays down, about three frames, so a
-# program that reads the port once a frame sees a quick pad hit. It is the
-# firmware's keyboard tap hold; its own joystick tap is a single 20 ms tick.
+# program that reads the port once a frame sees a quick pad hit. The firmware's
+# own joystick tap is a single 20 ms tick.
 _INJECT_MIN_HOLD_S = 0.06
 # How long an injected event may wait for the sender before the backlog is
 # collapsed to at most three events per input. The hold caps one
@@ -3027,8 +3027,8 @@ class LauncherScene(MediaFileMixin, Scene):
     `inject_joystick`, `inject_mouse_button` and `inject_mouse_motion` are
     what the `[midi_control]` `joystick`, `mouse_button` and `mouse_move`
     mappings call. They need a machine with ``POST /v1/machine:input`` (an
-    Ultimate 64 on firmware 3.15+, a C64 Ultimate on 1.2.1+; the mouse, the
-    latter only); a
+    Ultimate 64 on firmware 3.15+, or 3.16+ for the mouse; a C64 Ultimate on
+    1.2.1+ for both); a
     sender thread posts the queued events, so the caller never waits on REST,
     and teardown releases whatever is still held before the reset.
     """
@@ -3182,7 +3182,10 @@ class LauncherScene(MediaFileMixin, Scene):
         logs one WARNING per scene."""
         profile = self.api.profile
         if kind == "mouse" and profile.supports_rest_input and not profile.supports_rest_mouse:
-            reason = "this machine's input API has no mouse (a C64 Ultimate on firmware 1.2.1+)"
+            reason = (
+                "this machine's input API has no mouse (an Ultimate 64 on firmware 3.16+, "
+                "a C64 Ultimate on 1.2.1+)"
+            )
         elif not profile.supports_rest_input:
             reason = (
                 "this machine has no input API (an Ultimate 64 on firmware 3.15+, "
