@@ -13,6 +13,9 @@
 #   link      "Ethernet" | "USB"
 #   standard  "NTSC" | "PAL"
 #   mode      a [video].display mode
+#   variant   what sets a run apart from another in the same mode, when
+#             something does: "co-processor" for a Kawari whose co-processor
+#             unpacks the frames
 #   audio     "none" | "dac" | "sampler"
 #   format    the audio format, when known: "10 kHz" for the DAC, "16-bit 16 kHz" for the sampler
 #   fps       frames shown a second: one number, or [low, high]; leave it out
@@ -55,11 +58,11 @@ link = "Ethernet"
 standard = "NTSC"
 mode = "kawari160"
 audio = "none"
-fps = 7.3
-recorded = "2026-12-10"
+fps = [6.9, 8.4]
+recorded = "2026-12-28"
 firmware = "3.15a"
 note = "The link, not the C64, sets the rate"
-source = "docs/architecture/audio.md"
+source = "docs/architecture/video-color.md"
 
 [[run]]
 platform = "Ultimate II+"
@@ -69,11 +72,11 @@ standard = "NTSC"
 mode = "kawari160"
 audio = "sampler"
 format = "16-bit 16 kHz"
-fps = 6.9
-recorded = "2026-12-10"
+fps = [5.4, 7]
+recorded = "2026-12-28"
 firmware = "3.15a"
 note = "The format chosen automatically beside a kawari picture; no audio misses"
-source = "docs/architecture/audio.md"
+source = "docs/architecture/video-color.md"
 
 [[run]]
 platform = "Ultimate II+"
@@ -83,11 +86,11 @@ standard = "NTSC"
 mode = "kawari160"
 audio = "sampler"
 format = "16-bit 22.05 kHz"
-fps = 4.7
-recorded = "2026-12-10"
+fps = [4.7, 5.5]
+recorded = "2026-12-28"
 firmware = "3.15a"
-note = "The audio missed its deadline 13 times in 20 s"
-source = "docs/architecture/audio.md"
+note = "The 4.7 run missed 13 audio deadlines in 20 s, the later ones none; 16 kHz is chosen automatically"
+source = "docs/architecture/video-color.md"
 
 [[run]]
 platform = "Ultimate II+"
@@ -109,11 +112,11 @@ standard = "NTSC"
 mode = "kawari320"
 audio = "sampler"
 format = "16-bit 16 kHz"
-fps = 4.0
-recorded = "2026-12-22"
+fps = [3.3, 4]
+recorded = "2026-12-27"
 firmware = "3.15a"
-note = "30 s clip"
-source = "docs/architecture/hardware-io.md"
+note = "The format chosen automatically beside a kawari picture"
+source = "docs/architecture/video-color.md"
 
 [[run]]
 platform = "Ultimate II+"
@@ -121,6 +124,7 @@ machine = "C64 (Kawari)"
 link = "Ethernet"
 standard = "NTSC"
 mode = "kawari160"
+variant = "co-processor"
 audio = "sampler"
 format = "16-bit 16 kHz"
 fps = [11.6, 13.1]
@@ -135,6 +139,7 @@ machine = "C64 (Kawari)"
 link = "Ethernet"
 standard = "NTSC"
 mode = "kawari320"
+variant = "co-processor"
 audio = "sampler"
 format = "16-bit 16 kHz"
 fps = [8.1, 10.5]
@@ -176,9 +181,9 @@ standard = "NTSC"
 mode = "kawari320"
 audio = "dac"
 format = "10 kHz"
-fps = 8
+fps = [8, 9.9]
 recorded = "2026-12-07"
-note = "Full-screen; a letterboxed clip ran at 9.9"
+note = "8 full-screen; 9.9 for a letterboxed clip, which sends less"
 source = "docs/architecture/video-color.md"
 
 [[run]]
@@ -189,9 +194,9 @@ standard = "NTSC"
 mode = "kawari320"
 audio = "dac"
 format = "8 kHz"
-fps = [9.2, 9.6]
+fps = [9.2, 11.8]
 recorded = "2026-12-07"
-note = "Full-screen; a letterboxed clip ran at 11.8"
+note = "9.2-9.6 full-screen; 11.8 for a letterboxed clip, which sends less"
 source = "docs/architecture/video-color.md"
 
 [[run]]
@@ -200,6 +205,20 @@ machine = "C64 (Kawari)"
 link = "USB"
 standard = "NTSC"
 mode = "kawari160"
+audio = "dac"
+format = "10 kHz"
+fps = [14.8, 20]
+recorded = "2026-12-27"
+note = "14.8-16.6 on the clips measured with a co-processor, with it off; 16-20 on the clips measured in kawari320 on 2026-12-07"
+source = "docs/architecture/video-color.md"
+
+[[run]]
+platform = "TeensyROM+"
+machine = "C64 (Kawari)"
+link = "USB"
+standard = "NTSC"
+mode = "kawari160"
+variant = "co-processor"
 audio = "dac"
 format = "10 kHz"
 fps = [20.2, 27.7]
@@ -213,6 +232,7 @@ machine = "C64 (Kawari)"
 link = "USB"
 standard = "NTSC"
 mode = "kawari320"
+variant = "co-processor"
 audio = "dac"
 format = "10 kHz"
 fps = [12.1, 14.6]

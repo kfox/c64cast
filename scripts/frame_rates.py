@@ -44,7 +44,7 @@ STANDARDS = ("NTSC", "PAL")
 MODES = tuple(m for m in _DISPLAY_CHOICES if m not in ("random", "blank"))
 AUDIO = {"none": "No audio", "dac": "4-bit DAC", "sampler": "Ultimate Audio sampler"}
 _REQUIRED = ("platform", "machine", "link", "standard", "mode", "audio", "recorded", "note")
-_OPTIONAL = ("format", "fps", "firmware", "source")
+_OPTIONAL = ("variant", "format", "fps", "firmware", "source")
 
 # The dataviz reference palette's first three categorical slots, which pass
 # its color-vision checks together on the site's light and dark surfaces.
@@ -65,6 +65,7 @@ class Run:
     audio: str
     recorded: str
     note: str
+    variant: str | None = None
     format: str | None = None
     fps: tuple[float, float] | None = None
     firmware: str | None = None
@@ -89,8 +90,12 @@ class Run:
         return low if low == high else f"{low}–{high}"
 
     @property
+    def variant_suffix(self) -> str:
+        return f", {self.variant}" if self.variant else ""
+
+    @property
     def label(self) -> str:
-        return f"{self.mode} · {self.audio_label} · {self.standard}"
+        return f"{self.mode}{self.variant_suffix} · {self.audio_label} · {self.standard}"
 
 
 def _number(value: float) -> str:
@@ -160,7 +165,7 @@ def table_markdown(runs: list[Run]) -> str:
         "|---|---|---|---|---|",
     ]
     rows = [
-        f"| {r.platform} | `{r.mode}` {r.standard} | {r.audio_label} | "
+        f"| {r.platform} | `{r.mode}` {r.standard}{r.variant_suffix} | {r.audio_label} | "
         f"{r.fps_label} | {r.recorded} |"
         for r in runs
     ]
@@ -179,7 +184,7 @@ def replace_table(chapter: str, table: str) -> str:
 # -- the chart -----------------------------------------------------------------
 
 WIDTH = 760
-LABEL_W = 350
+LABEL_W = 400
 PLOT_X = LABEL_W + 10
 PLOT_W = WIDTH - PLOT_X - 70
 AXIS_MAX = 60
@@ -257,7 +262,7 @@ def _row(run: Run, y: float) -> list[str]:
             f"{run.platform} in a {run.machine} over {run.link}"
             if run.machine != run.platform
             else f"{run.platform} over {run.link}",
-            f"{run.mode}, {run.audio_label}, {run.standard}",
+            f"{run.mode}{run.variant_suffix}, {run.audio_label}, {run.standard}",
             f"{run.fps_label} fps" if run.works else run.fps_label,
             run.note,
             f"firmware {run.firmware}" if run.firmware else "",
