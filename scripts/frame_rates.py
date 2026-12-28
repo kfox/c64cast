@@ -190,6 +190,7 @@ PLOT_W = WIDTH - PLOT_X - 70
 AXIS_MAX = 60
 ROW_H = 28
 BAR_H = 12
+RANGE_GAP = 2
 GROUP_GAP = 34
 TOP = 56
 FONT = "Jost, sans-serif"
@@ -293,10 +294,10 @@ def _row(run: Run, y: float) -> list[str]:
             f'<rect class="c-{run.audio}" x="{PLOT_X}" y="{top:.1f}" '
             f'width="{_x(low) - PLOT_X:.1f}" height="{BAR_H}" rx="2" fill="{color}"/>'
         )
-        if high > low:
+        if _x(high) - _x(low) > RANGE_GAP:
             out.append(
-                f'<rect class="c-{run.audio}" x="{_x(low) + 2:.1f}" y="{top:.1f}" '
-                f'width="{_x(high) - _x(low) - 2:.1f}" height="{BAR_H}" rx="2" '
+                f'<rect class="c-{run.audio}" x="{_x(low) + RANGE_GAP:.1f}" y="{top:.1f}" '
+                f'width="{_x(high) - _x(low) - RANGE_GAP:.1f}" height="{BAR_H}" rx="2" '
                 f'fill="{color}" fill-opacity="0.4"/>'
             )
         out.append(

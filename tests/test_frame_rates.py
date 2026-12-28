@@ -150,6 +150,15 @@ class ChartTest(unittest.TestCase):
             20 / rates.AXIS_MAX * rates.PLOT_W, float(bar.get("width", "")), places=1
         )
 
+    def test_a_narrow_range_draws_no_negative_bar(self) -> None:
+        (run,) = _load_text(_GOOD.replace("fps = 20\n", "fps = [19.7, 20]\n"))
+        mark = ET.fromstring(rates.chart_svg([run])).find(f"{_SVG}g[@class='run']")
+        assert mark is not None
+        bars = mark.findall(f"{_SVG}rect[@class='c-dac']")
+        self.assertTrue(bars)
+        for bar in bars:
+            self.assertGreater(float(bar.get("width", "")), 0)
+
     def test_a_run_that_does_not_work_draws_no_bar(self) -> None:
         (run,) = _load_text(_GOOD.replace("fps = 20\n", ""))
         mark = ET.fromstring(rates.chart_svg([run])).find(f"{_SVG}g[@class='run']")

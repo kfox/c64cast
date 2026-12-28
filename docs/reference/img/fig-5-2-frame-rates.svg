@@ -30,12 +30,11 @@
 <rect class="c-sampler" x="636.0" y="84.0" width="54.0" height="12" rx="2" fill="#00b894" fill-opacity="0.4"/>
 <text class="c-ink" x="696.0" y="94.0" fill="#111111">48–60</text>
 </g>
-<g class="run" data-platform="Ultimate 64" data-audio="dac" data-audio-label="4-bit DAC" data-tip="Ultimate 64 over Ethernet; mhires, DAC, NTSC; 19.7–20 fps; The default cap for bitmap video beside the DAC; held with no dropped frames; firmware 3.14d, 3.16; recorded 2026-12-28">
-<title>Ultimate 64 over Ethernet; mhires, DAC, NTSC; 19.7–20 fps; The default cap for bitmap video beside the DAC; held with no dropped frames; firmware 3.14d, 3.16; recorded 2026-12-28</title>
+<g class="run" data-platform="Ultimate 64" data-audio="dac" data-audio-label="4-bit DAC" data-tip="Ultimate 64 over Ethernet; mhires, DAC, NTSC; 19.7–20 fps; The default cap for bitmap video beside the DAC; firmware 3.14d, 3.16; recorded 2026-12-28">
+<title>Ultimate 64 over Ethernet; mhires, DAC, NTSC; 19.7–20 fps; The default cap for bitmap video beside the DAC; firmware 3.14d, 3.16; recorded 2026-12-28</title>
 <rect class="hit" x="0" y="104.0" width="760" height="28" fill="transparent"/>
 <text class="c-ink" x="400" y="122.0" text-anchor="end" fill="#111111">mhires · DAC · NTSC</text>
 <rect class="c-dac" x="410" y="112.0" width="91.9" height="12" rx="2" fill="#f47230"/>
-<rect class="c-dac" x="503.9" y="112.0" width="-0.6" height="12" rx="2" fill="#f47230" fill-opacity="0.4"/>
 <text class="c-ink" x="509.3" y="122.0" fill="#111111">19.7–20</text>
 </g>
 <text class="c-ink" x="0" y="170" font-weight="600" fill="#111111">Ultimate II+</text>
