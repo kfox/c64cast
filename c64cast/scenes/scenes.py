@@ -2936,8 +2936,8 @@ class VideoScene(MediaFileMixin, Scene):
 # joystick state after that post failed too.
 _INJECT_RESYNC_RETRY_S = 0.25
 # The shortest time an injected press stays down, about three frames, so a
-# program that reads the port once a frame sees a quick pad hit. It is the
-# firmware's keyboard tap hold; its own joystick tap is a single 20 ms tick.
+# program that reads the port once a frame sees a quick pad hit. The firmware's
+# own joystick tap is a single 20 ms tick.
 _INJECT_MIN_HOLD_S = 0.06
 # How long an injected event may wait for the sender before the backlog is
 # collapsed to at most three events per input. The hold caps one
