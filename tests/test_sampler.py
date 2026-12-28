@@ -23,6 +23,7 @@ from c64cast.audio import sampler as s
 from c64cast.hw import hw_provision
 from c64cast.hw.backend import (
     TEENSYROM_PROFILE,
+    ULTIMATE_64_MK1_SAMPLER_FETCH_TICKS,
     ULTIMATE_II_PLUS_LINK_COST,
     ULTIMATE_II_PLUS_LINK_LIMITS,
     ULTIMATE_II_PLUS_SAMPLER_FETCH_TICKS,
@@ -72,7 +73,7 @@ class PureHelperTest(unittest.TestCase):
         self.assertAlmostEqual(s.actual_rate_for_divider(div, 0, ref), ref / 139, places=2)
 
     def test_the_rate_is_what_the_fpga_plays(self):
-        for profile, num, den in ((ULTIMATE_PROFILE, 1, 2), (_U2PLUS, 4, 5)):
+        for profile, num, den in ((ULTIMATE_PROFILE, 1, 2), (_U64_MK1, 3, 4), (_U2PLUS, 4, 5)):
             for bits, rate in s.SAMPLER_FORMAT_LADDER:
                 with self.subTest(profile=profile.name, bits=bits, rate=rate):
                     api = _FakeBackend()
@@ -86,6 +87,20 @@ class PureHelperTest(unittest.TestCase):
         for divider, measured in ((140, 43_828.8), (142, 43_222.6), (385, 16_124.8)):
             with self.subTest(divider=divider):
                 rate = s.actual_rate_for_divider(divider, overhead)
+                self.assertAlmostEqual(rate / measured, 1.0, places=4)
+
+    def test_the_measured_rates_on_a_first_generation_ultimate_64(self):
+        # Each rate is the tone's pitch over the one capture-clock error the
+        # five recordings share.
+        for bits, divider, measured in (
+            (16, 128, 47_892.8),
+            (16, 140, 43_860.3),
+            (8, 140, 44_091.7),
+            (16, 281, 22_045.8),
+            (16, 389, 15_964.0),
+        ):
+            with self.subTest(bits=bits, divider=divider):
+                rate = s.actual_rate_for_divider(divider, s.sample_overhead_ticks(_U64_MK1, bits))
                 self.assertAlmostEqual(rate / measured, 1.0, places=4)
 
     def test_bytes_per_sample(self):
@@ -3364,6 +3379,7 @@ _U2PLUS = replace(
     ULTIMATE_PROFILE.with_link_cost(ULTIMATE_II_PLUS_LINK_COST),
     sampler_fetch_ticks=ULTIMATE_II_PLUS_SAMPLER_FETCH_TICKS,
 )
+_U64_MK1 = replace(ULTIMATE_PROFILE, sampler_fetch_ticks=ULTIMATE_64_MK1_SAMPLER_FETCH_TICKS)
 _CLOCK = s.SAMPLER_REF_CLOCK
 
 
@@ -3375,7 +3391,7 @@ def _fpga_rate(divider: int, fetches: int, numerator: int, denominator: int) -> 
     """The sample rate of sampler2.vhd's voice, stepped one visit at a time
     with the prescaler fraction of one Ultimate."""
     visits_per_s = 6_250_000 * denominator / numerator
-    samples = 4 * denominator
+    samples = numerator * denominator  # whole prescaler cycles
     visits = prescale = 0
     for _ in range(samples):
         visits += fetches

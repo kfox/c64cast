@@ -881,17 +881,29 @@ Config: `ref_clock_hz` / `[audio].sampler_clock_hz`.
 
 **The requirement.** The open-loop design is only drift-free if the FPGA's *real* sample rate equals the one computed for it.
 
-**The rate.** `sampler2.vhd` uses a fractional prescaler to normalize every platform clock to an effective 50 MHz, giving a 6.25 MHz rate base (50 MHz / 8 voices), `SAMPLER_REF_CLOCK`. A sample lasts longer than its divider, though. The counter runs from the divider down to 0, which is one tick more than the divider, and the voice then spends one visit per byte in `fetch1`/`fetch2`, where the prescaler does not advance. A visit is worth the prescaler's fraction of a tick: 1/2 at the Ultimate 64-II's 100 MHz, 4/5 at the Ultimate II+'s 62.5 MHz (`HardwareProfile.sampler_fetch_ticks`). So
+**The rate.** `sampler2.vhd` uses a fractional prescaler to normalize every platform clock to an effective 50 MHz, giving a 6.25 MHz rate base (50 MHz / 8 voices), `SAMPLER_REF_CLOCK`. A sample lasts longer than its divider, though. The counter runs from the divider down to 0, which is one tick more than the divider, and the voice then spends one visit per byte in `fetch1`/`fetch2`, where the prescaler does not advance. A visit is worth the prescaler's fraction of a tick: 1/2 at the Ultimate 64-II's 100 MHz, 3/4 at the 66.67 MHz of a first-generation Ultimate 64 or Ultimate 64 Elite, 4/5 at the Ultimate II+'s 62.5 MHz (`HardwareProfile.sampler_fetch_ticks`). So
 
 ```
 rate = 6_250_000 / (divider + 1 + bytes_per_sample * fetch_ticks)
 ```
 
-which is divider + 2.0 for 16-bit sound on a U64-II and divider + 2.6 on a II+. Measured on a II+ (firmware 3.15a, FPGA 125, 2026-12-27), a 1 kHz tone at dividers 140 and 142 and a clip's own soundtrack at divider 385 each came to 2.60. The U64-II's runs below, at divider 142 and 140, come to 2.0, and the −1.2 to −1.45 ms they still drifted at divider 140 is most of the −1.6 ms this rate predicts there.
+which is divider + 2.0 for 16-bit sound on a U64-II, divider + 2.5 on a first-generation U64 and divider + 2.6 on a II+. Measured on a II+ (firmware 3.15a, FPGA 125, 2026-12-27), a 1 kHz tone at dividers 140 and 142 and a clip's own soundtrack at divider 385 each came to 2.60. The U64-II's runs below, at divider 142 and 140, come to 2.0, and the −1.2 to −1.45 ms they still drifted at divider 140 is most of the −1.6 ms this rate predicts there.
 
 **What a wrong rate does.** Slow, the sound falls behind the picture by seconds over a few minutes. Fast, it is worse: the voice passes the read head computed for it, reaches [the deadline](#the-streaming-reu-ring) before the host has moved it, and stops. The host still counts it as playing, so nothing restarts it and nothing is logged. Until this was counted, the overhead was read as a clock 1.44 % slow (6.16 MHz), which fits near 44.1 kHz and nowhere else. At the 16 kHz of a kawari scene on a II+ the voice ran 0.78 % fast and went silent about 39 s in.
 
-**The first-generation Ultimate 64 and the Ultimate II+L are unmeasured, and played slow.** The same source gives 3/4 of a tick for the 66.67 MHz of an Ultimate 64 or Ultimate 64 Elite, and a whole tick for an Ultimate II+L, whose top level (`u2p_riscv_lattice.vhd`) runs at 50 MHz. `refine_capabilities` goes by config categories, which do not tell either from its sibling; only the `product` string of `/v1/info` does. So the first is taken for a U64-II and the second for a II+. Both errors are on the slow side, about 0.35 % and 0.28 % at 44.1 kHz in 16 bits, so the sound lags instead of stopping.
+**The first-generation Ultimate 64, by its product name.** Measured on an Ultimate 64 Elite (firmware 3.16, FPGA 126, 2026-12-28) with `sampler_clock_calib.py`, a 1 kHz tone at five settings:
+
+| Bits | Divider | Heard, Hz | Off by, at 3/4 | Off by, at 1/2 |
+|---|---|---|---|---|
+| 16 | 128 | 997.40 | −2 ppm | +1405 ppm |
+| 16 | 140 | 997.74 | −15 ppm | +1068 ppm |
+| 8 | 140 | 999.47 | +1 ppm | −667 ppm |
+| 16 | 281 | 999.47 | +1 ppm | −667 ppm |
+| 16 | 389 | 999.94 | +16 ppm | −1139 ppm |
+
+The tones were played at 1/2. Each fit also leaves one factor free, the difference between the capture's clock and the machine's, which every run shares: +0.12 % at 3/4. With the ticks free as well, they come to 0.748. Played at 3/4, the tone reads 1001.24 Hz at 44.1 kHz and 1001.25 Hz at 16 kHz, and `sampler_av_align_calib.py` puts the 0.12 % in the capture: its SID markers read as fast, and the sampler drifts 0.08 ms per 5 s against them over 150 s. The config categories do not tell this machine from a U64-II, so `_ultimate_64_sampler_fetch_ticks` reads the `product` of `/v1/info`. The Ultimate 64 and the Ultimate 64 Elite run one FPGA image and share the figure. When the product cannot be read the U64-II's figure stands: it plays a first-generation board 0.35 % slow at 44.1 kHz in 16 bits, and the other way round would stop a U64-II's sound.
+
+**The Ultimate II+L is unmeasured, and played slow.** The same source gives a whole tick for it, since its top level (`u2p_riscv_lattice.vhd`) runs at 50 MHz. It is taken for a II+, about 0.28 % slow at 44.1 kHz in 16 bits, so the sound lags instead of stopping.
 
 **Why no host-side check catches this.** Comparing the FPGA's observed rate against the *same* assumed clock agrees by construction. The lead telemetry cannot see the true rate either, since the read position has no read-back. The one signal the sampler gives is the end-of-sample interrupt: the voice raises it as it reaches `finished`, and `$DF20` reads it back over REST (seen on a II+, firmware 3.15a, with `scripts/diags/sampler_irq_clock_probe.py`). A wrap raises none, so a ring that is still playing gives nothing to calibrate against.
 
@@ -965,7 +977,7 @@ A number in either setting wins. With one set and the other `"auto"`, the set on
 
 **Frame rate.** Because the sampler is off the C64 bus — and its presence forces the bus-clean REU-staged video path — sampler-audio bitmap video gets neither the 4-bit DAC's 20 fps cap nor the muted half-rate cap. `_frame_push_default_fps(..., off_bus_audio=True)` returns the full system rate (60 NTSC / 50 PAL) as the poll *ceiling*.
 
-Since `VideoScene` dedups, re-pushing only on a genuinely new source frame, the effective push rate equals the source video's own fps: a 24 fps clip pushes 24/s, a 60 fps clip 60/s. That is source-rate playback capped at the VIC refresh, with no artificial cap. Hardware-verified: real ≤30 fps content pushes at source rate with no added shimmer, and audio stayed clean at a genuine 60/s push.
+Since `VideoScene` dedups, re-pushing only on a genuinely new source frame, the effective push rate equals the source video's own fps: a 24 fps clip pushes 24/s, a 60 fps clip 60/s. That is source-rate playback capped at the VIC refresh, with no artificial cap. Hardware-verified: real ≤30 fps content pushes at source rate with no added shimmer, and audio stayed clean at a genuine 60/s push. On an Ultimate 64 Elite (firmware 3.16, NTSC, 2026-12-28) four 60 fps clips in `mhires` averaged 48.4 to 58.3 frames a second over 15 s each, in seven plays, with no write lost. The same clip moved by up to 10 between plays. Beside the DAC, three clips averaged 19.7 to 19.9 against the cap of 20.
 
 > Continuous-motion shimmer scales with push rate and appears only on true >30 fps sources. It was attributed to the REU bank swap's unsynced flip, which now waits for vblank ([the two REU pipelines](video-color.md#the-two-reu-pipelines)), not to this fps default.
 

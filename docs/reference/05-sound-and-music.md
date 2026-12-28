@@ -274,15 +274,15 @@ The sampler divides a 6.25 MHz clock, `[audio].sampler_clock_hz`, by a divider
 c64cast programs for the sample rate. Each sample then takes a little longer
 than the divider says: one tick to reload the counter, and a fraction of a tick
 for each byte the FPGA fetches. For 16-bit sound that comes to 2 ticks on an
-Ultimate 64-II and 2.6 on an Ultimate II+. c64cast counts them, because video is
+Ultimate 64-II, 2.5 on a first-generation Ultimate 64 or Ultimate 64 Elite, and
+2.6 on an Ultimate II+. c64cast counts them, because video is
 paced by the host's clock while audio clocks out of the FPGA, and a rate that is
 off by a percent slides the sound away from the picture by seconds over a few
 minutes.
 
-Only those two machines have been measured. The first-generation Ultimate 64, the
-Ultimate 64 Elite and the Ultimate II+L have not: they play at the figure of the
-nearer of the two. By the FPGA source that is about 0.3 percent slow for 16-bit
-sound at 44.1 kHz, or about a second behind the picture after five minutes.
+The Ultimate II+L has not been measured, and plays at the Ultimate II+'s figure.
+By the FPGA source that is about 0.3 percent slow for 16-bit sound at 44.1 kHz,
+or about a second behind the picture after five minutes.
 
 Nothing on the host can detect this: comparing the observed rate against the
 assumed one agrees by construction, and there is no read-back to check against.

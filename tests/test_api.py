@@ -1661,8 +1661,9 @@ class RefineCapabilitiesTest(unittest.TestCase):
         self.get.return_value.status_code = 200
         self.addCleanup(patch.stopall)
 
-    def _refine_with(self, categories: object) -> None:
+    def _refine_with(self, categories: object, *, product: str = "Ultimate 64-II") -> None:
         self.get.return_value.json.return_value = {
+            "product": product,
             "categories": categories,
             "mouse": {"attached": False, "inputs": [], "pending": 0},
             "errors": [],
@@ -1720,6 +1721,24 @@ class RefineCapabilitiesTest(unittest.TestCase):
             self._refine_with(_U2PLUS_CATEGORIES)
         self.assertEqual(self.api.profile.sampler_fetch_ticks, 0.8)
         self._refine_with([SYSTEM_MODE_CATEGORY, *_U64_CATEGORIES])
+        self.assertEqual(self.api.profile.sampler_fetch_ticks, 0.5)
+
+    def test_the_product_tells_a_first_generation_ultimate_64s_fetch_ticks(self):
+        for product, ticks in (
+            ("Ultimate 64", 0.75),
+            ("Ultimate 64 Elite", 0.75),
+            ("Ultimate 64-II", 0.5),
+            ("C64 Ultimate", 0.5),
+        ):
+            with self.subTest(product=product):
+                self._refine_with([SYSTEM_MODE_CATEGORY, *_U64_CATEGORIES], product=product)
+                self.assertEqual(self.api.profile.sampler_fetch_ticks, ticks)
+
+    def test_an_unreadable_product_plays_at_the_ultimate_64_iis_fetch_ticks(self):
+        import requests
+
+        with patch.object(self.api, "get_device_info", side_effect=requests.ConnectionError):
+            self._refine_with([SYSTEM_MODE_CATEGORY, *_U64_CATEGORIES])
         self.assertEqual(self.api.profile.sampler_fetch_ticks, 0.5)
 
     def test_u64_category_list_leaves_the_link_unlimited(self):
