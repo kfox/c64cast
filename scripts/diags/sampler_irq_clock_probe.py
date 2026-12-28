@@ -195,10 +195,10 @@ def _probe(
             if refs:
                 med = statistics.median(refs)
                 print(
-                    f"\n  => median effective REF {med:,.0f} Hz  "
-                    f"(nominal {SAMPLER_REF_CLOCK:,}, the default)"
+                    f"\n  => median effective REF at least {med:,.0f} Hz  "
+                    f"(nominal {SAMPLER_REF_CLOCK:,}, the default): the poll sees the "
+                    "interrupt late, so this is no value for sampler_clock_hz"
                 )
-                print(f"  => suggested [audio].sampler_clock_hz = {round(med / 1000) * 1000}")
                 rc = 0
             else:
                 print("\n  => one-shot IRQ mechanism did NOT fire — dead end for host-only cal.")
