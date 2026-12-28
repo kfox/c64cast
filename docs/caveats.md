@@ -1030,12 +1030,14 @@ subtunes, so Times_of_Lore now lands on bank 1 (`$6000`). On that bank the
 same tune at 60 fps, ≈155 writes/s, played its full 7:40 on 3.15a. Other
 tunes still land on bank 2: Galway's `Rastan` is one.
 
-**A first-generation Ultimate 64 Elite on firmware 3.16 did not power off.** The
-same tune was put back on bank 2 at 60 fps on 2026-12-28 (FPGA `126`, core
-`1.51`) and ran at ≈160-170 writes/s for its full 7:40, then twice more for 2:30.
-That does not show that 3.16 fixes the fault: the failure on 3.15a was on an
-Ultimate 64-II, which has not been tried on 3.16. The default stays at half
-rate.
+**On firmware 3.16 the repro no longer powers a machine off.** On 2026-12-28 the
+same tune was put back on bank 2 at 60 fps (FPGA `126`, core `1.51`). An
+Ultimate 64-II, the kind of machine that failed on 3.15a, played its full 7:40
+twice at ≈160 writes/s, and a first-generation Ultimate 64 Elite played it once
+in full and twice more for 2:30 at ≈160-170. The 3.15a failure came at
+≈170-176 writes/s, slightly above those runs, so this is good evidence of a fix
+and not proof. The default stays at half rate: at 60 fps the scope also drops
+frames, and the C64 fell about 1 s behind it over two minutes.
 
 Mitigation (shipped): `WaveformScene.target_fps` defaults to **half** the
 system video rate (**30 NTSC / 25 PAL**) instead of the full rate. An
