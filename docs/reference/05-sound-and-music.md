@@ -279,6 +279,11 @@ paced by the host's clock while audio clocks out of the FPGA, and a rate that is
 off by a percent slides the sound away from the picture by seconds over a few
 minutes.
 
+Only those two machines have been measured. The first-generation Ultimate 64, the
+Ultimate 64 Elite and the Ultimate II+L have not: they play at the figure of the
+nearer of the two. By the FPGA source that is about 0.3 percent slow for 16-bit
+sound at 44.1 kHz, or about a second behind the picture after five minutes.
+
 Nothing on the host can detect this: comparing the observed rate against the
 assumed one agrees by construction, and there is no read-back to check against.
 Sound that ran ahead unseen used to reach the end of what c64cast had cleared it
