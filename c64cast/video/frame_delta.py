@@ -1,9 +1,9 @@
 """A frame as the runs of bytes that changed since an earlier frame.
 
 Pure functions over byte buffers: nothing here knows what the bytes draw or
-which machine applies them. A payload is a header and then each run as its
-offset, its length and its bytes, so a reader walking it front to back never
-seeks. That layout is the contract with the 6502 applier in `run_walker.py`,
+which machine applies them. A payload is a header, then each run as its
+offset, its length and its bytes, and then the frame's number again, so a
+reader can tell that the end of it arrived and walk it front to back. That layout is the contract with the 6502 applier in `run_walker.py`,
 which reads it through the offsets named here.
 
 See docs/architecture/video-color.md#frame_deltapy--a-frame-as-the-runs-that-changed.
@@ -21,7 +21,9 @@ NUMBER = 0
 BASE = 1
 FLAGS = 2
 RUN_COUNT = 3  # u16, little-endian
-HEADER_BYTES = 5
+END = 5  # u16, little-endian: where the number is again
+HEADER_BYTES = 7
+END_BYTES = 1
 KEYFRAME = 0x01
 
 RUN_OFFSET = 0  # u16, little-endian
@@ -41,7 +43,7 @@ def keyframe_bytes(frame_bytes: int, max_run_bytes: int) -> int:
     """The size of a keyframe of a `frame_bytes` frame: the most any payload
     for it takes."""
     runs = -(-frame_bytes // max_run_bytes)
-    return HEADER_BYTES + runs * RUN_HEADER_BYTES + frame_bytes
+    return _size(frame_bytes, runs)
 
 
 def encode(
@@ -116,6 +118,11 @@ def apply(base: Buffer, payload: bytes) -> bytes:
     return bytes(frame)
 
 
+def _size(covered: int, runs: int) -> int:
+    """The bytes a payload of `runs` runs that carry `covered` takes."""
+    return HEADER_BYTES + covered + runs * RUN_HEADER_BYTES + END_BYTES
+
+
 def _array(frame: Buffer) -> NDArray[np.uint8]:
     return np.frombuffer(frame, dtype=np.uint8)
 
@@ -183,7 +190,7 @@ def _prices(
     gap_list = [int(g) for g in kept]
     before = dict(zip(gap_list, [-1, *gap_list], strict=False))
     after = dict(zip(gap_list, [*gap_list[1:], last], strict=False))
-    prices = [cost(HEADER_BYTES + covered + count * RUN_HEADER_BYTES, count)]
+    prices = [cost(_size(covered, count), count)]
     for gap in narrowest_first[least:]:
         g = int(gap)
         first, final = before[g] + 1, after[g]
@@ -196,7 +203,7 @@ def _prices(
             after[before[g]] = final
         if final < last:
             before[final] = before[g]
-        prices.append(cost(HEADER_BYTES + covered + count * RUN_HEADER_BYTES, count))
+        prices.append(cost(_size(covered, count), count))
     return prices
 
 
@@ -215,8 +222,10 @@ def _payload(
         for offset in range(start, end, max_run_bytes)
     ]
     out = bytearray([number & 0xFF, base_number & 0xFF, flags])
-    out += len(pieces).to_bytes(2, "little")
+    size = _size(sum(end - start for start, end in pieces), len(pieces))
+    out += len(pieces).to_bytes(2, "little") + (size - END_BYTES).to_bytes(2, "little")
     for start, end in pieces:
         out += (first_offset + start).to_bytes(2, "little") + (end - start).to_bytes(2, "little")
         out += frame[start:end].tobytes()
+    out.append(number & 0xFF)
     return bytes(out)

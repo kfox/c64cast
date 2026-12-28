@@ -3,6 +3,7 @@ staged in C64 RAM and copied into its video memory."""
 
 from __future__ import annotations
 
+import itertools
 import math
 import tempfile
 import unittest
@@ -892,12 +893,23 @@ class _Ultimate(_RunsCoprocessor):
         self.holds: list[tuple[int, int]] = []
         self.dram_copies = 0
         self.payloads: list[bytes] = []
+        # How much of the next REU write arrives before the connection drops.
+        self.cut_off_after: float | None = None
+        # The one buffer the firmware receives every command into.
+        self._received = bytearray(b"\xff" * 0x10000)
         # What the last `field` took, the CPU's halts for the REU included.
         self.irq_cycles = 0
 
     def reu_write(self, reu_offset: int, data: bytes) -> None:
         assert reu_offset + len(data) <= len(self.reu), f"a write to ${reu_offset:06X}"
-        self.reu[reu_offset : reu_offset + len(data)] = data
+        arrived = data
+        if self.cut_off_after is not None:
+            arrived = data[: int(len(data) * self.cut_off_after)]
+            self.cut_off_after = None
+            self.losses += 1
+        self._received[: len(arrived)] = arrived
+        # The firmware stores the length the command announced.
+        self.reu[reu_offset : reu_offset + len(data)] = self._received[: len(data)]
         self.reu_writes += 1
         self.payloads.append(bytes(data))
 
@@ -996,6 +1008,22 @@ def _with_clock(test: unittest.TestCase, clock: _Clock) -> None:
 def _picture(mode: hires.KawariHiresDisplayMode, seed: int) -> PackedComposeBuffers:
     rng = np.random.default_rng(seed)
     return {"pixels": rng.integers(0, 256, mode.frame_bytes, dtype=np.uint8)}
+
+
+def _push_cut_off(
+    machine: _Ultimate,
+    mode: hires.KawariHiresDisplayMode,
+    picture: PackedComposeBuffers,
+    share: float,
+    *,
+    armed: bool,
+) -> None:
+    """Push with only `share` of the payload arriving. The redial after it
+    delivers the frame's number too, if `armed`."""
+    machine.cut_off_after = share
+    machine.lose_address = None if armed else _ARMED
+    mode.push(_api(machine), picture)
+    machine.lose_address = None
 
 
 def _video(mode: hires.KawariHiresDisplayMode, frames: int) -> list[PackedComposeBuffers]:
@@ -1126,6 +1154,23 @@ class UltimatePushTest(unittest.TestCase):
                 self._until_shown(third)
                 self.assertEqual(self.machine.reu_writes, 3)
                 self.assertLess(len(self.machine.payloads[-1]), 40)
+
+    def test_a_payload_cut_off_on_its_way_is_not_applied(self):
+        for mode_class, _parts in _MODES:
+            for share, armed in itertools.product((0.0, 0.1, 0.5, 0.97), (True, False)):
+                with self.subTest(mode=mode_class.name, share=share, armed=armed):
+                    self._set_up(mode_class)
+                    pictures = [_picture(self.mode, seed) for seed in range(5)]
+                    for picture in pictures[:2]:
+                        self.mode.push(self.api, picture)
+                        self._until_shown(picture)
+                    copies = self.machine.dram_copies
+                    _push_cut_off(self.machine, self.mode, pictures[2], share, armed=armed)
+                    self._fields(3)
+                    self.assertEqual(self.machine.dram_copies, copies)
+                    for picture in pictures[3:]:
+                        self.mode.push(self.api, picture)
+                        self._until_shown(picture)
 
     def test_the_first_frame_for_each_block_is_a_keyframe(self):
         self._set_up()
@@ -1573,6 +1618,22 @@ class UltimateCoprocessorTest(unittest.TestCase):
             for picture in pictures[5:]:
                 self.mode.push(self.api, picture)
                 self._until_shown(picture)
+
+    def test_a_video_goes_on_after_a_payload_cut_off_on_its_way(self):
+        for share, armed in itertools.product((0.1, 0.5, 0.97), (True, False)):
+            for _ in self._each_mode():
+                with self.subTest(share=share, armed=armed):
+                    pictures = _video(self.mode, 9)
+                    for picture in pictures[:3]:
+                        self.mode.push(self.api, picture)
+                        self._until_shown(picture)
+                    _push_cut_off(self.machine, self.mode, pictures[3], share, armed=armed)
+                    self._fields(3)
+                    self.mode.push(self.api, pictures[4])
+                    self._fields(8)
+                    for picture in pictures[5:]:
+                        self.mode.push(self.api, picture)
+                        self._until_shown(picture)
 
     def test_a_still_that_never_arrived_is_shown(self):
         for _ in self._each_mode():
