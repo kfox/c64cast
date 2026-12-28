@@ -104,11 +104,11 @@ is `[audio].sampler_clock_hz` (6.25 MHz) over the divider plus the few ticks
 the FPGA spends on each sample beyond it, which c64cast counts for the connected
 machine and the bit depth. The rate lands a constant <0.5 % from the nominal request
 (inaudible, and drift-free as long as `sampler_clock_hz` matches the real
-clock, because A/V both ride it). Those ticks are measured on the Ultimate 64-II
-and the Ultimate II+ only. The first-generation Ultimate 64, the Ultimate 64
-Elite and the Ultimate II+L are unmeasured and play at their sibling's figure;
-the FPGA source puts them about 0.3 % slow at 44.1 kHz in 16 bits, which is
-about a second behind the picture after five minutes. The ring lives in REU SDRAM, so a sampler run also
+clock, because A/V both ride it). Those ticks are measured on the Ultimate 64-II,
+the Ultimate 64 Elite, whose figure the first-generation Ultimate 64 shares,
+and the Ultimate II+. The Ultimate II+L is unmeasured and plays at the
+Ultimate II+'s figure; the FPGA source puts it about 0.3 % slow at 44.1 kHz in
+16 bits, which is about a second behind the picture after five minutes. The ring lives in REU SDRAM, so a sampler run also
 provisions the REU (16 MB) — which makes bitmap video resolve to
 the tear-free REU bank-swap path; the sampler installs no `$0314` IRQ, so the
 two coexist with no contention.
@@ -1029,6 +1029,13 @@ Since then the waveform scene picks one display bank for all of a tune's
 subtunes, so Times_of_Lore now lands on bank 1 (`$6000`). On that bank the
 same tune at 60 fps, ≈155 writes/s, played its full 7:40 on 3.15a. Other
 tunes still land on bank 2: Galway's `Rastan` is one.
+
+**A first-generation Ultimate 64 Elite on firmware 3.16 did not power off.** The
+same tune was put back on bank 2 at 60 fps on 2026-12-28 (FPGA `126`, core
+`1.51`) and ran at ≈160-170 writes/s for its full 7:40, then twice more for 2:30.
+That does not show that 3.16 fixes the fault: the failure on 3.15a was on an
+Ultimate 64-II, which has not been tried on 3.16. The default stays at half
+rate.
 
 Mitigation (shipped): `WaveformScene.target_fps` defaults to **half** the
 system video rate (**30 NTSC / 25 PAL**) instead of the full rate. An

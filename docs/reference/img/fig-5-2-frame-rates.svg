@@ -22,19 +22,20 @@
 <text class="c-muted" x="690.0" y="706" text-anchor="middle" fill="#56606a">60</text>
 <text class="c-muted" x="550.0" y="732" text-anchor="middle" fill="#56606a">frames a second</text>
 <text class="c-ink" x="0" y="80" font-weight="600" fill="#111111">Ultimate 64</text>
-<g class="run" data-platform="Ultimate 64" data-audio="sampler" data-audio-label="Ultimate Audio sampler" data-tip="Ultimate 64 over Ethernet; mhires, sampler, NTSC; 60 fps; Plays at the clip&#x27;s own frame rate; a 60 fps clip held 60 with clean audio; firmware 3.14d; recorded 2026-06-27">
-<title>Ultimate 64 over Ethernet; mhires, sampler, NTSC; 60 fps; Plays at the clip&#x27;s own frame rate; a 60 fps clip held 60 with clean audio; firmware 3.14d; recorded 2026-06-27</title>
+<g class="run" data-platform="Ultimate 64" data-audio="sampler" data-audio-label="Ultimate Audio sampler" data-tip="Ultimate 64 over Ethernet; mhires, sampler, NTSC; 48–60 fps; 60 fps clips; a slower clip plays at its own frame rate; firmware 3.14d, 3.16; recorded 2026-12-28">
+<title>Ultimate 64 over Ethernet; mhires, sampler, NTSC; 48–60 fps; 60 fps clips; a slower clip plays at its own frame rate; firmware 3.14d, 3.16; recorded 2026-12-28</title>
 <rect class="hit" x="0" y="76.0" width="760" height="28" fill="transparent"/>
 <text class="c-ink" x="400" y="94.0" text-anchor="end" fill="#111111">mhires · sampler · NTSC</text>
-<rect class="c-sampler" x="410" y="84.0" width="280.0" height="12" rx="2" fill="#00b894"/>
-<text class="c-ink" x="696.0" y="94.0" fill="#111111">60</text>
+<rect class="c-sampler" x="410" y="84.0" width="224.0" height="12" rx="2" fill="#00b894"/>
+<rect class="c-sampler" x="636.0" y="84.0" width="54.0" height="12" rx="2" fill="#00b894" fill-opacity="0.4"/>
+<text class="c-ink" x="696.0" y="94.0" fill="#111111">48–60</text>
 </g>
-<g class="run" data-platform="Ultimate 64" data-audio="dac" data-audio-label="4-bit DAC" data-tip="Ultimate 64 over Ethernet; mhires, DAC, NTSC; 20 fps; The default cap for bitmap video beside the DAC; held with no dropped frames; firmware 3.14d; recorded 2026-06-19">
-<title>Ultimate 64 over Ethernet; mhires, DAC, NTSC; 20 fps; The default cap for bitmap video beside the DAC; held with no dropped frames; firmware 3.14d; recorded 2026-06-19</title>
+<g class="run" data-platform="Ultimate 64" data-audio="dac" data-audio-label="4-bit DAC" data-tip="Ultimate 64 over Ethernet; mhires, DAC, NTSC; 19.7–20 fps; The default cap for bitmap video beside the DAC; firmware 3.14d, 3.16; recorded 2026-12-28">
+<title>Ultimate 64 over Ethernet; mhires, DAC, NTSC; 19.7–20 fps; The default cap for bitmap video beside the DAC; firmware 3.14d, 3.16; recorded 2026-12-28</title>
 <rect class="hit" x="0" y="104.0" width="760" height="28" fill="transparent"/>
 <text class="c-ink" x="400" y="122.0" text-anchor="end" fill="#111111">mhires · DAC · NTSC</text>
-<rect class="c-dac" x="410" y="112.0" width="93.3" height="12" rx="2" fill="#f47230"/>
-<text class="c-ink" x="509.3" y="122.0" fill="#111111">20</text>
+<rect class="c-dac" x="410" y="112.0" width="91.9" height="12" rx="2" fill="#f47230"/>
+<text class="c-ink" x="509.3" y="122.0" fill="#111111">19.7–20</text>
 </g>
 <text class="c-ink" x="0" y="170" font-weight="600" fill="#111111">Ultimate II+</text>
 <g class="run" data-platform="Ultimate II+" data-audio="none" data-audio-label="No audio" data-tip="Ultimate II+ in a C64 (Kawari) over Ethernet; kawari160, no audio, NTSC; 6.9–8.4 fps; The link, not the C64, sets the rate; firmware 3.15a; recorded 2026-12-28">

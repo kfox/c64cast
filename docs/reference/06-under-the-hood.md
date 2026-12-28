@@ -393,8 +393,8 @@ firmware 1.20's does.
 
 | Platform | Mode | Audio | fps | Recorded |
 |---|---|---|---|---|
-| Ultimate 64 | `mhires` NTSC | sampler | 60 | 2026-06-27 |
-| Ultimate 64 | `mhires` NTSC | DAC | 20 | 2026-06-19 |
+| Ultimate 64 | `mhires` NTSC | sampler | 48–60 | 2026-12-28 |
+| Ultimate 64 | `mhires` NTSC | DAC | 19.7–20 | 2026-12-28 |
 | Ultimate II+ | `kawari160` NTSC | no audio | 6.9–8.4 | 2026-12-28 |
 | Ultimate II+ | `kawari160` NTSC | sampler 16-bit 16 kHz | 5.4–7 | 2026-12-28 |
 | Ultimate II+ | `kawari160` NTSC | sampler 16-bit 22.05 kHz | 4.7–5.5 | 2026-12-28 |

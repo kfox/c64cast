@@ -32,10 +32,10 @@ link = "Ethernet"
 standard = "NTSC"
 mode = "mhires"
 audio = "sampler"
-fps = 60
-recorded = "2026-06-27"
-firmware = "3.14d"
-note = "Plays at the clip's own frame rate; a 60 fps clip held 60 with clean audio"
+fps = [48, 60]
+recorded = "2026-12-28"
+firmware = "3.14d, 3.16"
+note = "60 fps clips; a slower clip plays at its own frame rate"
 source = "docs/architecture/audio.md#samplerpy--ultimateaudiosampler-u64-ultimate-audio-fpga-pcm"
 
 [[run]]
@@ -45,10 +45,10 @@ link = "Ethernet"
 standard = "NTSC"
 mode = "mhires"
 audio = "dac"
-fps = 20
-recorded = "2026-06-19"
-firmware = "3.14d"
-note = "The default cap for bitmap video beside the DAC; held with no dropped frames"
+fps = [19.7, 20]
+recorded = "2026-12-28"
+firmware = "3.14d, 3.16"
+note = "The default cap for bitmap video beside the DAC"
 source = "docs/architecture/scenes.md"
 
 [[run]]

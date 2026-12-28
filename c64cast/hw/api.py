@@ -51,6 +51,8 @@ from .backend import (
     ULTIMATE_64_HALT_CYCLES_PER_BYTE,
     ULTIMATE_64_LINK_COST,
     ULTIMATE_64_LINK_LIMITS,
+    ULTIMATE_64_MK1_PRODUCTS,
+    ULTIMATE_64_MK1_SAMPLER_FETCH_TICKS,
     ULTIMATE_64_SAMPLER_FETCH_TICKS,
     ULTIMATE_II_PLUS_LINK_COST,
     ULTIMATE_II_PLUS_LINK_LIMITS,
@@ -2147,6 +2149,20 @@ class Ultimate64API(_SidPlayerMixin, _StubRunnerBackend):
             return False
         return True
 
+    def _ultimate_64_sampler_fetch_ticks(self) -> float:
+        """An Ultimate 64's `HardwareProfile.sampler_fetch_ticks`, by its
+        generation. An unreadable product gets the lower figure, whose error
+        on a first-generation board is sound that lags, where the higher one
+        would stop an Ultimate 64-II's sound mid-scene."""
+        try:
+            product = self.get_device_info().get("product")
+        except requests.RequestException as e:
+            log.debug("capability probe: /v1/info unreadable (%s)", e)
+            return ULTIMATE_64_SAMPLER_FETCH_TICKS
+        if product in ULTIMATE_64_MK1_PRODUCTS:
+            return ULTIMATE_64_MK1_SAMPLER_FETCH_TICKS
+        return ULTIMATE_64_SAMPLER_FETCH_TICKS
+
     def refine_capabilities(self) -> None:
         """Probe the REST routes firmware 3.15 added (`probe_route`), then one
         cheap REST call resolving which config surfaces this device
@@ -2159,6 +2175,8 @@ class Ultimate64API(_SidPlayerMixin, _StubRunnerBackend):
         ``product`` string, is the test:
         the category list is the actual contract and tracks firmware
         differences within one product, the product string is presentation.
+        The sampler's fetch ticks are the exception: they follow the FPGA's
+        clock, and both Ultimate 64 generations list the same categories.
 
         A failed or unrecognizable read keeps the profile untouched: every
         SID config call site already absorbs a missing surface per-call, but
@@ -2197,7 +2215,7 @@ class Ultimate64API(_SidPlayerMixin, _StubRunnerBackend):
         self.profile = replace(
             self.profile,
             sampler_fetch_ticks=(
-                ULTIMATE_64_SAMPLER_FETCH_TICKS
+                self._ultimate_64_sampler_fetch_ticks()
                 if has_system_mode
                 else ULTIMATE_II_PLUS_SAMPLER_FETCH_TICKS
             ),

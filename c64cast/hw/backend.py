@@ -208,9 +208,11 @@ ULTIMATE_II_PLUS_LINK_LIMITS = LinkLimits(
 )
 
 
-# sampler2.vhd's prescaler fraction: 1/2 at the Ultimate 64-II's 100 MHz and 4/5
-# at the Ultimate II+'s 62.5 MHz. Recordings of both machines agree (audio.md).
+# sampler2.vhd's prescaler fraction: 1/2 at the Ultimate 64-II's 100 MHz, 3/4 at
+# the first-generation Ultimate 64's 66.67 MHz and 4/5 at the Ultimate II+'s
+# 62.5 MHz. Recordings of all three machines agree (audio.md).
 ULTIMATE_64_SAMPLER_FETCH_TICKS = 0.5
+ULTIMATE_64_MK1_SAMPLER_FETCH_TICKS = 0.75
 ULTIMATE_II_PLUS_SAMPLER_FETCH_TICKS = 0.8
 
 
@@ -309,7 +311,7 @@ class HardwareProfile:
 
     # The reference-clock ticks the Ultimate Audio sampler spends fetching one
     # byte of a sample, on top of the rate divider (sampler.py). Taken for an
-    # Ultimate 64's on an unprobed run: too low plays an Ultimate II+ slow,
+    # Ultimate 64-II's on an unprobed run: too low plays another machine slow,
     # where too high would run the voice past its stop position.
     sampler_fetch_ticks: float = ULTIMATE_64_SAMPLER_FETCH_TICKS
 
@@ -444,6 +446,10 @@ EMUSID_MIXER_CATEGORY = "Audio Output Settings"
 # actually select is documented in c64cast/hw/hw_provision.py
 # (SYSTEM_MODE_TIMING); it is not what the names suggest.
 SYSTEM_MODE_CATEGORY = "U64 Specific Settings"
+
+# `/v1/info`'s ``product`` for the first-generation boards, which share one FPGA
+# image (the firmware's product.cc).
+ULTIMATE_64_MK1_PRODUCTS = frozenset({"Ultimate 64", "Ultimate 64 Elite"})
 
 # The Ultimate family (Ultimate 64, Ultimate II+), protocol-equivalent for
 # c64cast's purposes and sharing one profile. `default_fps` is a placeholder —
