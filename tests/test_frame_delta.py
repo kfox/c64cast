@@ -66,7 +66,7 @@ class RoundTripTest(unittest.TestCase):
     def test_the_empty_diff_has_no_runs(self):
         base, _ = _frames(3, 1)
         payload = _encode(base, base)
-        self.assertEqual(len(payload), fd.HEADER_BYTES)
+        self.assertEqual(len(payload), fd.HEADER_BYTES + fd.END_BYTES)
         self.assertEqual(fd.header(payload).runs, 0)
         self.assertEqual(fd.apply(base, payload), base)
 
@@ -84,12 +84,22 @@ class HeaderTest(unittest.TestCase):
             int.from_bytes(payload[fd.RUN_COUNT : fd.RUN_COUNT + 2], "little"), head.runs
         )
 
+    def test_the_number_is_again_where_the_header_says_the_payload_ends(self):
+        base, new = _frames(4, 50)
+        for payload in (
+            _encode(base, new, number=200),
+            _encode(None, new, number=200),
+            fd.place(new, 7, number=200, base_number=None, max_run_bytes=MAX_RUN_BYTES),
+        ):
+            end = int.from_bytes(payload[fd.END : fd.END + 2], "little")
+            self.assertEqual((payload[end], end), (200, len(payload) - fd.END_BYTES))
+
     def test_each_run_is_its_offset_and_length_then_its_bytes(self):
         base = bytes(100)
         new = bytearray(base)
         new[10:13] = b"abc"
         payload = _encode(base, bytes(new))
-        run = payload[fd.HEADER_BYTES :]
+        run = payload[fd.HEADER_BYTES : -fd.END_BYTES]
         self.assertEqual(int.from_bytes(run[fd.RUN_OFFSET : fd.RUN_OFFSET + 2], "little"), 10)
         self.assertEqual(int.from_bytes(run[fd.RUN_LENGTH : fd.RUN_LENGTH + 2], "little"), 3)
         self.assertEqual(run[fd.RUN_HEADER_BYTES :], b"abc")
@@ -98,6 +108,20 @@ class HeaderTest(unittest.TestCase):
         payload = _encode(None, bytes(range(256)) * 4, number=9)
         self.assertEqual(payload[fd.FLAGS] & fd.KEYFRAME, fd.KEYFRAME)
         self.assertEqual(payload[fd.BASE], 0)
+
+
+class PlaceTest(unittest.TestCase):
+    def test_data_is_written_where_it_was_placed(self):
+        base, new = _frames(1, 10)
+        data = new[: 2 * MAX_RUN_BYTES + 5]
+        payload = fd.place(data, 3000, number=7, base_number=5, max_run_bytes=MAX_RUN_BYTES)
+        self.assertEqual(fd.header(payload), fd.Header(7, 5, False, 3))
+        expected = base[:3000] + data + base[3000 + len(data) :]
+        self.assertEqual(fd.apply(base, payload), expected)
+
+    def test_without_a_base_it_counts_as_a_keyframe(self):
+        payload = fd.place(b"\x01", 0, number=7, base_number=None, max_run_bytes=MAX_RUN_BYTES)
+        self.assertTrue(fd.header(payload).keyframe)
 
 
 class RunShapeTest(unittest.TestCase):

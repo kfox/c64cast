@@ -660,12 +660,14 @@ class Scene:
         """Draw the frame a held scene stopped at, in the display mode it has
         now. Call it repeatedly: it draws only when a redraw is due or the
         frame would look different, because its on-screen message expired, a
-        finer decode of its picture came in or a write of it was lost."""
+        finer decode of its picture came in or a write of it was lost, or when
+        the display mode asks for it again."""
         img = self._picture_on_screen()
         if img is None:
             return
         text, epoch = self.osd.current(), self.api.delivery_epoch
-        if not self.redraw_due and self._held_look is not None:
+        push_again = self.display_mode is not None and self.display_mode.push_again
+        if not self.redraw_due and not push_again and self._held_look is not None:
             drawn_img, drawn_text, drawn_epoch = self._held_look
             if drawn_img is img and (drawn_text, drawn_epoch) == (text, epoch):
                 return
@@ -2617,7 +2619,14 @@ class VideoScene(MediaFileMixin, Scene):
         osd_now = self.osd.current()
         new_source = img is not self._last_rendered_img
         epoch = self.api.delivery_epoch
-        if not new_source and osd_now == self._last_osd_shown and epoch == self._last_render_epoch:
+        # A playing video leaves a dropped push to its next frame.
+        push_again = tr.paused and self.display_mode is not None and self.display_mode.push_again
+        if (
+            not new_source
+            and not push_again
+            and osd_now == self._last_osd_shown
+            and epoch == self._last_render_epoch
+        ):
             return True
         # A/V-lag accounting and the rolling auto_fit accumulator count real
         # frames, so an OSD-only re-render must not advance them.

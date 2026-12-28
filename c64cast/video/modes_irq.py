@@ -74,6 +74,7 @@ from c64cast.hw.uci import (
     UCI_CONTROL,
 )
 from c64cast.video import frame_delta
+from c64cast.video.run_walker import REU_BANK as RUN_WALKER_REU_BANK
 from c64cast.video.run_walker import STATE_BYTES as RUN_WALKER_STATE_BYTES
 from c64cast.video.run_walker import RunSink, RunWalker, store_held
 
@@ -1238,6 +1239,29 @@ KAWARI_HIRES_TRACKER_LEN = 4
 KAWARI_HIRES_COMMIT_LAST_SAFE_LINE = PAGE_FLIP_COMMIT_LAST_SAFE_LINE - 1
 
 
+def _point_port_a(address: int) -> str:
+    """Port A at one byte of video memory. The caller puts back
+    FLAGS_BOTH_PORTS_DMA."""
+    return f"""
+            LDA #$00
+            STA ${VIDEO_MEM_FLAGS:04X}
+            LDA #${address & 0xFF:02X}
+            STA ${VIDEO_MEM_1_ADDR:04X}
+            LDA #${address >> 8:02X}
+            STA ${VIDEO_MEM_1_ADDR + 1:04X}"""
+
+
+def _unless_unpacked(unpacked_at: int, number_at: int, otherwise: str) -> str:
+    """Go to `otherwise` unless the co-processor's last finished frame, at
+    `unpacked_at`, is the one whose number is at `number_at`."""
+    return f"""{_point_port_a(unpacked_at)}
+            LDX ${VIDEO_MEM_1_VAL:04X}
+            LDA #${FLAGS_BOTH_PORTS_DMA:02X}
+            STA ${VIDEO_MEM_FLAGS:04X}
+            CPX ${number_at:04X}
+            BNE {otherwise}"""
+
+
 def kawari_hires_flip_irq(unpacked_at: int | None = None) -> bytes:
     """The handler, for frames the co-processor unpacks when `unpacked_at` is
     given: the video memory byte that holds the number of the last frame it
@@ -1249,18 +1273,9 @@ def kawari_hires_flip_irq(unpacked_at: int | None = None) -> bytes:
         held = f"""
             LDA ${FRAME_TRACKER_ADDR + KAWARI_HIRES_TRACKER_OFF_HOLD:04X}
             BNE to_kernal"""
-        unpacked = f"""
-            LDA #$00
-            STA ${VIDEO_MEM_FLAGS:04X}
-            LDA #${unpacked_at & 0xFF:02X}
-            STA ${VIDEO_MEM_1_ADDR:04X}
-            LDA #${unpacked_at >> 8:02X}
-            STA ${VIDEO_MEM_1_ADDR + 1:04X}
-            LDX ${VIDEO_MEM_1_VAL:04X}
-            LDA #${FLAGS_BOTH_PORTS_DMA:02X}
-            STA ${VIDEO_MEM_FLAGS:04X}
-            CPX ${FRAME_TRACKER_ADDR + KAWARI_HIRES_TRACKER_OFF_NUMBER:04X}
-            BNE to_kernal"""
+        unpacked = _unless_unpacked(
+            unpacked_at, FRAME_TRACKER_ADDR + KAWARI_HIRES_TRACKER_OFF_NUMBER, "to_kernal"
+        )
     return assemble(
         f"""
             LDA ${VIC.D019_IRQ_FLAGS:04X}
@@ -1381,8 +1396,10 @@ _KAWARI_DELTA_OFF_TARGET_HI = 6
 KAWARI_DELTA_OFF_HELD_SHOWN = 7
 KAWARI_DELTA_OFF_HELD_HIDDEN = 8
 KAWARI_DELTA_OFF_HEADER = 9
-# The header's run count is the walker's count of runs left.
+# The header's run count is the walker's count of runs left, and its end
+# offset lies where the walker keeps its place once it begins.
 _KAWARI_DELTA_OFF_WALKER = KAWARI_DELTA_OFF_HEADER + frame_delta.RUN_COUNT
+assert frame_delta.HEADER_BYTES - frame_delta.RUN_COUNT <= RUN_WALKER_REU_BANK
 KAWARI_DELTA_TRACKER_LEN = _KAWARI_DELTA_OFF_WALKER + RUN_WALKER_STATE_BYTES
 assert FRAME_TRACKER_ADDR + KAWARI_DELTA_TRACKER_LEN <= BANK_SWAP_STATE_ADDR
 KAWARI_DELTA_IDLE = 0
@@ -1462,12 +1479,30 @@ class KawariDeltaCode(NamedTuple):
 
 @cache
 def kawari_delta_code(
-    blocks: tuple[int, int], block_bytes: int, *, reu_base: int, chunk_bytes: int, verify: bool
+    blocks: tuple[int, int],
+    block_bytes: int,
+    *,
+    reu_base: int,
+    chunk_bytes: int,
+    verify: bool,
+    unpacked_at: int | None = None,
 ) -> KawariDeltaCode:
     """The code that shows frames applied from payloads in the REU slots
     from `reu_base`, flipping between video memory `blocks` of `block_bytes`
     each. The REU is read in `chunk_bytes` pieces, each register write read
-    back if `verify`."""
+    back if `verify`.
+
+    A payload is taken only if its last byte is the frame's number too. An
+    Ultimate whose connection drops during a write stores all of it, the part
+    that never came as whatever its buffer held, and a run read from that
+    could be copied over any of the C64's RAM.
+
+    With `unpacked_at`, the video memory byte that holds the number of the
+    last frame the co-processor finished, a payload is one for it to unpack
+    and says itself which block it is for: `blocks[1]` when its number is
+    odd. The C64 passes over a frame meant for the block on screen, sets that
+    byte to the number before each frame it takes, and flips once the byte
+    reaches the frame's own."""
     walker = kawari_run_walker(chunk_bytes=chunk_bytes, verify=verify)
     walker_code, walk = _kawari_walker_code(walker)
     shift = (block_bytes >> 8).bit_length() - 1
@@ -1482,6 +1517,22 @@ def kawari_delta_code(
 
     def held(register: int, label: str) -> str:
         return store_held(f"${register:04X}", label, verify=verify)
+
+    unpacked = for_this_block = next_job = ""
+    runs_from = "\n".join(["ASL A"] * shift)
+    if unpacked_at is not None:
+        unpacked = _unless_unpacked(unpacked_at, head + frame_delta.NUMBER, "to_kernal")
+        for_this_block = f"""
+            LDA ${taken:04X}
+            EOR ${held_shown:04X}
+            AND #$01
+            BEQ skip"""
+        # A packed payload's runs say where in video memory they go.
+        runs_from = "LDA #$00"
+        next_job = f"""{_point_port_a(unpacked_at)}
+            LDX ${taken:04X}
+            DEX
+            STX ${VIDEO_MEM_1_VAL:04X}"""
 
     source = f"""
             LDA ${VIC.D019_IRQ_FLAGS:04X}
@@ -1498,7 +1549,7 @@ def kawari_delta_code(
             CMP #${KAWARI_DELTA_APPLYING:02X}
             BNE flip
             JMP ${walk:04X}
-        flip:
+        flip:{unpacked}
             LDA ${VIC.D012_RASTER:04X}
             CLC
             ADC #${_RASTER_GATE_BIAS:02X}
@@ -1557,21 +1608,46 @@ def kawari_delta_code(
             STA ${REU.COMMAND:04X}
             LDA ${head + frame_delta.NUMBER:04X}
             CMP ${taken:04X}
-            BNE to_kernal
+            BNE skip{for_this_block}
+            LDA ${head + frame_delta.END:04X}
+            {held(REU.REU_ADDR_LO, "end_lo")}
+            LDA ${REU.REU_ADDR_MI:04X}
+            ORA ${head + frame_delta.END + 1:04X}
+            {held(REU.REU_ADDR_MI, "end_mi")}
+            LDA #${head + frame_delta.NUMBER & 0xFF:02X}
+            {held(REU.C64_ADDR_LO, "end_to_lo")}
+            LDA #${head + frame_delta.NUMBER >> 8:02X}
+            {held(REU.C64_ADDR_HI, "end_to_hi")}
+            LDA #${frame_delta.END_BYTES:02X}
+            {held(REU.LENGTH_LO, "end_len")}
+            LDA #$00
+            {held(REU.LENGTH_HI, "end_len_hi")}
+            LDA #${REU.CMD_FETCH_EXEC:02X}
+            STA ${REU.COMMAND:04X}
+            LDA ${head + frame_delta.NUMBER:04X}
+            CMP ${taken:04X}
+            BNE skip
+            LDA #${frame_delta.HEADER_BYTES:02X}
+            {held(REU.REU_ADDR_LO, "runs_lo")}
+            LDA ${REU.REU_ADDR_MI:04X}
+            AND #$80
+            {held(REU.REU_ADDR_MI, "runs_mi")}
             LDA ${head + frame_delta.FLAGS:04X}
             AND #${frame_delta.KEYFRAME:02X}
             BNE based
             LDA ${head + frame_delta.BASE:04X}
             CMP ${held_hidden:04X}
-            BNE to_kernal
+            BEQ based
+        skip:
+            JMP ${KERNAL.IRQ_HANDLER:04X}
         based:
             LDA ${shown:04X}
             EOR #${blocks[0] ^ blocks[1]:02X}
             STA ${target:04X}
-            {chr(10).join(["ASL A"] * shift)}
+            {runs_from}
             STA ${target_hi:04X}
             LDA #${KAWARI_DELTA_APPLYING:02X}
-            STA ${state:04X}
+            STA ${state:04X}{next_job}
             JMP ${KAWARI_DELTA_WALKER_ADDR:04X}
     """
     handler = assemble(source, BANK_SWAP_IRQ_HANDLER_ADDR)

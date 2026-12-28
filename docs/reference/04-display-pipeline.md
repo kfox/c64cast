@@ -185,9 +185,10 @@ a VIC-II Kawari: 160×200 pixels, each one any of the sixteen colors, drawn
 from the Kawari's own 64K of video memory. The frame is staged in C64
 memory, where only the bytes that changed are sent, and copied into the
 Kawari; the picture flips between two copies in the border, so it never
-tears. Video runs at 14 to 20 frames a second with audio. Through a
-TeensyROM+ to a Kawari on firmware 1.20, the frame crosses compressed and the
-Kawari's co-processor unpacks it, at 20 to 28 frames a second. Each shot gets
+tears. Video runs at 14 to 20 frames a second with audio through a
+TeensyROM+, and at 6 to 7 through an Ultimate II+. To a Kawari on firmware
+1.20, the frame crosses compressed and the Kawari's co-processor unpacks it,
+at 20 to 28 frames a second and 12 to 13. Each shot gets
 sixteen colors of its own unless `hardware_palette` is `"off"`. It runs
 through a TeensyROM+, where every copy is waited on by reading the
 machine, or through an Ultimate II+ with its REU on, where the changed
@@ -207,8 +208,9 @@ carries one stretch of the picture: from the first byte that differs from the
 frame last drawn in the hidden copy, to the last one. A full-screen video sends
 nearly all of it and runs at about 8 frames a second with audio; a letterboxed
 one leaves its bars out and runs at about 10. With `[audio].sample_rate` at
-8000 those become 9 and 12. Through a TeensyROM+ to a Kawari on firmware
-1.20, which unpacks compressed frames, full-screen video runs at 12 to 15. A slide already on screen is not sent again, and a
+8000 those become 9 and 12. To a Kawari on firmware 1.20, which unpacks
+compressed frames, full-screen video runs at 12 to 15 through a TeensyROM+ and
+at 8 to 10 through an Ultimate II+, which manages 3 to 4 without. A slide already on screen is not sent again, and a
 silent scene's fade steps about fifteen times a second.
 
 Two of these modes accept `palette_mode`, which decides how those per-cell

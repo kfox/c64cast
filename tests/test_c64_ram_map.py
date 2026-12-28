@@ -75,9 +75,11 @@ _KAWARI_DELTA_CODE = tuple(
         reu_base=mi.KAWARI_REU_BASE,
         chunk_bytes=chunk_bytes,
         verify=verify,
+        unpacked_at=unpacked_at,
     )
     for blocks, block_bytes in (((1, 2), 0x4000), ((0, 1), 0x8000))
     for chunk_bytes, verify in ((40, False), (20, True))
+    for unpacked_at in (None, 0x7DA4)
 )
 
 _REGIONS: tuple[Region, ...] = (

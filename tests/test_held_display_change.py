@@ -168,6 +168,25 @@ class HeldPictureTest(_HeldTestCase):
             self._hold(pl, pl.display_event.set, lose_one, lambda: None, lambda: None)
         self.assertEqual(len(self.drawn), 2)
 
+    def test_a_picture_is_drawn_until_its_mode_has_shown_it(self):
+        pl, scene, _ = self._show("generative", "petscii")
+        self.drawn.clear()
+
+        def wanted(again: bool) -> None:
+            assert scene.display_mode is not None
+            scene.display_mode.push_again = again
+
+        with mock.patch.object(pl, "post_osd"):
+            self._hold(
+                pl,
+                pl.display_event.set,
+                lambda: wanted(True),
+                lambda: None,
+                lambda: wanted(False),
+                lambda: None,
+            )
+        self.assertEqual(len(self.drawn), 3)
+
     def test_a_video_shows_the_finer_picture_once_it_is_decoded(self):
         def target(scene: VideoScene, aspect: float) -> DecodeTarget | None:
             assert scene.display_mode is not None
