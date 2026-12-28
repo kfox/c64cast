@@ -113,9 +113,9 @@ in the replacement branch attributed to the bump, and the commit then claims the
 bump did something it did not. It also rebuilds twice afterward, so a bundle
 that is not reproducible never reaches the index.
 
-Then it stages both halves and stops, printing the packages and the bundle files
-that moved for the commit message to draw on. It writes no commit, because that
-message carries claims whoever signs it should have checked. Exit 3 means the
+Then it prints the packages and the bundle files that moved, commits both halves
+and pushes the branch to `origin`. If a commit hook or the push fails, the
+rebuild stays on the local branch to finish by hand. Exit 3 means the
 bundle did not move, so the Dependabot PR needs no replacement and can be merged
 as it is.
 

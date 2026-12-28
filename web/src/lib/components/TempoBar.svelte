@@ -67,10 +67,11 @@
   <div class="flex gap-1.5" role="presentation">
     {#each dots as i (i)}
       <span
-        class="size-3 rounded-full border transition-colors
-               {i === 0 ? 'border-[var(--ink-dim)]' : 'border-[var(--edge)]'}"
-        class:bg-c64-green={lit && i === beat}
-        class:border-c64-green={lit && i === beat}
+        class={[
+          "size-3 rounded-full border transition-colors",
+          i === 0 ? "border-[var(--ink-dim)]" : "border-[var(--edge)]",
+          lit && i === beat && "border-c64-green bg-c64-green",
+        ]}
       ></span>
     {/each}
   </div>

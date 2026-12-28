@@ -362,7 +362,7 @@
           {#if learn.listening && !learn.heard}
             <p>Listening. Press a button or turn a knob on the controller.</p>
           {:else if learn.heard}
-            {@const heard = learn.heard}
+            {const heard = $derived(learn.heard)}
             <p>
               Heard <strong>{controlName(heard.kind, heard.number, types)}</strong>{heard.shape
                 ? `, ${heard.shape === "encoder" ? "an endless encoder" : `a ${heard.shape}`}`
@@ -416,7 +416,7 @@
         {:else}
           <ul class="divide-y divide-[var(--edge)]">
             {#each mappings as entry, i (i)}
-              {@const name = controlName(entry.type, entry.number, types)}
+              {const name = $derived(controlName(entry.type, entry.number, types))}
               <li
                 class="flex flex-wrap items-center gap-x-3 gap-y-1 py-2
                        {entry === heardMapping ? 'bg-[var(--panel-alt)]' : ''}"

@@ -18,9 +18,10 @@
   <div class="space-y-3">
     {#each effects as fx (fx.index)}
       <div
-        class="rounded-lg border border-[var(--edge)] p-3"
-        class:border-dashed={!fx.enabled}
-        class:opacity-60={!fx.enabled}
+        class={[
+          "rounded-lg border border-[var(--edge)] p-3",
+          !fx.enabled && "border-dashed opacity-60",
+        ]}
       >
         <div class="mb-2 flex items-center gap-3">
           <span class="truncate text-sm font-medium">{fx.index + 1}. {fx.name}</span>

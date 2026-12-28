@@ -55,7 +55,7 @@
   aria-disabled={disabled || undefined}
 >
   {#each palette as swatch (swatch.index)}
-    {@const on = picked.includes(swatch.index)}
+    {const on = $derived(picked.includes(swatch.index))}
     <button
       type="button"
       {disabled}

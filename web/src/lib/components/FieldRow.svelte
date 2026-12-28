@@ -135,7 +135,7 @@
     {/if}
     {#if !editable && !complex}
       <span class="font-mono text-sm text-[var(--ink-dim)]">=</span>
-      <span class="font-mono text-sm break-all" class:text-[var(--ink-dim)]={!changed}>
+      <span class={["font-mono text-sm break-all", !changed && "text-[var(--ink-dim)]"]}>
         {showValue(value)}
       </span>
     {/if}
