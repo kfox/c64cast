@@ -137,9 +137,9 @@
   </label>
 
   {#each action?.fields ?? [] as field (field.name)}
-    {@const value = mapping[field.name]}
+    {const value = $derived(mapping[field.name])}
     {#if field.kind === "target"}
-      {@const { base, layer } = splitTarget(String(value ?? ""))}
+      {const { base, layer } = $derived(splitTarget(String(value ?? "")))}
       <div class="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,10rem)]">
         <label class="min-w-0 text-sm">
           <span class="mb-1 block text-[var(--ink-dim)]">{field.help}</span>

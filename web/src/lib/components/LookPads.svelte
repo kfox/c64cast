@@ -49,7 +49,7 @@
 
 <div class="grid grid-cols-[repeat(auto-fill,minmax(3.5rem,1fr))] gap-2">
   {#each slots as slot (slot)}
-    {@const isSaved = saved.has(slot)}
+    {const isSaved = $derived(saved.has(slot))}
     <button
       type="button"
       disabled={readOnly}

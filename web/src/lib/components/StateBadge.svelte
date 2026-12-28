@@ -22,13 +22,15 @@
 </script>
 
 <span
-  class="inline-flex items-center gap-2 rounded-full border px-3 py-1
-         font-mono text-xs tracking-wide uppercase {tone[state]}"
-  class:opacity-50={stale}
+  class={[
+    "inline-flex items-center gap-2 rounded-full border px-3 py-1",
+    "font-mono text-xs tracking-wide uppercase",
+    tone[state],
+    stale && "opacity-50",
+  ]}
 >
   <span
-    class="size-2 rounded-full bg-current"
-    class:animate-pulse={busy && !stale}
+    class={["size-2 rounded-full bg-current", busy && !stale && "animate-pulse"]}
     aria-hidden="true"
   ></span>
   {state}

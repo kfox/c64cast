@@ -87,7 +87,7 @@
 </script>
 
 {#snippet configRow(ref: string, hint: string)}
-  {@const isFavorite = library?.favorites.includes(ref) ?? false}
+  {const isFavorite = $derived(library?.favorites.includes(ref) ?? false)}
   <li class="flex items-center gap-1.5">
     <button
       onclick={() => onselect(ref)}
@@ -178,7 +178,7 @@
       <div class="mt-5 space-y-3">
         <p class="text-sm text-[var(--ink-dim)]">
           Selected:
-          <span class="text-[var(--ink)]" class:font-mono={selected}>
+          <span class={["text-[var(--ink)]", selected && "font-mono"]}>
             {selected || "nothing yet"}
           </span>
         </p>

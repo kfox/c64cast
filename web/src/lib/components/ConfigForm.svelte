@@ -406,7 +406,7 @@
       class="min-h-11 min-w-48 flex-1 rounded-lg border border-[var(--edge)] bg-[var(--panel-alt)]
              px-3 text-sm focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
     />
-    <label class="flex items-center gap-2 text-sm" class:opacity-40={query}>
+    <label class={["flex items-center gap-2 text-sm", query && "opacity-40"]}>
       <input type="checkbox" bind:checked={onlyChanged} disabled={!!query} class="size-4" />
       Only what this file changes
     </label>
@@ -430,7 +430,7 @@
     {/if}
     <div class="space-y-4">
       {#each scenes as row (row.index)}
-        {@const doc = docs.sceneType(row.scene.type)}
+        {const doc = $derived(docs.sceneType(row.scene.type))}
         <article
           class="rounded-lg border p-3
                  {dragOverIndex === row.index ? 'border-[var(--accent)]' : 'border-[var(--edge)]'}"
@@ -502,9 +502,9 @@
           </header>
 
           {#each row.fields as field (field.name)}
-            {@const fd = docs.sceneField(row.scene.type, field.name)}
-            {@const key = sceneKey(row.index, field.name)}
-            {@const edit = { scene: row.index, field: field.name }}
+            {const fd = $derived(docs.sceneField(row.scene.type, field.name))}
+            {const key = $derived(sceneKey(row.index, field.name))}
+            {const edit = $derived({ scene: row.index, field: field.name })}
             <FieldRow
               name={field.name}
               value={shownValue(field, key)}
@@ -542,8 +542,8 @@
           {/each}
 
           {#each row.scene.overlays as overlay, j (j)}
-            {@const kind = overlayType(overlay)}
-            {@const od = docs.overlay(kind)}
+            {const kind = $derived(overlayType(overlay))}
+            {const od = $derived(docs.overlay(kind))}
             <!-- Shown whole rather than filtered, and never edited here: an
                  overlay list is replaced wholesale or not at all, which is the
                  text editor's job. -->
@@ -553,7 +553,7 @@
                 <p class="mt-0.5 mb-1 text-xs text-[var(--ink-dim)]">{od.help}</p>
               {/if}
               {#each overlayEntries(overlay) as [key, value] (key)}
-                {@const pd = docs.overlayParam(kind, key)}
+                {const pd = $derived(docs.overlayParam(kind, key))}
                 <FieldRow name={key} {value} help={pd?.help ?? ""} type={pd?.type ?? ""} />
               {/each}
             </div>
@@ -605,16 +605,16 @@
     {/if}
     <div class="space-y-4">
       {#each sections as row (row.section.name)}
-        {@const doc = docs.section(row.section.name)}
+        {const doc = $derived(docs.section(row.section.name))}
         <article>
           <h4 class="font-mono text-sm font-medium">[{row.section.name}]</h4>
           {#if doc?.help}
             <p class="mt-0.5 mb-1 text-xs text-[var(--ink-dim)]">{doc.help}</p>
           {/if}
           {#each row.fields as field (field.name)}
-            {@const fd = docs.field(row.section.name, field.name)}
-            {@const key = sectionKey(row.section.name, field.name)}
-            {@const edit = { section: row.section.name, field: field.name }}
+            {const fd = $derived(docs.field(row.section.name, field.name))}
+            {const key = $derived(sectionKey(row.section.name, field.name))}
+            {const edit = $derived({ section: row.section.name, field: field.name })}
             <FieldRow
               name={field.name}
               value={shownValue(field, key)}

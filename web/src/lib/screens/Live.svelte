@@ -266,7 +266,7 @@
       </nav>
     {/if}
 
-    <section class="panel p-4" class:opacity-60={!host.connected}>
+    <section class={["panel p-4", !host.connected && "opacity-60"]}>
       <TempoBar
         tempo={current.tempo}
         scene={current.current_scene}
