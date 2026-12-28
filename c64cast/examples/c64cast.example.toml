@@ -425,10 +425,9 @@ device = -1                         # int index (-1 = system default input), or 
                                     # matched by input device name substring, e.g. "Cam Link".
                                     # `--list-devices` (-L) shows names + indices.
 # sample_rate = 12000               # SID DAC rate. Unset = 12000, or 10000 on a hires/mhires
-                                    # scene while a TeensyROM+ locks its DMA slices (12000's
-                                    # smaller slices cap bitmap video's frame rate) unless
-                                    # its frames are REU-staged ([video].use_reu_staged). A set
-                                    # value applies to every scene.
+                                    # scene while a TeensyROM+ locks its DMA slices (12000
+                                    # caps bitmap video's frame rate, and its REU-staged
+                                    # copies click). A set value applies to every scene.
                                     # 12000 keeps fricatives (>8000 Nyquist). Live-pipeline overrun onset ~12.5k NTSC (isolated-handler ceiling ~12.8k / ~12.3k PAL).
                                     # A REQUEST, not a guarantee: it picks a CIA timer latch whose period is a
                                     # whole number of cycles, so you land on the nearest achievable rate —
@@ -668,7 +667,7 @@ pitch_mult_blank = 1.0       # Blank (no video input).
 #
 # Unset (the default) = start from the fraction measured for the connected
 # hardware (clock/wall). Frames staged through the REU: 0.962 hires / 0.952
-# mhires on an NTSC Ultimate 64, 0.947 / 0.944 on a PAL one; 0.992 on a
+# mhires on an NTSC Ultimate 64, 0.947 / 0.944 on a PAL one; 1.0 on a
 # TeensyROM+ locked to the sample store, 0.98 on one that is not. Frames over
 # host DMA (NTSC): 0.89 hires / 0.88 mhires on the U64-II and on a
 # TeensyROM writing unsliced; 1.0 on a TeensyROM+ whose slices are locked to the

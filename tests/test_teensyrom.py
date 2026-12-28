@@ -1134,13 +1134,13 @@ class LockedSlicingBackendTest(unittest.TestCase):
         # The lock can still be lost mid-scene, and only following sees it.
         self.assertTrue(scene.tempo_follow)
 
-    def test_a_staged_bitmap_scene_takes_the_default_rate_while_locked(self):
+    def test_a_staged_bitmap_scene_paces_as_an_unstaged_one_while_locked(self):
         b, _ = self._backend(lock=True)
         for multicolor in (True, False):
             pacing = b.dac_pacing(bitmap=True, multicolor=multicolor, staged=True)
-            self.assertEqual(pacing.sample_rate, DEFAULT_DAC_SAMPLE_RATE, multicolor)
-            self.assertLess(pacing.bitmap_tempo, 1.0, multicolor)
-            self.assertTrue(pacing.lowers_pitch, multicolor)
+            self.assertEqual(pacing, b.dac_pacing(bitmap=True, multicolor=multicolor))
+            self.assertEqual(pacing.sample_rate, LOCKED_BITMAP_DAC_SAMPLE_RATE, multicolor)
+            self.assertEqual(pacing.bitmap_tempo, 1.0, multicolor)
 
     def test_a_staged_bitmap_scene_without_the_lock_keeps_its_own_tempo(self):
         for mode, lock in (("auto", False), ("on", True)):

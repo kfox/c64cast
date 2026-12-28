@@ -456,6 +456,14 @@ _PAGE_FLIP_GATE_LIMIT = _RASTER_GATE_BIAS + PAGE_FLIP_COMMIT_LAST_SAFE_LINE + 1 
 # write slices instead changed nothing, and with the lock off 20-byte chunks
 # still halved the loss, so the size belongs to the link, not to its lock.
 #
+# At 12 kHz NTSC a badline on top of a 20-byte halt outlasts the period, and
+# mhires lost 0.75 % of the NMIs, each one a click; 10-byte chunks lost 0.01 %.
+# Holding back a chunk that CIA #2's timer says would reach the next sample
+# still lost 0.14 %. The extra triggers cost frame rate unless the loop around
+# them is unrolled (_copy_passes_source), which also beats the 20-byte loop:
+# 14.9 frames/s against 13.3 at 10 kHz. The 40-byte chunks keep _chunk_loops,
+# because their own loss was measured with its spacing.
+#
 # After each chunk DMA, only the LENGTH register decrements to 0; the src/dst
 # registers auto-increment and stay valid across chunks, so the per-chunk
 # inner body is just "reload length, retrigger" + the DEC/BNE counter.
@@ -475,7 +483,9 @@ _PAGE_FLIP_GATE_LIMIT = _RASTER_GATE_BIAS + PAGE_FLIP_COMMIT_LAST_SAFE_LINE + 1 
 # block $FB-$FE). asid_player.ZP_PTR uses $FB too; the ASID player's own IRQ
 # handler owns $0314, so it never runs alongside a bank-swap dispatcher.
 BANK_SWAP_CHUNK_SIZE = 40  # bytes per chunked REC DMA
-BANK_SWAP_CHUNK_SIZE_SHORT = 20  # the same, on a link with reu_short_chunks
+BANK_SWAP_CHUNK_SIZE_SHORT = 10  # the same, on a link with reu_short_chunks
+_SHORT_CHUNKS_PER_PASS = 4  # divides every family's chunk count
+_RUN_WALKER_CHUNK_SIZE_SHORT = 20  # loses no NMI at the Kawari modes' 10 kHz
 _CHUNK_COUNTER_ZP = 0xFB  # zero-page chunk counter
 assert halt_quantum_bytes(NMI_SAFE_MIN_PERIOD_CYCLES) >= BANK_SWAP_CHUNK_SIZE, (
     "a bank-swap chunk's halt must fit inside the shortest NMI period the streamer arms"
@@ -497,9 +507,11 @@ def reu_chunk_bytes(profile: HardwareProfile, *, nmi_audio: bool) -> int:
     """The REC chunk a C64-driven REU copy uses over `profile`'s link: one
     whose halt an NMI audio player can sit out when `nmi_audio`, and
     otherwise the longest."""
-    if nmi_audio:
-        return bank_swap_chunk_size(profile)
-    return REU_CHUNK_BYTES_MAX
+    if not nmi_audio:
+        return REU_CHUNK_BYTES_MAX
+    if profile.reu_short_chunks:
+        return _RUN_WALKER_CHUNK_SIZE_SHORT
+    return BANK_SWAP_CHUNK_SIZE
 
 
 def _chunk_source(name: str, chunk_bytes: int, *, verify: bool) -> str:
@@ -541,6 +553,41 @@ def _chunk_loops(
     return "".join(loops)
 
 
+def _short_chunk_loop(name: str, chunks: int) -> str:
+    """`_chunk_loops` for a link with short chunks, through `copy_passes`."""
+    passes, rest = divmod(chunks, _SHORT_CHUNKS_PER_PASS)
+    assert rest == 0 and 0 < passes <= 0xFF, (name, chunks)
+    return f"""
+            LDY #${passes:02X}
+            JSR copy_passes
+    """
+
+
+def _copy_passes_source(chunk_bytes: int, *, verify: bool, flicker: bool) -> str:
+    """The subroutine behind `_short_chunk_loop`: Y passes of
+    _SHORT_CHUNKS_PER_PASS chunks, turning the flicker page between passes."""
+    triggers = "".join(
+        f"""
+            {store_held(f"${REU.LENGTH_LO:04X}", f"pass_lo{i}", verify=verify)}
+            STX ${REU.COMMAND:04X}
+        """
+        for i in range(_SHORT_CHUNKS_PER_PASS)
+    )
+    return f"""
+        copy_passes:
+            LDA #$00
+            {store_held(f"${REU.LENGTH_HI:04X}", "pass_hi", verify=verify)}
+            LDX #${REU.CMD_FETCH_EXEC:02X}
+        copy_pass:
+            LDA #${chunk_bytes:02X}
+            {triggers}
+            {"JSR turn_if_due" if flicker else ""}
+            DEY
+            BNE copy_pass
+            RTS
+    """
+
+
 def _family_source(
     name: str,
     tracker_addr: int,
@@ -566,6 +613,12 @@ def _family_source(
     """
     chunks, rest = divmod(family_bytes, chunk_bytes)
     assert rest == 0 and 0 < chunk_bytes <= 0xFF, (family_bytes, chunk_bytes)
+
+    def copy(label: str) -> str:
+        if chunk_bytes == BANK_SWAP_CHUNK_SIZE_SHORT:
+            return _short_chunk_loop(label, chunks)
+        return _chunk_loops(label, chunks, chunk_bytes, verify=verify, alternate=alternate)
+
     aim = (
         f"""
             LDA ${tracker_addr + 1:04X}
@@ -594,7 +647,7 @@ def _family_source(
             LDA #${VIC_BANK_0.SCREEN_ALT >> 8:02X}
             ORA ${_HIDDEN_BANK_HI:04X}
             {store_held(f"${REU.C64_ADDR_HI:04X}", f"{name}_b_hi", verify=verify)}
-            {_chunk_loops(f"{name}_b", chunks, chunk_bytes, verify=verify, alternate=alternate)}
+            {copy(f"{name}_b")}
         """
         if page_b
         else ""
@@ -607,7 +660,7 @@ def _family_source(
             DEX
             BPL {name}_regs
         {aim}
-        {_chunk_loops(name, chunks, chunk_bytes, verify=verify, alternate=alternate)}
+        {copy(name)}
         {second_page}
         {tick}
     """
@@ -626,9 +679,17 @@ def _family_source(
 # A page is chosen by the field and a bank by the commit, so a flip on either
 # phase keeps the pair in step, and the commit need not wait for one phase.
 def _turn_page_source(chunk_bytes: int, *, verify: bool) -> str:
-    return f"""
+    chunk_and_turn = (
+        ""
+        if chunk_bytes == BANK_SWAP_CHUNK_SIZE_SHORT
+        else f"""
         chunk_and_turn:
             {_chunk_source("turning", chunk_bytes, verify=verify)}
+        """
+    )
+    return f"""
+        {chunk_and_turn}
+        turn_if_due:
             LDA ${VIC.D019_IRQ_FLAGS:04X}
             LSR A
             BCC turned
@@ -766,6 +827,11 @@ def _bank_swap_dispatcher(
         )
         for i, (off, n) in enumerate(hidden)
     )
+    copy_passes = (
+        _copy_passes_source(chunk_bytes, verify=verify, flicker=flicker)
+        if chunk_bytes == BANK_SWAP_CHUNK_SIZE_SHORT
+        else ""
+    )
     source = f"""
             LDA $D019
             AND #$01
@@ -828,6 +894,7 @@ def _bank_swap_dispatcher(
             STA ${_COPIED:04X}
         chain:
             {_ACCEPT_ANSWER_SOURCE}
+            {copy_passes}
             {_turn_page_source(chunk_bytes, verify=verify) if flicker else ""}
     """
     code = assemble(source, BANK_SWAP_IRQ_HANDLER_ADDR)
@@ -887,7 +954,7 @@ def _hires_dispatcher(
 # PAL lines, so a commit read at the end of line 45 finished the chunk on line 62. The
 # worst case is computed from these bytes in tests/test_commit_window.py.
 MHIRES_COMMIT_LAST_SAFE_LINE = 32
-# The same when each REU register write is read back: row 0's colors take two
+# The same when each REU register write is read back: row 0's colors take four
 # BANK_SWAP_CHUNK_SIZE_SHORT chunks, and the read-backs before their triggers
 # land past line 50 from a read on line 32, or on line 30 in dmcm, whose
 # window ends _DMCM_EARLIER_LINES before this one.
