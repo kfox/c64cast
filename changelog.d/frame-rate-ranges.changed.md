@@ -1,0 +1,3 @@
+- "Measured Frame Rates" in the Programmer's Reference Guide gives the slowest
+  and fastest clip for every `kawari160` and `kawari320` row, and marks the rows
+  whose frames the VIC-II Kawari's co-processor unpacks.

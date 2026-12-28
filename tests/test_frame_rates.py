@@ -70,6 +70,13 @@ class LoadTest(unittest.TestCase):
         (run,) = _load_text(_GOOD.replace("fps = 20", "fps = [14, 20]"))
         self.assertEqual("14–20", run.fps_label)
 
+    def test_a_variant_sets_two_runs_in_one_mode_apart(self) -> None:
+        variant = _GOOD.replace('audio = "dac"', 'variant = "co-processor"\naudio = "dac"')
+        plain, other = _load_text(_GOOD + variant)
+        self.assertEqual("mhires · DAC 10 kHz · NTSC", plain.label)
+        self.assertEqual("mhires, co-processor · DAC 10 kHz · NTSC", other.label)
+        self.assertIn("| `mhires` NTSC, co-processor | DAC", rates.table_markdown([other]))
+
     def test_a_run_without_a_rate_does_not_work(self) -> None:
         (run,) = _load_text(_GOOD.replace("fps = 20\n", ""))
         self.assertFalse(run.works)
