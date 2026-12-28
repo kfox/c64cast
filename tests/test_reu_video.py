@@ -1897,12 +1897,25 @@ class BankSwapDispatcherExecutionTest(unittest.TestCase):
                 chunks = {n for k, _, n in log if k == "rec"}
                 self.assertEqual(chunks, {BANK_SWAP_CHUNK_SIZE_SHORT})
 
+    def test_short_chunks_clear_a_length_high_byte_left_by_another_copy(self):
+        for name, handler, mhires, _ in self.CASES[4:]:
+            with self.subTest(mode=name):
+                m = self.Machine(self, handler, mhires=mhires)
+                m.rec[REU.LENGTH_HI] = self.POWER_ON_LENGTH_HI
+                m.stage(slot=0)
+                _, log, _ = m.irq(line=self.OUT_OF_WINDOW)
+                chunks = {n for k, _, n in log if k == "rec"}
+                self.assertEqual(chunks, {BANK_SWAP_CHUNK_SIZE_SHORT})
+
+    POWER_ON_LENGTH_HI = 0xFF  # the REU powers up with its length at $FFFF
+
     # The first family's writes, and the second family's, whose registers
     # otherwise keep where the first family's copy ended.
     LOST_WRITES = (0, 1, 5)
 
     def _copy_with_a_lost_write(self, handler, *, mhires, register, nth):
         m = self.Machine(self, handler, mhires=mhires)
+        m.rec[REU.LENGTH_HI] = self.POWER_ON_LENGTH_HI
         m.lost = {register: {nth}}
         m.stage(slot=0)
         _, log, _ = m.irq(line=self.OUT_OF_WINDOW)

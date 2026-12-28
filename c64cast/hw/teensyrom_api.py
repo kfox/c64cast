@@ -97,13 +97,8 @@ _SLICED_TEMPO = 0.97
 # Locked slices lose no NMI ticks, so the ring drains in real time (measured NTSC
 # clock/wall: 0.9999 MultiHires, 0.9997 PETSCII).
 _LOCKED_TEMPO = 1.0
-# REU-staged frames never cross the link, so the slices that cap a locked
-# bitmap video at 10 kHz carry only the audio ring, and 12 kHz holds the full
-# frame rate. The NMI player still loses a few ticks to the REU copies
-# (measured NTSC clock/wall: 0.9923 MultiHires, 0.9921 Hires).
-_STAGED_LOCKED_TEMPO = 0.992
-# The same with the audio ring written in WriteC64Mem halts (measured NTSC
-# clock/wall: 0.982 MultiHires).
+# REU-staged frames with the audio ring written in WriteC64Mem halts (measured
+# NTSC clock/wall: 0.982 MultiHires).
 _STAGED_UNLOCKED_TEMPO = 0.98
 
 # A locked slice halts the 6510 for its bytes plus the firmware's assert,
@@ -374,8 +369,6 @@ class TeensyROMBackend(_SidPlayerMixin, _StubRunnerBackend):
         if not bitmap:
             return unsliced
         if self._writes_locked():
-            if staged:
-                return DacPacing(DEFAULT_DAC_SAMPLE_RATE, _STAGED_LOCKED_TEMPO, lowers_pitch=True)
             return DacPacing(LOCKED_BITMAP_DAC_SAMPLE_RATE, _LOCKED_TEMPO)
         if staged:
             return DacPacing(DEFAULT_DAC_SAMPLE_RATE, _STAGED_UNLOCKED_TEMPO, lowers_pitch=True)

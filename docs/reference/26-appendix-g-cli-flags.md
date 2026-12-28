@@ -57,7 +57,7 @@ Every option `c64cast` accepts, in the groups `-h` prints them in and alphabetic
 | **`--dac-calibration-profile`**<br>`NAME\|PATH` | Override the auto-derived DAC calibration file key, for both `--calibrate-dac` and playback. A name keys a file under calibration/dac/profile-<name>.json, or names an existing file there as-is, e.g. the device-keyed 'ultimate-<id>' files `--calibrate-dac` writes (use when a TeensyROM+ moves between physical C64s: name each host's calibration once, reuse the name on every run there); a path (ending .json, or containing a separator) names a calibration file directly, which is how one machine's calibration is reused from another backend (default: None) |
 | **`-m`, `--mic-sensitivity`**<br>`MIC_SENSITIVITY` | Microphone input gain multiplier (default: 1.5) |
 | **`-n`, `--noise-gate`**<br>`NOISE_GATE` | Threshold below which mic input is muted (default: 0.05) |
-| **`-r`, `--sample-rate`**<br>`SAMPLE_RATE` | Audio sample rate in Hz (default: 12000, or 10000 on a Hires/MultiHires scene without REU staging while a TeensyROM+ locks its DMA slices) |
+| **`-r`, `--sample-rate`**<br>`SAMPLE_RATE` | Audio sample rate in Hz (default: 12000, or 10000 on a Hires/MultiHires scene while a TeensyROM+ locks its DMA slices) |
 
 ## Vision Input
 
