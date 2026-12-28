@@ -1026,6 +1026,17 @@ def _push_cut_off(
     machine.lose_address = None
 
 
+def _push_lost_unnoticed(
+    machine: _Ultimate, mode: hires.KawariHiresDisplayMode, picture: PackedComposeBuffers
+) -> None:
+    """Push while the kernel takes writes the Ultimate never gets."""
+    with (
+        mock.patch.object(machine, "reu_write"),
+        mock.patch.object(machine, "write_memory"),
+    ):
+        mode.push(_api(machine), picture)
+
+
 def _video(mode: hires.KawariHiresDisplayMode, frames: int) -> list[PackedComposeBuffers]:
     """Frames that each change a few bytes of the one before."""
     pixels = _picture(mode, 99)["pixels"]
@@ -1365,14 +1376,24 @@ class UltimatePushTest(unittest.TestCase):
         for picture in pictures[:3]:
             self.mode.push(self.api, picture)
             self._until_shown(picture)
-        with mock.patch.object(self.machine, "writes_lost_since", return_value=True):
-            self.mode.push(self.api, pictures[3])
+        self.machine.cut_off_after = 1.0
+        self.mode.push(self.api, pictures[3])
         self._until_shown(pictures[3])
         for picture in pictures[4:]:
             self.mode.push(self.api, picture)
             self._until_shown(picture)
         keyframes = [frame_delta.header(p).keyframe for p in self.machine.payloads]
         self.assertEqual(keyframes, [True, True, False, False, True, True])
+
+    def test_a_still_whose_loss_shows_after_its_push_is_sent_again(self):
+        self._set_up()
+        first, still = _picture(self.mode, 1), _picture(self.mode, 2)
+        self.mode.push(self.api, first)
+        self._until_shown(first)
+        _push_lost_unnoticed(self.machine, self.mode, still)
+        self.machine.losses += 1
+        self.mode.push(self.api, still)
+        self._until_shown(still)
 
     def test_teardown_waits_out_a_copy_the_irq_may_be_making(self):
         self._set_up()
@@ -1588,8 +1609,8 @@ class UltimateCoprocessorTest(unittest.TestCase):
         self._set_up(hires.Kawari160DisplayMode)
         pictures = _video(self.mode, 6)
         for n, picture in enumerate(pictures):
-            with mock.patch.object(self.machine, "writes_lost_since", return_value=n == 3):
-                self.mode.push(self.api, picture)
+            self.machine.cut_off_after = 1.0 if n == 3 else None
+            self.mode.push(self.api, picture)
             self._until_shown(picture)
         keyframes = [frame_delta.header(p).keyframe for p in self.machine.payloads]
         self.assertEqual(keyframes, [True, True, False, False, True, True])
@@ -1648,6 +1669,23 @@ class UltimateCoprocessorTest(unittest.TestCase):
             sent = len(self.machine.payloads)
             self.mode.push(self.api, still)
             self.assertEqual(len(self.machine.payloads), sent)
+
+    def test_a_loss_that_shows_after_the_push_is_made_good(self):
+        """The scene's own check of the link finds it before the next push."""
+        for _ in self._each_mode():
+            first, still = _picture(self.mode, 1), _picture(self.mode, 2)
+            self.mode.push(self.api, first)
+            self._until_shown(first)
+            self.mode.push(self.api, first)
+            _push_lost_unnoticed(self.machine, self.mode, still)
+            self.machine.losses += 1
+            self.mode.push(self.api, still)
+            self.assertTrue(self.mode.push_again)
+            while self.mode.push_again:
+                self._fields(8)
+                self.mode.push(self.api, still)
+            self._fields(8)
+            self.assertEqual(self._shown(), still["pixels"].tobytes())
 
     def test_a_held_picture_is_asked_for_until_it_shows(self):
         """A paused scene pushes only while `push_again` is set."""

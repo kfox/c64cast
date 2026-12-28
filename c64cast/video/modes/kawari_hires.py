@@ -181,6 +181,7 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
         self._armed_frames: dict[int, np.ndarray] = {}
         self._keyframes_due = 0
         self._since_keyframes = 0
+        self._loss_mark = 0
         self._link_free_at = 0.0
         self._irq_budget_bytes = 0
         self._run_cost_bytes = 0
@@ -219,6 +220,7 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
         self._frame_number = 0
         self._link_free_at = 0.0
         self.push_again = False
+        self._loss_mark = api.write_loss_mark()
         self._forget_frames()
         self._armed = False
         self._palette_cue = 0
@@ -438,6 +440,8 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
         REU slot, in one write, and arm its number. A frame that
         comes before the link and the C64 are done with the last is dropped."""
         assert self._kawari is not None
+        # The link can report a frame lost long after its push returned.
+        self._forget_lost_frames(api)
         newest = self._armed_frames.get(self._frame_number)
         unchanged = newest is not None and np.array_equal(newest, pixels)
         if unchanged and not self._keyframes_due:
@@ -454,7 +458,6 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
         payload, unpack_s = (self._changed_runs if self._unpacker is None else self._packed_runs)(
             api.profile, pixels, number
         )
-        mark = api.write_loss_mark()
         with self._kawari.frame_copies():
             api.reu_write(kawari_reu_slot(self._reu_base, number), payload)
             api.write_memory(f"{_ARMED_ADDR:04X}", f"{number:02X}")
@@ -475,10 +478,7 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
             pace.c64_s * 1e3,
             pace.interval_s * 1e3,
         )
-        if api.writes_lost_since(mark):
-            self._forget_frames()
-            if self._unpacker is not None:
-                self._keyframes_due = KEYFRAMES_AFTER_A_LOSS
+        if self._forget_lost_frames(api):
             return
         previous = (number - 1) & 0xFF
         self._armed_frames = {n: f for n, f in self._armed_frames.items() if n == previous}
@@ -486,6 +486,17 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
         self._since_keyframes += 1
         self._keyframes_due = max(0, self._keyframes_due - 1)
         self.push_again = self._keyframes_due > 0
+
+    def _forget_lost_frames(self, api: C64Backend) -> bool:
+        """Whether a write was lost since this was last asked. The frames to
+        come then count on none sent before."""
+        if not api.writes_lost_since(self._loss_mark):
+            return False
+        self._loss_mark = api.write_loss_mark()
+        self._forget_frames()
+        if self._unpacker is not None:
+            self._keyframes_due = KEYFRAMES_AFTER_A_LOSS
+        return True
 
     def _changed_runs(
         self, profile: HardwareProfile, pixels: np.ndarray, number: int
