@@ -58,7 +58,7 @@ REG_VOLUME = 0x01  # 0..63
 REG_PAN = 0x02  # 7/8 = center, 0 = full left, 15 = full right
 REG_START = 0x04  # 4 bytes BE: $01000000 + REU offset
 REG_LENGTH = 0x09  # 3 bytes BE: length in bytes (16-bit ⇒ even)
-REG_RATE = 0x0E  # 2 bytes BE: divider = round(REF / rate)
+REG_RATE = 0x0E  # 2 bytes BE: divider (divider_for_rate)
 REG_REPEAT_A = 0x11  # 3 bytes BE: loop revert point (byte offset in sample)
 REG_REPEAT_B = 0x15  # 3 bytes BE: loop end point (byte offset in sample)
 REG_INT_CLEAR = 0x1F  # write 1 = clear this channel's IRQ, $FF = all
@@ -105,9 +105,9 @@ REU_WRITE_SLICE = 32 * 1024  # cap per REUWRITE so a NEUTRAL pad can't burst hug
 _INT16_FULL_SCALE = 32768.0
 
 # Margin flush() leaves between the computed read head and the first
-# NEUTRAL-rewritten byte, covering consumed-estimate jitter, REUWRITE latency,
-# and the calibrated-ref residual drift (~1.3 ms / 5 s). It is also the audible
-# splice latency; raise it if HW shows a splice click.
+# NEUTRAL-rewritten byte, covering consumed-estimate jitter and REUWRITE
+# latency. It is also the audible splice latency; raise it if HW shows a splice
+# click.
 FLUSH_GUARD_S = 0.15
 
 # A REU write that raises (a link failure that survived socket_dma's one
@@ -246,8 +246,9 @@ def actual_rate_for_divider(
     """The exact rate the FPGA plays at for a given divider and the ticks a
     sample lasts beyond it (`sample_overhead_ticks`).
 
-    Differs from the nominal request by < 0.5% (e.g. 44100 → 44014.08 Hz). Feeding samples *at this rate* keeps A/V drift-free; the small
-    nominal offset is an inaudible constant pitch shift, not a drift."""
+    Differs from the nominal request by < 0.5% (e.g. 44100 → 44014.08 Hz).
+    Feeding samples *at this rate* keeps A/V drift-free; the small nominal
+    offset is an inaudible constant pitch shift, not a drift."""
     if divider <= 0:
         raise ValueError(f"divider must be positive, got {divider}")
     return ref_clock / (divider + overhead)
@@ -810,7 +811,7 @@ class UltimateAudioSampler:
 
         Same contract as `AudioStreamer.effective_rate`, so a scene can read
         either sink's real-time rate without caring which one it holds. Here
-        it is the exact (unrounded) REF/divider; `sample_rate` is that value
+        it is the exact (unrounded) `actual_rate_for_divider`; `sample_rate` is that value
         rounded to an int for the resampler. Note this class has always
         reported the *achieved* rate rather than the request — the DAC path
         only just caught up.

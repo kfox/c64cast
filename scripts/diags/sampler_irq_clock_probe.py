@@ -4,10 +4,10 @@ sampler's true reference clock, via the end-of-sample interrupt.
 
 Why this exists
 ---------------
-The sampler plays PCM out of a REU ring at REF/divider; a unit's real REF can
-differ from the firmware-nominal 6.25 MHz (HW-measured ~2% slow on one U64-II),
-so sampler audio drifts against the host-clock-paced video. Today the only fix
-is a hand-tuned ``[audio].sampler_clock_hz`` (measured with sampler_clock_calib.py,
+The sampler plays PCM out of a REU ring at REF over the divider plus a few ticks a
+sample (`sampler.sample_overhead_ticks`). Where either is wrong, sampler audio
+drifts against the host-clock-paced video, and the only fix for a wrong REF is a
+hand-tuned ``[audio].sampler_clock_hz`` (measured with sampler_clock_calib.py,
 which needs the Cam Link HDMI-audio rig). We want that number derived
 automatically, out of the box.
 
@@ -19,7 +19,7 @@ gives the effective REF with NO capture hardware. This probe answers the
 linchpin question before any production change:
 
   (A) one-shot: does end-of-sample IRQ fire + read back at $DF20, and does the
-      timing yield a sane effective REF (~6.12-6.25 MHz on .64)?
+      timing yield a sane effective REF (~6.25 MHz)?
   (B) repeat:   in A<->B loop mode with interrupt set, does the IRQ re-fire at
       each ring wrap? (that would enable LIVE refinement during streaming.)
 

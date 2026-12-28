@@ -274,7 +274,7 @@ The sampler divides a 6.25 MHz clock, `[audio].sampler_clock_hz`, by a divider
 c64cast programs for the sample rate. Each sample then takes a little longer
 than the divider says: one tick to reload the counter, and a fraction of a tick
 for each byte the FPGA fetches. For 16-bit sound that comes to 2 ticks on an
-Ultimate 64 and 2.6 on an Ultimate II+. c64cast counts them, because video is
+Ultimate 64-II and 2.6 on an Ultimate II+. c64cast counts them, because video is
 paced by the host's clock while audio clocks out of the FPGA, and a rate that is
 off by a percent slides the sound away from the picture by seconds over a few
 minutes.

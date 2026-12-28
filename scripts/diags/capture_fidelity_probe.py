@@ -8,7 +8,7 @@ Instrument
 The Ultimate Audio FPGA PCM sampler plays from a streaming REU ring at a fixed
 hardware divider of its ~6.25 MHz reference — steady, off the C64 bus, zero
 SID/NMI/CPU. So its playback timing is sample-accurate on the C64 side (only a
-UNIFORM clock ratio, the ~2% "sampler runs slow" per sampler_clock_calibration).
+UNIFORM clock ratio, near 1: sampler_clock_calib.py measures it).
 That makes it the perfect known source: play a signal with exact timing through
 it, capture via the Cam Link, and any NON-uniform timing error in the capture is
 the CAPTURE PATH's fault, not the source's.
@@ -18,9 +18,8 @@ Inter-click intervals in the capture are the measurement:
 
   * uniform intervals (low coefficient of variation), total span ≈ N × ratio
       → capture is FAITHFUL; the "~12% short non-uniform" memory is wrong
-        (likely conflated with the sampler's uniform clock slowness / decode lag).
-      mean interval > 1.0 s just measures the sampler clock ratio (a bonus
-        cross-check of the ~2% slow finding).
+        (likely conflated with a uniform clock ratio / decode lag).
+      mean interval > 1.0 s just measures the sampler clock ratio.
   * intervals scattered non-uniformly, total span well under N × (mean ratio)
       → capture really does drop samples non-uniformly; the memory stands.
 
