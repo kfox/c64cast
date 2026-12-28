@@ -53,13 +53,13 @@
 <rect class="c-sampler" x="437.2" y="202.0" width="5.5" height="12" rx="2" fill="#00b894" fill-opacity="0.4"/>
 <text class="c-ink" x="448.7" y="212.0" fill="#111111">5.4–7</text>
 </g>
-<g class="run" data-platform="Ultimate II+" data-audio="sampler" data-audio-label="Ultimate Audio sampler" data-tip="Ultimate II+ in a C64 (Kawari) over Ethernet; kawari160, sampler 16-bit 22.05 kHz, NTSC; 4.8–5.5 fps; No audio misses in these runs, but 13 in 20 s of an earlier one; 16 kHz is chosen automatically; firmware 3.15a; recorded 2026-12-28">
-<title>Ultimate II+ in a C64 (Kawari) over Ethernet; kawari160, sampler 16-bit 22.05 kHz, NTSC; 4.8–5.5 fps; No audio misses in these runs, but 13 in 20 s of an earlier one; 16 kHz is chosen automatically; firmware 3.15a; recorded 2026-12-28</title>
+<g class="run" data-platform="Ultimate II+" data-audio="sampler" data-audio-label="Ultimate Audio sampler" data-tip="Ultimate II+ in a C64 (Kawari) over Ethernet; kawari160, sampler 16-bit 22.05 kHz, NTSC; 4.7–5.5 fps; The 4.7 run missed 13 audio deadlines in 20 s, the later ones none; 16 kHz is chosen automatically; firmware 3.15a; recorded 2026-12-28">
+<title>Ultimate II+ in a C64 (Kawari) over Ethernet; kawari160, sampler 16-bit 22.05 kHz, NTSC; 4.7–5.5 fps; The 4.7 run missed 13 audio deadlines in 20 s, the later ones none; 16 kHz is chosen automatically; firmware 3.15a; recorded 2026-12-28</title>
 <rect class="hit" x="0" y="222.0" width="760" height="28" fill="transparent"/>
 <text class="c-ink" x="400" y="240.0" text-anchor="end" fill="#111111">kawari160 · sampler 16-bit 22.05 kHz · NTSC</text>
-<rect class="c-sampler" x="410" y="230.0" width="22.4" height="12" rx="2" fill="#00b894"/>
-<rect class="c-sampler" x="434.4" y="230.0" width="1.3" height="12" rx="2" fill="#00b894" fill-opacity="0.4"/>
-<text class="c-ink" x="441.7" y="240.0" fill="#111111">4.8–5.5</text>
+<rect class="c-sampler" x="410" y="230.0" width="21.9" height="12" rx="2" fill="#00b894"/>
+<rect class="c-sampler" x="433.9" y="230.0" width="1.7" height="12" rx="2" fill="#00b894" fill-opacity="0.4"/>
+<text class="c-ink" x="441.7" y="240.0" fill="#111111">4.7–5.5</text>
 </g>
 <g class="run" data-platform="Ultimate II+" data-audio="dac" data-audio-label="4-bit DAC" data-tip="Ultimate II+ in a C64 (Kawari) over Ethernet; kawari160, DAC, NTSC; does not work; Not used: the DAC freezes this picture, so the sampler plays instead, with a warning; firmware 3.15a; recorded 2026-12-22">
 <title>Ultimate II+ in a C64 (Kawari) over Ethernet; kawari160, DAC, NTSC; does not work; Not used: the DAC freezes this picture, so the sampler plays instead, with a warning; firmware 3.15a; recorded 2026-12-22</title>
@@ -67,13 +67,13 @@
 <text class="c-ink" x="400" y="268.0" text-anchor="end" fill="#111111">kawari160 · DAC · NTSC</text>
 <text class="c-muted" x="410" y="268.0" font-style="italic" fill="#56606a">does not work</text>
 </g>
-<g class="run" data-platform="Ultimate II+" data-audio="sampler" data-audio-label="Ultimate Audio sampler" data-tip="Ultimate II+ in a C64 (Kawari) over Ethernet; kawari320, sampler 16-bit 16 kHz, NTSC; 3.3–3.9 fps; The format chosen automatically beside a kawari picture; firmware 3.15a; recorded 2026-12-27">
-<title>Ultimate II+ in a C64 (Kawari) over Ethernet; kawari320, sampler 16-bit 16 kHz, NTSC; 3.3–3.9 fps; The format chosen automatically beside a kawari picture; firmware 3.15a; recorded 2026-12-27</title>
+<g class="run" data-platform="Ultimate II+" data-audio="sampler" data-audio-label="Ultimate Audio sampler" data-tip="Ultimate II+ in a C64 (Kawari) over Ethernet; kawari320, sampler 16-bit 16 kHz, NTSC; 3.3–4 fps; The format chosen automatically beside a kawari picture; firmware 3.15a; recorded 2026-12-27">
+<title>Ultimate II+ in a C64 (Kawari) over Ethernet; kawari320, sampler 16-bit 16 kHz, NTSC; 3.3–4 fps; The format chosen automatically beside a kawari picture; firmware 3.15a; recorded 2026-12-27</title>
 <rect class="hit" x="0" y="278.0" width="760" height="28" fill="transparent"/>
 <text class="c-ink" x="400" y="296.0" text-anchor="end" fill="#111111">kawari320 · sampler 16-bit 16 kHz · NTSC</text>
 <rect class="c-sampler" x="410" y="286.0" width="15.4" height="12" rx="2" fill="#00b894"/>
-<rect class="c-sampler" x="427.4" y="286.0" width="0.8" height="12" rx="2" fill="#00b894" fill-opacity="0.4"/>
-<text class="c-ink" x="434.2" y="296.0" fill="#111111">3.3–3.9</text>
+<rect class="c-sampler" x="427.4" y="286.0" width="1.3" height="12" rx="2" fill="#00b894" fill-opacity="0.4"/>
+<text class="c-ink" x="434.7" y="296.0" fill="#111111">3.3–4</text>
 </g>
 <g class="run" data-platform="Ultimate II+" data-audio="sampler" data-audio-label="Ultimate Audio sampler" data-tip="Ultimate II+ in a C64 (Kawari) over Ethernet; kawari160, co-processor, sampler 16-bit 16 kHz, NTSC; 11.6–13.1 fps; Kawari firmware 1.20, whose co-processor unpacks the frames; no audio misses; firmware 3.15a; recorded 2026-12-27">
 <title>Ultimate II+ in a C64 (Kawari) over Ethernet; kawari160, co-processor, sampler 16-bit 16 kHz, NTSC; 11.6–13.1 fps; Kawari firmware 1.20, whose co-processor unpacks the frames; no audio misses; firmware 3.15a; recorded 2026-12-27</title>
@@ -122,13 +122,13 @@
 <rect class="c-dac" x="454.9" y="488.0" width="10.1" height="12" rx="2" fill="#f47230" fill-opacity="0.4"/>
 <text class="c-ink" x="471.1" y="498.0" fill="#111111">9.2–11.8</text>
 </g>
-<g class="run" data-platform="TeensyROM+" data-audio="dac" data-audio-label="4-bit DAC" data-tip="TeensyROM+ in a C64 (Kawari) over USB; kawari160, DAC 10 kHz, NTSC; 14.8–16.6 fps; The same clips with the co-processor off; recorded 2026-12-27">
-<title>TeensyROM+ in a C64 (Kawari) over USB; kawari160, DAC 10 kHz, NTSC; 14.8–16.6 fps; The same clips with the co-processor off; recorded 2026-12-27</title>
+<g class="run" data-platform="TeensyROM+" data-audio="dac" data-audio-label="4-bit DAC" data-tip="TeensyROM+ in a C64 (Kawari) over USB; kawari160, DAC 10 kHz, NTSC; 14.8–20 fps; 14.8-16.6 on the clips measured with a co-processor, with it off; 16-20 on the clips measured in kawari320 on 2026-12-07; recorded 2026-12-27">
+<title>TeensyROM+ in a C64 (Kawari) over USB; kawari160, DAC 10 kHz, NTSC; 14.8–20 fps; 14.8-16.6 on the clips measured with a co-processor, with it off; 16-20 on the clips measured in kawari320 on 2026-12-07; recorded 2026-12-27</title>
 <rect class="hit" x="0" y="508.0" width="760" height="28" fill="transparent"/>
 <text class="c-ink" x="400" y="526.0" text-anchor="end" fill="#111111">kawari160 · DAC 10 kHz · NTSC</text>
 <rect class="c-dac" x="410" y="516.0" width="69.1" height="12" rx="2" fill="#f47230"/>
-<rect class="c-dac" x="481.1" y="516.0" width="6.4" height="12" rx="2" fill="#f47230" fill-opacity="0.4"/>
-<text class="c-ink" x="493.5" y="526.0" fill="#111111">14.8–16.6</text>
+<rect class="c-dac" x="481.1" y="516.0" width="22.3" height="12" rx="2" fill="#f47230" fill-opacity="0.4"/>
+<text class="c-ink" x="509.3" y="526.0" fill="#111111">14.8–20</text>
 </g>
 <g class="run" data-platform="TeensyROM+" data-audio="dac" data-audio-label="4-bit DAC" data-tip="TeensyROM+ in a C64 (Kawari) over USB; kawari160, co-processor, DAC 10 kHz, NTSC; 20.2–27.7 fps; Kawari firmware 1.20, whose co-processor unpacks the frames; recorded 2026-12-27">
 <title>TeensyROM+ in a C64 (Kawari) over USB; kawari160, co-processor, DAC 10 kHz, NTSC; 20.2–27.7 fps; Kawari firmware 1.20, whose co-processor unpacks the frames; recorded 2026-12-27</title>

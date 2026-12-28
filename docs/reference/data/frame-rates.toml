@@ -86,10 +86,10 @@ standard = "NTSC"
 mode = "kawari160"
 audio = "sampler"
 format = "16-bit 22.05 kHz"
-fps = [4.8, 5.5]
+fps = [4.7, 5.5]
 recorded = "2026-12-28"
 firmware = "3.15a"
-note = "No audio misses in these runs, but 13 in 20 s of an earlier one; 16 kHz is chosen automatically"
+note = "The 4.7 run missed 13 audio deadlines in 20 s, the later ones none; 16 kHz is chosen automatically"
 source = "docs/architecture/video-color.md"
 
 [[run]]
@@ -112,7 +112,7 @@ standard = "NTSC"
 mode = "kawari320"
 audio = "sampler"
 format = "16-bit 16 kHz"
-fps = [3.3, 3.9]
+fps = [3.3, 4]
 recorded = "2026-12-27"
 firmware = "3.15a"
 note = "The format chosen automatically beside a kawari picture"
@@ -207,9 +207,9 @@ standard = "NTSC"
 mode = "kawari160"
 audio = "dac"
 format = "10 kHz"
-fps = [14.8, 16.6]
+fps = [14.8, 20]
 recorded = "2026-12-27"
-note = "The same clips with the co-processor off"
+note = "14.8-16.6 on the clips measured with a co-processor, with it off; 16-20 on the clips measured in kawari320 on 2026-12-07"
 source = "docs/architecture/video-color.md"
 
 [[run]]

@@ -385,8 +385,9 @@ platform has shown for a display mode and an audio path. Every number was
 taken on a machine, not computed, and carries the date it was written down;
 the online edition of this guide shows the conditions behind each one. A
 range runs from the slowest clip measured to the fastest, each averaged over the
-clip. A clip never plays faster than its own frame rate. "Co-processor" marks a
-VIC-II Kawari whose own processor unpacks the frames, as firmware 1.20's does.
+stretch played. A clip never plays faster than its own frame rate.
+"Co-processor" marks a VIC-II Kawari whose own processor unpacks the frames, as
+firmware 1.20's does.
 
 ![Figure 5-2. Video frame rates measured on each platform, by display mode and audio. A pale extension marks a range.](img/fig-5-2-frame-rates.svg)
 
@@ -396,16 +397,16 @@ VIC-II Kawari whose own processor unpacks the frames, as firmware 1.20's does.
 | Ultimate 64 | `mhires` NTSC | DAC | 20 | 2026-06-19 |
 | Ultimate II+ | `kawari160` NTSC | no audio | 6.9–8.4 | 2026-12-28 |
 | Ultimate II+ | `kawari160` NTSC | sampler 16-bit 16 kHz | 5.4–7 | 2026-12-28 |
-| Ultimate II+ | `kawari160` NTSC | sampler 16-bit 22.05 kHz | 4.8–5.5 | 2026-12-28 |
+| Ultimate II+ | `kawari160` NTSC | sampler 16-bit 22.05 kHz | 4.7–5.5 | 2026-12-28 |
 | Ultimate II+ | `kawari160` NTSC | DAC | does not work | 2026-12-22 |
-| Ultimate II+ | `kawari320` NTSC | sampler 16-bit 16 kHz | 3.3–3.9 | 2026-12-27 |
+| Ultimate II+ | `kawari320` NTSC | sampler 16-bit 16 kHz | 3.3–4 | 2026-12-27 |
 | Ultimate II+ | `kawari160` NTSC, co-processor | sampler 16-bit 16 kHz | 11.6–13.1 | 2026-12-27 |
 | Ultimate II+ | `kawari320` NTSC, co-processor | sampler 16-bit 16 kHz | 8.1–10.5 | 2026-12-27 |
 | Ultimate II+ | `mhires` NTSC | DAC | does not work | 2026-12-22 |
 | TeensyROM+ | `kawari160` PAL | DAC 10 kHz | 14–20 | 2026-12-06 |
 | TeensyROM+ | `kawari320` NTSC | DAC 10 kHz | 8–9.9 | 2026-12-07 |
 | TeensyROM+ | `kawari320` NTSC | DAC 8 kHz | 9.2–11.8 | 2026-12-07 |
-| TeensyROM+ | `kawari160` NTSC | DAC 10 kHz | 14.8–16.6 | 2026-12-27 |
+| TeensyROM+ | `kawari160` NTSC | DAC 10 kHz | 14.8–20 | 2026-12-27 |
 | TeensyROM+ | `kawari160` NTSC, co-processor | DAC 10 kHz | 20.2–27.7 | 2026-12-27 |
 | TeensyROM+ | `kawari320` NTSC, co-processor | DAC 10 kHz | 12.1–14.6 | 2026-12-27 |
 | TeensyROM+ | `dmcm` NTSC | DAC 10 kHz | 20 | 2026-12-07 |
