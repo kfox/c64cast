@@ -208,6 +208,12 @@ ULTIMATE_II_PLUS_LINK_LIMITS = LinkLimits(
 )
 
 
+# sampler2.vhd's prescaler fraction: 1/2 at the Ultimate 64-II's 100 MHz and 4/5
+# at the Ultimate II+'s 62.5 MHz. Recordings of both machines agree (audio.md).
+ULTIMATE_64_SAMPLER_FETCH_TICKS = 0.5
+ULTIMATE_II_PLUS_SAMPLER_FETCH_TICKS = 0.8
+
+
 @dataclass(frozen=True)
 class HardwareProfile:
     """What a hardware backend can do and the limits it operates under.
@@ -300,6 +306,12 @@ class HardwareProfile:
     # Granted until refine_capabilities reads the device as an Ultimate II+,
     # so True on an unprobed run.
     supports_dac_in_bitmap_modes: bool = True
+
+    # The reference-clock ticks the Ultimate Audio sampler spends fetching one
+    # byte of a sample, on top of the rate divider (sampler.py). Taken for an
+    # Ultimate 64's on an unprobed run: too low plays an Ultimate II+ slow,
+    # where too high would run the voice past its stop position.
+    sampler_fetch_ticks: float = ULTIMATE_64_SAMPLER_FETCH_TICKS
 
     # Link cost model — see `write_cost_s`. Measured per family with
     # scripts/diags/link_cost_model.py; the defaults are the Ultimate's, so an

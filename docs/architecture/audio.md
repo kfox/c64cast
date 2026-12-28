@@ -768,7 +768,7 @@ Two halves.
 
 **Pure register helpers**, all unit-testable:
 
-* `divider_for_rate(rate)` = `round(6_250_000 / rate)`
+* `divider_for_rate(rate, overhead)` = `round(6_250_000 / rate - overhead)`, and `sample_overhead_ticks(profile, bits)` (see [the calibration](#reference-clock-calibration))
 * `control_byte(...)` — gate b0, repeat b1, irq b2, mode b4-5 (`00` = 8-bit, `01` = 16-bit LE)
 * `pack_pcm(int16, bits)` — signed 8-bit, or int16-LE
 * `channel_register_writes(...)` — the big-endian register byte layout: start `$01000000`+REU offset, length, rate divider, and repeat A/B as **byte positions in the sample**
@@ -879,19 +879,29 @@ A seek keeps the gate on and blanks the ring past the guard, so the voice plays 
 
 Config: `ref_clock_hz` / `[audio].sampler_clock_hz`.
 
-**The requirement.** The open-loop design is only drift-free if the FPGA's *real* sample rate equals our computed `REF/divider`.
+**The requirement.** The open-loop design is only drift-free if the FPGA's *real* sample rate equals the one computed for it.
 
-**The design value.** The firmware (`sampler2.vhd`) uses a fractional prescaler to normalize every platform clock to an effective 50 MHz, giving a 6.25 MHz rate base (50 MHz / 8). So `SAMPLER_REF_CLOCK = 6_250_000` is the design value, kept as the divider-table base and pinned by tests.
+**The rate.** `sampler2.vhd` uses a fractional prescaler to normalize every platform clock to an effective 50 MHz, giving a 6.25 MHz rate base (50 MHz / 8 voices), `SAMPLER_REF_CLOCK`. A sample lasts longer than its divider, though. The counter runs from the divider down to 0, which is one tick more than the divider, and the voice then spends one visit per byte in `fetch1`/`fetch2`, where the prescaler does not advance. A visit is worth the prescaler's fraction of a tick: 1/2 at the Ultimate 64-II's 100 MHz, 4/5 at the Ultimate II+'s 62.5 MHz (`HardwareProfile.sampler_fetch_ticks`). So
 
-**The reality.** The U64 FPGA actually clocks the sampler ≈1.44 % slow — real effective REF ≈ 6.16 MHz. Since video is paced off the host monotonic clock (`position_seconds`) while audio clocks out of the FPGA, that gap makes audio drift *behind* video by seconds over a few minutes. The symptom is the beep sliding off the flash in an A/V-sync test, worsening toward the end.
+```
+rate = 6_250_000 / (divider + 1 + bytes_per_sample * fetch_ticks)
+```
 
-**Why no host-side check catches this.** Comparing the FPGA's observed rate against the *same* assumed clock agrees by construction — that self-check reports "< 0.3 %" whatever the true clock is. The lead telemetry cannot see the true rate either, since there is no read-back, and the sampler's end-of-sample/wrap IRQ is not DMA-readable. There is no host-only runtime signal to self-calibrate against; this is hardware-proven, see `scripts/diags/sampler_irq_clock_probe.py`.
+which is divider + 2.0 for 16-bit sound on a U64-II and divider + 2.6 on a II+. Measured on a II+ (firmware 3.15a, FPGA 125, 2026-12-27), a 1 kHz tone at dividers 140 and 142 and a clip's own soundtrack at divider 385 each came to 2.60. The U64-II's runs below, at divider 142 and 140, come to 2.0, and the −1.2 to −1.45 ms they still drifted at divider 140 is most of the −1.6 ms this rate predicts there.
 
-**Why it ships as a constant, not a per-unit calibration.** The offset is a firmware/FPGA-derivation property — identical across U64 units on the same firmware, not chip-to-chip variation. So it is measured once and shipped as `SAMPLER_REF_CLOCK_DEFAULT = 6_160_000`, threaded into `[audio].sampler_clock_hz`, rather than stored per-unit the way `$D418` DAC calibration is.
+**What a wrong rate does.** Slow, the sound falls behind the picture by seconds over a few minutes. Fast, it is worse: the voice passes the read head computed for it, reaches [the deadline](#the-streaming-reu-ring) before the host has moved it, and stops. The host still counts it as playing, so nothing restarts it and nothing is logged. Until this was counted, the overhead was read as a clock 1.44 % slow (6.16 MHz), which fits near 44.1 kHz and nowhere else. At the 16 kHz of a kawari scene on a II+ the voice ran 0.78 % fast and went silent about 39 s in.
 
-`divider_for_rate`, `actual_rate_for_divider`, `program_channel`, and `UltimateAudioSampler` all take a `ref_clock`, so the programmed divider and the resample target shift together. Heard speed is `real_ref / assumed_ref` — the divider cancels, making the setting monotonic.
+**An Ultimate 64 Elite is unmeasured.** Its 66.67 MHz clock gives a fraction of 3/4 in the same source, but nothing here tells it from a U64-II, so it is taken for one. The error is on the slow side, 0.35 % at 44.1 kHz.
+
+**Why no host-side check catches this.** Comparing the FPGA's observed rate against the *same* assumed clock agrees by construction. The lead telemetry cannot see the true rate either, since there is no read-back, and the sampler's end-of-sample/wrap IRQ is not DMA-readable. There is no host-only runtime signal to self-calibrate against; this is hardware-proven, see `scripts/diags/sampler_irq_clock_probe.py`.
+
+`[audio].sampler_clock_hz = 6160000`, the old default and a line of the old example config, is read as 6.25 MHz (`scene_factory.sampler_clock_hz`): beside the overhead it would play every rate about 1.4 % fast of the read head.
+
+`divider_for_rate`, `actual_rate_for_divider` and `UltimateAudioSampler` all take a reference clock, so the programmed divider and the resample target shift together. Heard speed is `real_ref / assumed_ref` — the divider cancels, making the setting monotonic.
 
 #### The measurement
+
+The figures here were taken against a rate of REF/divider, so an effective 6.16 MHz at divider 140 or 142 is 6.25 MHz with 2 ticks of overhead.
 
 `scripts/diags/sampler_av_align_calib.py` is definitive. At each interval it emits two tones into one captured stream, plus a border flash for visual A/V confirmation:
 
@@ -908,9 +918,9 @@ Results on a U64-II:
 * Confirmation runs driven at the candidate converged to ≈6.16 MHz.
 * A run at 6,160,000 showed residual drift of only **−1.3 ms per 5 s** — 17× better than nominal. Verdict `ALIGNED`.
 
-Re-confirmed on firmware 3.15a (FPGA `125`, core `1.50`, U64-II, 2026-10-03), whose bitfile reworked Ultimate Audio's USB tag handling. Three nominal-driven runs measured 6,161,296 – 6,164,366 Hz, and two runs driven at 6,160,000 left a residual of −1.45 and −1.21 ms per 5 s, both `ALIGNED`. The July captures, re-analyzed with the same tool, give 6,157,487 – 6,162,069 Hz from their full-length runs and −1.33 ms at 6,160,000. The shipped value holds on 3.15a, so it did not move.
+Re-confirmed on firmware 3.15a (FPGA `125`, core `1.50`, U64-II, 2026-10-03), whose bitfile reworked Ultimate Audio's USB tag handling. Three nominal-driven runs measured 6,161,296 – 6,164,366 Hz, and two runs driven at 6,160,000 left a residual of −1.45 and −1.21 ms per 5 s, both `ALIGNED`. The July captures, re-analyzed with the same tool, give 6,157,487 – 6,162,069 Hz from their full-length runs and −1.33 ms at 6,160,000. The rate holds on 3.15a.
 
-Re-measure and bump `SAMPLER_REF_CLOCK_DEFAULT` after any firmware release that changes sampler timing; the diag prints the new value. Hardware or firmware that clocks the sampler correctly can set `[audio].sampler_clock_hz` back to 6.25 MHz.
+Re-measure after any firmware release that changes sampler timing, at a low rate as well as 44.1 kHz (`sampler_clock_calib.py --rate 16000`): an error in the overhead shrinks as the divider grows, one in the clock does not.
 
 ### `cut()` / `flush(*, silence_output=False, cut=None)` — transport resync
 

@@ -33,7 +33,7 @@ from c64cast.audio.sampler import (
     KAWARI_SAMPLER_LINK_BUDGET,
     SAMPLER_FORMAT_AUTO,
     SAMPLER_LINK_BUDGET,
-    SAMPLER_REF_CLOCK_DEFAULT,
+    SAMPLER_REF_CLOCK,
 )
 from c64cast.hw.c64 import DEFAULT_DAC_SAMPLE_RATE, LOCKED_BITMAP_DAC_SAMPLE_RATE
 from c64cast.sid.sid_autoconfig import SID_MODEL_CHOICES
@@ -762,12 +762,9 @@ class AudioCfg:
             "quality) on an Ultimate 64, less on the slower link of an Ultimate "
             "II+. With sampler_bits set and this 'auto', the fastest of "
             "44100/32000/22050/16000/11025 Hz that fits. The FPGA plays at the nearest "
-            "divider of the reference clock in [audio].sampler_clock_hz, which is "
-            "also the resample target — so the quantization is a small constant "
-            "pitch offset, drift-free. Do not read a 6.25 MHz nominal into this: "
-            "the shipped default clock is the measured ~6.16 MHz (see "
-            "sampler_clock_hz), and the divider is computed against whatever that "
-            "field says.",
+            "rate its divider can make of [audio].sampler_clock_hz, which is also the "
+            "resample target — so the quantization is a small constant pitch offset, "
+            "drift-free.",
             "choices": SAMPLER_FORMAT_CHOICES,
         },
     )
@@ -786,17 +783,15 @@ class AudioCfg:
         },
     )
     sampler_clock_hz: int = field(
-        default=SAMPLER_REF_CLOCK_DEFAULT,
+        default=SAMPLER_REF_CLOCK,
         metadata={
             "help": "Ultimate Audio sampler reference clock (Hz), used to derive the "
             "rate divider AND the resample target so they stay matched (heard speed = "
-            "real_clock / this). Default is the MEASURED effective clock of the shipping "
-            "U64 firmware (~6160000 Hz): the FPGA runs ~1.44% slow vs the 6250000 Hz "
-            "design nominal, so nominal made sampler audio drift against video. This is a "
-            "firmware property (same across U64 units), not per-unit — so it ships baked "
-            "in. If a firmware update fixes the clock (or on hardware that clocks it "
-            "correctly), set 6250000. The repository carries a diagnostic script that "
-            "re-measures it and prints the value. Accepted range 5000000..7500000. "
+            "real_clock / this). The default is the FPGA's own 6250000 Hz; c64cast "
+            "accounts for the few extra ticks each sample takes on the connected "
+            "machine. Leave it alone unless sound drifts against the picture. "
+            "6160000, the default up to v0.8.1, is read as 6250000. Accepted range "
+            "5000000..7500000. "
             "Only affects the sampler backend."
         },
     )

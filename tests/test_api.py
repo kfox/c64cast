@@ -1715,6 +1715,13 @@ class RefineCapabilitiesTest(unittest.TestCase):
         self.api.prioritize_writes_from_this_thread()
         self.assertIn(threading.current_thread(), self.api.socket_dma._lock._priority_threads)
 
+    def test_the_category_list_sets_the_samplers_fetch_ticks(self):
+        with self.assertLogs("c64cast.hw.api", level="INFO"):
+            self._refine_with(_U2PLUS_CATEGORIES)
+        self.assertEqual(self.api.profile.sampler_fetch_ticks, 0.8)
+        self._refine_with([SYSTEM_MODE_CATEGORY, *_U64_CATEGORIES])
+        self.assertEqual(self.api.profile.sampler_fetch_ticks, 0.5)
+
     def test_u64_category_list_leaves_the_link_unlimited(self):
         self._refine_with([SYSTEM_MODE_CATEGORY, *_U64_CATEGORIES])
         self.assertEqual(self.api.profile.max_write_rate_hz, 200.0)

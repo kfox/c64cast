@@ -4827,7 +4827,11 @@ class SpliceAnchorTest(unittest.TestCase):
         smp = self._sampler_past_its_eof()
         scene = self._touched(smp)
         scene.transport_seek(0.5)
-        self.assertAlmostEqual(scene.transport.clock_s(), 0.5 - smp.ring_lead_seconds())
+        self.assertAlmostEqual(
+            scene.transport.clock_s(),
+            0.5 - smp.ring_lead_seconds(),
+            delta=1 / smp.effective_rate,
+        )
 
     def _positions_through(self, scene: VideoScene, act: Callable[[], None]) -> list[float]:
         """The position a poll off another thread would read after each store

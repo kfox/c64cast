@@ -243,7 +243,7 @@ def _run(
         lead_seconds=lead,
         ring_base=RING_BASE,
         ring_size=ring,
-        ref_clock_hz=s.SAMPLER_REF_CLOCK_DEFAULT,
+        ref_clock_hz=s.SAMPLER_REF_CLOCK,
     )
     bps = smp.bps
     chan = _Channel(

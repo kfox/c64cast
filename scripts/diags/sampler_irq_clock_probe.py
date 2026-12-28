@@ -62,6 +62,7 @@ def _probe(
         channel_register_writes,
         control_byte,
         divider_for_rate,
+        sample_overhead_ticks,
     )
     from c64cast.hw.backend import make_backend
 
@@ -69,6 +70,7 @@ def _probe(
     apply_to_config(cfg, parse_connection_uri(url))
     cfg.ultimate64.auto_reu = True
     api = make_backend(cfg)
+    api.refine_capabilities()
 
     # REST base for reading $DF20 (address WITHOUT $, per the recurring gotcha).
     rest_url = url.replace("u64://", "http://").split("?", 1)[0]
@@ -81,8 +83,9 @@ def _probe(
 
     # Program at the NOMINAL ref so the divider matches what production uses;
     # the measured elapsed then reveals the REAL ref.
-    divider = divider_for_rate(44100, SAMPLER_REF_CLOCK)
-    nominal_rate = actual_rate_for_divider(divider, SAMPLER_REF_CLOCK)  # REF/div
+    overhead = sample_overhead_ticks(api.profile, 16)
+    divider = divider_for_rate(44100, overhead)
+    nominal_rate = actual_rate_for_divider(divider, overhead)
     rate_i = int(round(nominal_rate))
     bps = 2  # 16-bit
     ring_base = DEFAULT_RING_BASE
@@ -178,7 +181,7 @@ def _probe(
                     continue
                 elapsed = fired_at - t0
                 true_rate = (nbytes / bps) / elapsed
-                eff_ref = true_rate * divider
+                eff_ref = true_rate * (divider + overhead)
                 refs.append(eff_ref)
                 ratio = true_rate / nominal_rate
                 print(
@@ -192,7 +195,7 @@ def _probe(
                 med = statistics.median(refs)
                 print(
                     f"\n  => median effective REF {med:,.0f} Hz  "
-                    f"(nominal {SAMPLER_REF_CLOCK:,}, ear-tuned .64 was 6,155,000)"
+                    f"(nominal {SAMPLER_REF_CLOCK:,}, the default)"
                 )
                 print(f"  => suggested [audio].sampler_clock_hz = {round(med / 1000) * 1000}")
                 rc = 0
@@ -223,7 +226,7 @@ def _probe(
                 periods = [b - a for a, b in zip(wraps, wraps[1:], strict=False)]
                 per = statistics.median(periods)
                 true_rate = (loop_bytes / bps) / per
-                eff_ref = true_rate * divider
+                eff_ref = true_rate * (divider + overhead)
                 print(
                     f"  => {len(wraps)} wraps, median period {per:.3f}s "
                     f"(expected {loop_bytes / bps / nominal_rate:.3f}s) -> eff REF {eff_ref:,.0f} Hz"
