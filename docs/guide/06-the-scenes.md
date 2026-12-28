@@ -493,8 +493,9 @@ newer, the launched game can also be played from a MIDI pad grid or keyboard: ma
 the fire button, and holding the pad holds the joystick. "Playing c64cast
 Live" in Chapter 5 shows the mapping. Older firmware, the C64 Ultimate on
 1.1.0, the Ultimate II+ and the TeensyROM cannot take joystick input this
-way, and c64cast logs that the input was dropped. On a C64 Ultimate with
-firmware 1.2.1 or newer, an XY pad can drive a mouse in the program too.
+way, and c64cast logs that the input was dropped. On an Ultimate 64 with
+firmware 3.16 or newer, or a C64 Ultimate with 1.2.1 or newer, an XY pad can
+drive a mouse in the program too.
 
 ## Webcam
 

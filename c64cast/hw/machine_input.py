@@ -8,7 +8,7 @@ what `encode_batches` returns, so every limit the firmware enforces is checked
 here first, where a bad event is a ``ValueError`` naming it rather than a 400
 that drops the whole batch. The vocabulary and limits are the firmware's
 (``software/api/input_api.h`` and ``route_input.cc`` at v3.15a; the mouse
-from the upstream master that C64 Ultimate 1.2.1 ships).
+is in 3.16 and C64 Ultimate 1.2.1).
 
 Key names are keyboard-matrix positions, not characters: a double quote is
 ``left_shift`` with ``2``. `text_to_events` does that mapping for typing.

@@ -3027,8 +3027,8 @@ class LauncherScene(MediaFileMixin, Scene):
     `inject_joystick`, `inject_mouse_button` and `inject_mouse_motion` are
     what the `[midi_control]` `joystick`, `mouse_button` and `mouse_move`
     mappings call. They need a machine with ``POST /v1/machine:input`` (an
-    Ultimate 64 on firmware 3.15+, a C64 Ultimate on 1.2.1+; the mouse, the
-    latter only); a
+    Ultimate 64 on firmware 3.15+, or 3.16+ for the mouse; a C64 Ultimate on
+    1.2.1+ for both); a
     sender thread posts the queued events, so the caller never waits on REST,
     and teardown releases whatever is still held before the reset.
     """
@@ -3182,7 +3182,10 @@ class LauncherScene(MediaFileMixin, Scene):
         logs one WARNING per scene."""
         profile = self.api.profile
         if kind == "mouse" and profile.supports_rest_input and not profile.supports_rest_mouse:
-            reason = "this machine's input API has no mouse (a C64 Ultimate on firmware 1.2.1+)"
+            reason = (
+                "this machine's input API has no mouse (an Ultimate 64 on firmware 3.16+, "
+                "a C64 Ultimate on 1.2.1+)"
+            )
         elif not profile.supports_rest_input:
             reason = (
                 "this machine has no input API (an Ultimate 64 on firmware 3.15+, "

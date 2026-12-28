@@ -429,7 +429,8 @@ This needs an Ultimate 64 on firmware 3.15 or newer, or a C64 Ultimate on 1.2.1
 or newer, which can press keys and move joysticks on the machine for c64cast. On anything else the pad does
 nothing, and the log says why.
 
-A C64 Ultimate on firmware 1.2.1 or newer can also be given a mouse. An XY pad
+An Ultimate 64 on firmware 3.16 or newer, or a C64 Ultimate on 1.2.1 or newer,
+can also be given a mouse. An XY pad
 moves the pointer like a trackpad, one `mouse_move` entry per axis, and a pad
 mapped to `mouse_button` holds a mouse button:
 
