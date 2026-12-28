@@ -834,10 +834,8 @@ class WaveformSceneTest(unittest.TestCase):
             scene.setup()
 
         analysis_budget = placement.call_args.kwargs["budget"]
-        # Assert on what the probe was *constructed* with rather than the argument
-        # _resolve_poll_rate threaded: the second half of the fix is inside
-        # _detect_play_rate_hz, where `budget = HostEmuBudget()` shadowed the
-        # parameter.
+        # Assert on what the probe was *constructed* with rather than what setup()
+        # passed: _probe_play_rate once shadowed its budget with a fresh one.
         probe_budgets = [
             call.kwargs["budget"]
             for call in self.mock_host_emu_cls.call_args_list
@@ -850,6 +848,59 @@ class WaveformSceneTest(unittest.TestCase):
                 analysis_budget,
                 "every host emulation setup() performs rides its one analysis budget",
             )
+
+    def test_a_slow_launch_does_not_cost_a_multispeed_tune_its_rate(self):
+        """The analysis budget is a wall-clock deadline. Launching a tune on the
+        C64 takes seconds, and a probe made after it found the deadline passed
+        and fell back to the video rate: Times of Lore's scope ran at half speed
+        beside the right-speed song."""
+        from c64cast.sid.waveform import WaveformScene
+
+        emu = self.mock_host_emu_cls.return_value
+        emu.play_rate_hz.side_effect = lambda video_hz, clock_hz: (
+            120.0 if emu.tick_play.call_count > 0 else video_hz
+        )
+        scene = WaveformScene(
+            FakeAPI(), audio=None, file=self.sid_path, song=1, duration_s=10.0, system="NTSC"
+        )
+        clock = FrozenClock(0.0, "monotonic")
+
+        def build_unrun_emu(*args, **kwargs):
+            emu.tick_play.reset_mock()
+            return emu
+
+        def slow_launch(*args, **kwargs):
+            clock.advance(60.0)
+
+        self.mock_host_emu_cls.side_effect = build_unrun_emu
+        with (
+            patch(
+                "c64cast.sid.waveform.HostEmuBudget",
+                lambda: HostEmuBudget(clock=clock.monotonic),
+            ),
+            patch.object(scene.api, "run_sid_player", side_effect=slow_launch),
+            patch("c64cast.sid.waveform.PollThread"),
+        ):
+            scene.setup()
+        self.assertAlmostEqual(scene._reg_poll_hz, 120.0)
+
+    def test_setup_ticks_a_vsync_tune_at_the_rate_the_launch_settled(self):
+        """The probe runs before the launch, which is what decides whether a PAL
+        tune's PLAY is retuned."""
+        from c64cast.sid.waveform import WaveformScene
+
+        self.mock_host_emu_cls.return_value.play_rate_hz.side_effect = lambda video_hz, clock_hz: (
+            video_hz
+        )
+        scene = WaveformScene(
+            FakeAPI(), audio=None, file=self.sid_path, song=1, duration_s=10.0, system="NTSC"
+        )
+        with (
+            patch.object(scene.api, "sid_vsync_play_rate_hz", return_value=50.0),
+            patch("c64cast.sid.waveform.PollThread"),
+        ):
+            scene.setup()
+        self.assertAlmostEqual(scene._reg_poll_hz, 50.0)
 
     def test_setup_re_arms_the_catchup_warning_for_the_tune_it_just_picked(self):
         """setup()'s pool re-pick can load a different tune, whose PLAY may be

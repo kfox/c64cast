@@ -898,6 +898,9 @@ class WaveformScene(VoiceScopeRenderer, Scene):
         footprint = placement.avoid
         display_footprint = placement.display
         payload_lo, payload_hi = _sid_payload_extent(self.sid_bytes)
+        # The budget is a deadline, and the launch below spends it too: probed
+        # after that, a multispeed tune can find none left and get the video rate.
+        rate_probe = self._probe_play_rate(budget)
 
         # Pin ONE display bank free for the union of every subtune's PLAY
         # footprint, so SHIFT-cycling never relocates the display: a bank move on
@@ -1023,7 +1026,7 @@ class WaveformScene(VoiceScopeRenderer, Scene):
         # tune's PLAY was retuned to its native frame rate or left on the kernal
         # jiffy, and the scope has to advance the song at whichever won.
         self._video_hz = self.api.sid_vsync_play_rate_hz()
-        self._resolve_poll_rate(budget)
+        self._resolve_poll_rate(rate_probe)
         self._poll.start()
 
     def _apply_sid_hw_config(self) -> None:
@@ -1725,40 +1728,26 @@ class WaveformScene(VoiceScopeRenderer, Scene):
         else:
             self._paint_metadata_row()
 
-    def _detect_play_rate_hz(
+    def _probe_play_rate(
         self, budget: HostEmuBudget | None = None
-    ) -> tuple[float, float | None]:
-        """Return ``(rate_hz, pass_cost_s)`` for the current tune.
+    ) -> tuple[SidHostEmu, float | None]:
+        """Run the current tune on a THROWAWAY host emulator until it shows its
+        PLAY rate. Returns that emulator, for `_detect_play_rate_hz` to read the
+        rate from, and what one PLAY pass cost.
 
-        The rate is probed on a THROWAWAY host emulator: many multispeed
-        players program CIA #1 Timer A from their PLAY routine rather than
-        INIT (Galway's Times of Lore writes it on the first PLAY — a ~2x
-        multispeed), so SidHostEmu.play_rate_hz only reports the true rate
-        once PLAY has run at least once. Reading it straight after a fresh
-        INIT — which is exactly what cycle_style and a pool re-pick do —
-        mis-detects such tunes as plain vsync and ticks the scope at HALF the
-        song's real rate: the voices then come in on screen progressively
-        later than you hear them (worst for late entrants), the classic
-        post-cycle "warped + delayed" scope.
+        Many multispeed players program CIA #1 Timer A from their PLAY routine
+        rather than INIT (Galway's Times of Lore writes it on the first PLAY — a
+        ~2x multispeed), so SidHostEmu.play_rate_hz only reports the true rate
+        once PLAY has run at least once. Reading it straight after a fresh INIT
+        ticks the scope at HALF the song's real rate.
 
         The probe runs on its own emu so the scene's real host emu keeps its
         exact song position (the wall-clock catch-up in _poll_regs owns that).
-        On the fresh-launch path the scene's own host emu was already
-        PLAY-pre-flighted by _load_sid_file, so it would self-detect — but
-        probing unconditionally keeps every entry point (init, setup re-pick,
-        SHIFT cycle) on one correct code path.
 
-        A pinned reg_poll_hz wins the RATE outright, but does not skip the
-        probe: what a PLAY pass costs is a property of the tune and the host,
-        not of who chose the tick rate, and it is what _resolve_poll_rate
-        floors the poll period against. Pinning 400 Hz does not make a 10 ms
-        pass affordable.
-
-        `budget` is the caller's analysis budget: the probe's INIT and its
-        passes are host emulation this tune's analysis performs, so setup()
-        passes its own rather than letting one setup draw ANALYSIS_BUDGET_S
-        twice. A budget already spent costs the probe its measurement and falls
-        the rate back to video — the cost the first paragraph prices. None
+        `budget` is the caller's analysis budget, so one setup() does not draw
+        ANALYSIS_BUDGET_S twice. It is a wall-clock deadline: setup() probes
+        while it is fresh, because routing the SID and launching the tune spend
+        it as well, and a probe that finds it gone reports the video rate. None
         opens a fresh one, for the callers with no analysis to charge it to:
         __init__, and cycle_style's subtune switch, whose budget bounds a walk
         whose length the file chooses (see the note at its _build_host_emu
@@ -1769,17 +1758,34 @@ class WaveformScene(VoiceScopeRenderer, Scene):
         if budget is None:
             budget = HostEmuBudget()
         probe = SidHostEmu(self.sid_bytes, song=self.song, budget=budget)
-        rate, pass_cost_s = detect_play_rate_hz(
+        _rate, pass_cost_s = detect_play_rate_hz(
             probe,
             video_hz=self._video_hz,
             clock_hz=self.emulator.clock,
             budget=budget,
         )
+        return probe, pass_cost_s
+
+    def _detect_play_rate_hz(
+        self, probed: tuple[SidHostEmu, float | None] | None = None
+    ) -> tuple[float, float | None]:
+        """Return ``(rate_hz, pass_cost_s)`` for the current tune, from `probed`
+        (a `_probe_play_rate` result) or a probe of its own.
+
+        The rate is read here rather than kept from the probe, because a vsync
+        tune's is `_video_hz`, which setup() only learns after the launch.
+
+        A pinned reg_poll_hz wins the RATE outright, but does not skip the
+        probe: what a PLAY pass costs is a property of the tune and the host,
+        not of who chose the tick rate, and it is what _resolve_poll_rate
+        floors the poll period against. Pinning 400 Hz does not make a 10 ms
+        pass affordable."""
+        probe, pass_cost_s = self._probe_play_rate() if probed is None else probed
         if self._user_reg_poll_hz is not None:
             return float(self._user_reg_poll_hz), pass_cost_s
-        return rate, pass_cost_s
+        return float(probe.play_rate_hz(self._video_hz, self.emulator.clock)), pass_cost_s
 
-    def _resolve_poll_rate(self, budget: HostEmuBudget | None = None) -> None:
+    def _resolve_poll_rate(self, probed: tuple[SidHostEmu, float | None] | None = None) -> None:
         """Set the host-emu PLAY tick rate to the current tune's real rate and
         (re)build the poll thread at that period.
 
@@ -1798,8 +1804,8 @@ class WaveformScene(VoiceScopeRenderer, Scene):
         have a different rate. run_first=True so the first wakeup catches the
         host emulator up immediately (covering the _setup_hires bitmap-clear
         gap). See _poll_regs for the wall-clock catch-up model, and
-        _detect_play_rate_hz for what `budget` charges the probe to."""
-        rate, pass_cost_s = self._detect_play_rate_hz(budget)
+        _detect_play_rate_hz for what `probed` is."""
+        rate, pass_cost_s = self._detect_play_rate_hz(probed)
         if self._user_reg_poll_hz is None and abs(rate - self._video_hz) > 0.5:
             log.info(
                 "waveform: %s is CIA-timed (multispeed) — host "
