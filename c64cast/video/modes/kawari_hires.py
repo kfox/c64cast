@@ -218,6 +218,7 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
         self._shown = 0
         self._frame_number = 0
         self._link_free_at = 0.0
+        self.push_again = False
         self._forget_frames()
         self._armed = False
         self._palette_cue = 0
@@ -440,7 +441,9 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
         newest = self._armed_frames.get(self._frame_number)
         unchanged = newest is not None and np.array_equal(newest, pixels)
         if unchanged and not self._keyframes_due:
+            self.push_again = False
             return
+        self.push_again = True
         now = time.monotonic()
         if now < self._link_free_at:
             return
@@ -482,6 +485,7 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
         self._armed_frames[number] = pixels.copy()
         self._since_keyframes += 1
         self._keyframes_due = max(0, self._keyframes_due - 1)
+        self.push_again = self._keyframes_due > 0
 
     def _changed_runs(
         self, profile: HardwareProfile, pixels: np.ndarray, number: int

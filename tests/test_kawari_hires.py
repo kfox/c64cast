@@ -1588,6 +1588,25 @@ class UltimateCoprocessorTest(unittest.TestCase):
             self.mode.push(self.api, still)
             self.assertEqual(len(self.machine.payloads), sent)
 
+    def test_a_held_picture_is_asked_for_until_it_shows(self):
+        """A paused scene pushes only while `push_again` is set."""
+        for _ in self._each_mode():
+            first, held = _picture(self.mode, 1), _picture(self.mode, 2)
+            self.mode.push(self.api, first)
+            self._until_shown(first)
+            self.assertFalse(self.mode.push_again)
+            self.clock.step = 0.02
+            self.clock.now += 60.0
+            self._push_lost(held)
+            pushes = 0
+            while self.mode.push_again:
+                pushes += 1
+                self.assertLess(pushes, 100)
+                self.mode.push(self.api, held)
+                self._fields(1)
+            self._fields(8)
+            self.assertEqual(self._shown(), held["pixels"].tobytes())
+
     def test_nothing_moves_while_a_palette_is_written(self):
         for _ in self._each_mode():
             picture = _picture(self.mode, 11)

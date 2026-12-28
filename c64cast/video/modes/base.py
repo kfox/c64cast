@@ -604,6 +604,10 @@ class DisplayMode:
 
     _palette_cue: int = 0
 
+    # Set by a push() that may not have put its picture on screen, for a scene
+    # holding that picture to push it again.
+    push_again: bool = False
+
     # Whether an NMI plays the scene's audio while this mode draws, which the
     # scene sets before `setup`. A REU transfer halts the CPU, and a halt
     # spanning two of those NMIs loses one.

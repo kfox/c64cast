@@ -2557,6 +2557,25 @@ class VideoSceneIdentitySkipTest(unittest.TestCase):
         api.delivery_epoch = 1
         self.assertEqual(self._renders(scene, 3), 1)
 
+    def _held_in_a_mode_that_asks_again(self, *, paused: bool) -> VideoScene:
+        scene = _make_video_scene_stub(_StubSource())
+        cast(mock.MagicMock, scene.api).delivery_epoch = 0
+        scene.transport.paused = paused
+        scene.display_mode = mock.MagicMock(push_again=True)
+        self._renders(scene, 1)
+        return scene
+
+    def test_a_paused_frame_is_drawn_until_its_mode_has_shown_it(self):
+        scene = self._held_in_a_mode_that_asks_again(paused=True)
+        self.assertEqual(self._renders(scene, 3), 3)
+        assert scene.display_mode is not None
+        scene.display_mode.push_again = False
+        self.assertEqual(self._renders(scene, 3), 0)
+
+    def test_a_playing_frame_is_left_to_the_next_one(self):
+        scene = self._held_in_a_mode_that_asks_again(paused=False)
+        self.assertEqual(self._renders(scene, 3), 0)
+
     def test_a_held_frame_can_be_asked_for_again(self):
         # The on-C64 menu closing over a video whose transport is paused.
         scene = _make_video_scene_stub(_StubSource())
