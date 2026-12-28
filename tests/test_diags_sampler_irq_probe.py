@@ -8,6 +8,7 @@ import io
 import unittest
 from unittest.mock import MagicMock, patch
 
+from _fakes import FrozenClock
 from test_diag_tools_find_devices_first import _load_tool
 
 from c64cast.audio import sampler
@@ -40,7 +41,9 @@ class OneShotTest(unittest.TestCase):
             patch("c64cast.hw.hw_provision.provision_sampler"),
             patch("c64cast.hw.hw_provision.restore_sampler"),
             patch.object(tool.d, "rest_readmem", side_effect=lambda *a, **k: bytes([gated])),
-            patch.object(tool.time, "sleep"),
+            patch.object(
+                tool, "time", FrozenClock(0.0, "monotonic", step=0.005, sleep=lambda _s: None)
+            ),
             contextlib.redirect_stdout(io.StringIO()) as out,
         ):
             rc = tool._probe("u64://example.invalid", "oneshot", 0.01, 1, 40.0, True)
