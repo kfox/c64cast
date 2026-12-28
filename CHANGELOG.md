@@ -30,6 +30,84 @@ practice not read at all. Releases that ask nothing of anyone leave it out.
 Entries for the next release are one file each under `changelog.d/` (its
 README.md has the format), and are collected here when the release is cut.
 
+## [0.8.1] - 2026-12-27
+
+### Highlights
+
+- **Video on a VIC-II Kawari with firmware 1.20 plays much faster.** With sound,
+  `kawari160` now runs at 20-28 frames a second through a TeensyROM+ and 12-13
+  through an Ultimate II+, and `kawari320` at 12-15 and 8-10. There is nothing
+  to turn on.
+
+- **Kawari pictures stay clean and keep moving.** The stray wrong pixels over a
+  TeensyROM+ are gone, and a dropped network write or connection to an Ultimate
+  no longer freezes or spoils the picture.
+
+- **Video sound on a TeensyROM+ no longer clicks.** That holds with its REU on
+  too, where `mhires` video also went from 10 frames a second to about 15.
+
+- **Tunes for up to eight SIDs play as they were written.** Files with a
+  "websid" header now get every SID they ask for, each with the right chip model.
+
+### Added
+
+- **Video in the Kawari modes plays about twice as fast through an Ultimate II+
+  too, on Kawari firmware 1.20.** Frames cross the network compressed, and the
+  Kawari's co-processor unpacks them, as they do through a TeensyROM+. With
+  sound, `kawari160` went from 6-7 to 12-13 frames a second and `kawari320`
+  from 3-4 to 8-10.
+
+- **Video in the Kawari modes plays up to three quarters faster on Kawari firmware
+  1.20.** Through a TeensyROM+, frames now cross the cable compressed, and the
+  co-processor that firmware 1.20 adds unpacks them. With sound, `kawari160`
+  went from 15-17 to 20-28 frames a second and `kawari320` from 8 to 12-15.
+
+### Fixed
+
+- **Sampled sound over a TeensyROM+ no longer clicks.** While video plays, the
+  sample player on the C64 could be interrupted by its own next sample just as
+  it moved to the next 256-byte page of its buffer, and it then played one old
+  sample. It happened a few times a second on bitmap video. The player now
+  keeps the right sample in that spot.
+
+- **Wide tables in the documentation fit the page.** On the website, "What Each
+  Firmware Can Do", the overlay compatibility grid and the `[midi_control]`
+  settings no longer scroll sideways on a desktop, and the settings tables fit a
+  phone. In the PDF, the compatibility grid no longer prints its columns over
+  each other. The firmware table now lists the version each machine needs.
+
+- **A Kawari picture no longer freezes when the network drops one write during a
+  palette change.** Over an Ultimate, `kawari160` and `kawari320` stop showing
+  new frames while the palette changes, and a lost write could leave them
+  stopped until the next change.
+
+- **A paused video in a Kawari mode shows the frame and message it should.** Over
+  an Ultimate, a message put up or taken down while the video was paused could be
+  missed, and the picture stayed as it was until playback resumed.
+
+- **The Kawari modes no longer show stray wrong pixels over a TeensyROM+.** Half
+  of each `kawari160` or `kawari320` frame passed through C64 memory that lies
+  under the KERNAL ROM, where the TeensyROM+ gets a few bytes in ten thousand
+  wrong. Frames now go through memory with no ROM over it.
+
+- **A dropped connection no longer spoils a Kawari picture over an Ultimate.** A
+  frame cut off on its way was drawn anyway, with leftover data in place of the
+  missing part. It is now left out. A still picture lost that way is sent again.
+
+- **Hires and mhires video on a TeensyROM+ sounds as clean with its REU on as
+  with it off.** Copying each frame out of the REU made the sample player on
+  the C64 miss about 90 samples a second, and each one was a click. These
+  scenes now play their sound at 10 kHz, as they already did without the REU,
+  and the copy moves 10 bytes at a time in a faster loop. An mhires video that
+  showed 10 frames a second now shows about 15. To keep the old rate, set
+  `sample_rate = 12000` under `[audio]`.
+
+- **Tunes with a "websid" header play and draw the SIDs they declare.** This
+  unofficial PSID header (version `$4E`) lists more than three SIDs. c64cast
+  read it as a version 4 header, so a two-SID tune gained a third SID that was
+  not there, a four-SID tune lost some of its own, and no extra SID got the
+  chip model it asks for. Up to eight SIDs are now read, each with its own model.
+
 ## [0.8.0] - 2026-12-25
 
 ### Highlights
@@ -7379,7 +7457,8 @@ host-side code, real hardware for the pipeline. The one platform difference wort
 knowing is that `SIGHUP` config reload is POSIX-only; `POST /reload` on the
 control plane does the same thing everywhere.
 
-[Unreleased]: https://github.com/kfox/c64cast/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/kfox/c64cast/compare/v0.8.1...HEAD
+[0.8.1]: https://github.com/kfox/c64cast/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/kfox/c64cast/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/kfox/c64cast/compare/v0.6.2...v0.7.0
 [0.6.2]: https://github.com/kfox/c64cast/compare/v0.6.1...v0.6.2
