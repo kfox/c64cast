@@ -834,10 +834,8 @@ class WaveformSceneTest(unittest.TestCase):
             scene.setup()
 
         analysis_budget = placement.call_args.kwargs["budget"]
-        # Assert on what the probe was *constructed* with rather than the argument
-        # _resolve_poll_rate threaded: the second half of the fix is inside
-        # _detect_play_rate_hz, where `budget = HostEmuBudget()` shadowed the
-        # parameter.
+        # Assert on what the probe was *constructed* with rather than what setup()
+        # passed: _probe_play_rate once shadowed its budget with a fresh one.
         probe_budgets = [
             call.kwargs["budget"]
             for call in self.mock_host_emu_cls.call_args_list
