@@ -942,7 +942,7 @@ class SidHostEmu:
         found: dict[int, int] = {}
         for start, length in spans:
             data = read(start, length, _ROLL_READ_TIMEOUT_S)
-            if data is None:
+            if data is None or len(data) != length:
                 return None
             found.update(enumerate(data, start))
         return found

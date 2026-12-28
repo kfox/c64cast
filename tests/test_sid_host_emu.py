@@ -1212,6 +1212,72 @@ class FollowMachineRollsTest(unittest.TestCase):
         self.assertEqual(read.call_count, 10)
         self.assertNotEqual(emu.regs()[1], 0x00)
 
+    def test_a_reply_shorter_than_asked_for_is_no_answer(self):
+        store = self._STORE_NOTE + bytes([0x8D, 0x02, 0x09])  # STA $0902
+        emu = self._emu(_play_that_rolls_on_pass_5(store))
+        read = self._machine(b"\x33", b"\x33\x44")
+        self._run(emu, 40, read)
+        self.assertEqual(emu.regs()[1], 0x33)
+        self.assertEqual(read.call_count, 2)
+
+    def test_every_register_only_the_machine_has_counts_as_a_roll(self):
+        timers = [base + n for base in (0xDC04, 0xDD04) for n in range(4)]
+        for register in (0xD011, 0xD012, 0xD41B, 0xD41C, *timers):
+            with self.subTest(register=f"${register:04X}"):
+                # The LDA $D012 of the helper would open the roll by itself.
+                play = _play_that_rolls_on_pass_5(self._STORE_NOTE).replace(
+                    bytes([0xAD, 0x12, 0xD0]), bytes([0xAD]) + register.to_bytes(2, "little")
+                )
+                read = self._machine(b"\x33")
+                self._run(self._emu(play), 20, read)
+                read.assert_called_once()
+
+    def test_a_note_rolled_by_init_is_taken_from_the_machine(self):
+        init = bytes([0xAD, 0x12, 0xD0, 0x09, 0x40]) + self._STORE_NOTE + _INIT_RTS
+        play = bytes([0xAD, 0x01, 0x09, 0x8D, 0x01, 0xD4, 0x60])  # $0901 to $D401
+        emu = SidHostEmu(_make_synthetic_sid(init_code=init, play_code=play))
+        self._run(emu, 20, self._machine(b"\x33"))
+        self.assertEqual(emu.regs()[1], 0x33)
+
+    def test_a_byte_init_rolled_and_the_first_play_moved_is_left_alone(self):
+        init = bytes([0xAD, 0x12, 0xD0]) + self._STORE_NOTE + _INIT_RTS
+        play = (
+            bytes([0xAD, 0x00, 0x09])  # LDA $0900
+            + bytes([0xD0, 0x06])  # BNE to the RTS after the first pass
+            + bytes([0xEE, 0x00, 0x09])  # INC $0900
+            + bytes([0xEE, 0x01, 0x09])  # INC $0901
+            + bytes([0x60])
+        )
+        emu = SidHostEmu(_make_synthetic_sid(init_code=init, play_code=play))
+        read = self._machine(b"\x33")
+        self._run(emu, 40, read)
+        read.assert_not_called()
+
+    def test_bytes_that_lie_close_together_cost_one_request(self):
+        store = self._STORE_NOTE + bytes([0x8D, 0x41, 0x09])  # STA $0941
+        read = self._machine(b"\x33" * 0x41)
+        self._run(self._emu(_play_that_rolls_on_pass_5(store)), 20, read)
+        self.assertEqual([c.args[:2] for c in read.call_args_list], [(0x0901, 0x41)])
+
+    def test_a_roll_that_costs_too_much_to_read_is_left_alone(self):
+        five_places = b"".join(bytes([0x8D, 0x00, page]) for page in range(0x10, 0x1A, 2))
+        five_pages = (
+            bytes([0xA2, 0x00])  # LDX #0
+            + b"".join(bytes([0x9D, 0x00, page]) for page in range(0x10, 0x15))  # STA page,X
+            + bytes([0xE8, 0xD0, 0xEE])  # INX; BNE to the first STA
+        )
+        for name, store in (("scattered", five_places), ("long", five_pages)):
+            with self.subTest(name):
+                read = Mock(side_effect=lambda _addr, length, _timeout: bytes(length))
+                self._run(self._emu(_play_that_rolls_on_pass_5(store)), 40, read)
+                read.assert_not_called()
+
+    def test_the_stack_and_the_io_page_are_not_read(self):
+        store = bytes([0x48, 0x68, 0x8D, 0x20, 0xD0])  # PHA; PLA; STA $D020
+        read = self._machine(b"\x33")
+        self._run(self._emu(_play_that_rolls_on_pass_5(store)), 40, read)
+        read.assert_not_called()
+
     def test_a_tune_that_reads_no_chip_value_is_never_asked_about(self):
         read = self._machine(b"\x33")
         self._run(self._emu(_PLAY_WRITES), 40, read)
