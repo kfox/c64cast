@@ -153,6 +153,7 @@ def _probe(
 
         if mode in ("oneshot", "both"):
             print("\n=== TEST A: one-shot end-of-sample IRQ ===")
+            program(nbytes, repeat=False)
             refs: list[float] = []
             for i in range(repeats):
                 base = read_status() or 0
