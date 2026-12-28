@@ -18,7 +18,7 @@ import itertools
 import time
 import unittest
 from typing import cast
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from _fakes import FrozenClock, make_websid, quiet_logging
 
@@ -1098,6 +1098,124 @@ class PreflightBudgetTest(unittest.TestCase):
         refusal = play_preflight_failure(emu, PREFLIGHT_TICKS)
         assert refusal is not None
         self.assertIn("spins on a raster/IRQ", refusal)
+
+
+def _play_that_rolls_on_pass_5(
+    store: bytes, *, stir: bytes = b"", every_pass: bytes = b""
+) -> bytes:
+    """A PLAY that keeps a note at $0901 and, on its fifth pass, runs `stir`,
+    reads the raster line and hands it to `store`. `every_pass` runs last."""
+    roll = stir + bytes([0xAD, 0x12, 0xD0]) + store  # LDA $D012
+    return (
+        bytes([0xEE, 0x00, 0x09])  # INC $0900
+        + bytes([0xAD, 0x00, 0x09])  # LDA $0900
+        + bytes([0xC9, 0x05])  # CMP #5
+        + bytes([0xD0, len(roll)])  # BNE past the roll
+        + roll
+        + every_pass
+        + bytes([0xAD, 0x01, 0x09])  # LDA $0901
+        + bytes([0x8D, 0x01, 0xD4])  # STA $D401
+        + bytes([0x60])
+    )
+
+
+class FollowMachineRollsTest(unittest.TestCase):
+    """A tune that reads the raster line, a CIA timer or the SID's random
+    register gets another value on the machine than here. The scope then drew
+    voice 2 of Times of Lore silent while its solo played."""
+
+    _STORE_NOTE = bytes([0x8D, 0x01, 0x09])  # STA $0901
+    _PLAY_HZ = 10.0  # a settle is 5 passes
+
+    def _emu(self, play_code: bytes) -> SidHostEmu:
+        return SidHostEmu(_make_synthetic_sid(init_code=_INIT_RTS, play_code=play_code))
+
+    def _run(self, emu: SidHostEmu, passes: int, read) -> None:
+        for _ in range(passes):
+            emu.tick_play()
+            emu.follow_machine_rolls(read, self._PLAY_HZ)
+
+    @staticmethod
+    def _machine(*replies: bytes | None) -> Mock:
+        """Answers each read of $0901 with the next reply, then the last again."""
+        queue = list(replies)
+        return Mock(side_effect=lambda *_: queue.pop(0) if len(queue) > 1 else queue[0])
+
+    def test_the_note_the_machine_rolled_replaces_the_one_rolled_here(self):
+        emu = self._emu(_play_that_rolls_on_pass_5(self._STORE_NOTE))
+        read = self._machine(b"\x33")
+        self._run(emu, 5, read)
+        self.assertNotEqual(emu.regs()[1], 0x33)
+        self._run(emu, 15, read)
+        self.assertEqual(emu.regs()[1], 0x33)
+        self.assertEqual([c.args[:2] for c in read.call_args_list], [(0x0901, 1)])
+
+    def test_a_machine_that_has_yet_to_roll_is_asked_again(self):
+        emu = self._emu(_play_that_rolls_on_pass_5(self._STORE_NOTE))
+        read = self._machine(b"\x00", b"\x00", b"\x33")
+        self._run(emu, 40, read)
+        self.assertEqual(emu.regs()[1], 0x33)
+        self.assertEqual(read.call_count, 3)
+
+    def test_a_table_stirred_before_the_roll_does_not_pass_for_a_roll(self):
+        # Times of Lore. Against what the roll itself replaced, the machine's
+        # unstirred table looks changed, and the read is taken 3 s too early.
+        stir = bytes([0xEE, 0x02, 0x09, 0xEE, 0x03, 0x09])  # INC $0902, INC $0903
+        emu = self._emu(_play_that_rolls_on_pass_5(self._STORE_NOTE + stir, stir=stir))
+        read = self._machine(b"\x00\x00\x00", b"\x33\x02\x02")
+        self._run(emu, 40, read)
+        self.assertEqual(emu.regs()[1], 0x33)
+        self.assertEqual(read.call_count, 2)
+
+    def test_one_byte_that_moved_with_the_song_does_not_pass_for_a_roll(self):
+        store = self._STORE_NOTE + bytes([0xEE, 0x02, 0x09, 0xEE, 0x03, 0x09])
+        emu = self._emu(_play_that_rolls_on_pass_5(store))
+        read = self._machine(b"\x00\x07\x00", b"\x33\x08\x01")
+        self._run(emu, 40, read)
+        self.assertEqual(emu.regs()[1], 0x33)
+        self.assertEqual(read.call_count, 2)
+
+    def test_a_note_that_was_rolled_the_same_as_before_is_taken_in_the_end(self):
+        emu = self._emu(_play_that_rolls_on_pass_5(self._STORE_NOTE))
+        self._run(emu, 80, self._machine(b"\x00"))
+        self.assertEqual(emu.regs()[1], 0x00)
+
+    def test_a_byte_that_moves_with_the_song_is_left_alone(self):
+        emu = self._emu(
+            _play_that_rolls_on_pass_5(self._STORE_NOTE, every_pass=bytes([0xEE, 0x01, 0x09]))
+        )
+        read = self._machine(b"\x33")
+        self._run(emu, 40, read)
+        read.assert_not_called()
+
+    def test_a_byte_written_after_the_read_is_left_alone(self):
+        emu = self._emu(_play_that_rolls_on_pass_5(self._STORE_NOTE))
+        read = self._machine(b"\x33")
+        while not read.called:
+            self._run(emu, 1, read)
+        emu._memory[0x0901] = 0x77
+        self._run(emu, 20, read)
+        self.assertEqual(emu.regs()[1], 0x77)
+
+    def test_ram_under_the_basic_rom_is_not_read(self):
+        # A DMA read there answers with the ROM.
+        emu = self._emu(_play_that_rolls_on_pass_5(bytes([0x8D, 0x00, 0xA1])))
+        read = self._machine(b"\x33")
+        self._run(emu, 40, read)
+        read.assert_not_called()
+        self.assertNotEqual(emu._memory[0xA100], 0x33)
+
+    def test_a_machine_that_does_not_answer_is_given_up_on(self):
+        emu = self._emu(_play_that_rolls_on_pass_5(self._STORE_NOTE))
+        read = self._machine(None)
+        self._run(emu, 200, read)
+        self.assertEqual(read.call_count, 10)
+        self.assertNotEqual(emu.regs()[1], 0x00)
+
+    def test_a_tune_that_reads_no_chip_value_is_never_asked_about(self):
+        read = self._machine(b"\x33")
+        self._run(self._emu(_PLAY_WRITES), 40, read)
+        read.assert_not_called()
 
 
 class CatchupBoundTest(unittest.TestCase):

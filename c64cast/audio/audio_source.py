@@ -1307,6 +1307,7 @@ class SidFileAudioSource:
                 system=self.system,
                 vsync_play_hz=self._api.sid_vsync_play_rate_hz(),
                 started_at=self._api.sid_audio_start_time(),
+                read_memory=self._api.read_memory if self._api.profile.supports_read else None,
             )
             self._features.start()
         except Exception:

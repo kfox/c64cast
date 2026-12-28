@@ -31,11 +31,13 @@ from py65.devices.mpu6502 import MPU
 from c64cast.hw.api import parse_psid_for_player
 from c64cast.hw.c64 import (
     CIA1,
+    CIA2,
     CPU,
     RESERVED_IO_WINDOWS,
     ROM,
     SID,
     VECTORS,
+    VIC,
     RamRegion,
 )
 
@@ -537,6 +539,53 @@ def payload_overlaps_display_ram(
     return None
 
 
+_CIA_TIMER_BYTES = 4  # Timer A lo/hi, Timer B lo/hi
+
+# Registers whose value only the real machine has. Tunes roll dice with them:
+# Galway's Times of Lore picks its solo's phrases from the raster line.
+_CHIP_VALUES = frozenset(
+    (
+        VIC.D011_CONTROL_1,
+        VIC.D012_RASTER,
+        SID.OSC3,
+        SID.ENV3,
+        *range(CIA1.TIMER_A_LO, CIA1.TIMER_A_LO + _CIA_TIMER_BYTES),
+        *range(CIA2.TIMER_A_LO, CIA2.TIMER_A_LO + _CIA_TIMER_BYTES),
+    )
+)
+_CHIP_VALUES_LO = min(_CHIP_VALUES)
+
+# How long a roll's outcome has to stay put before it is read back, and again
+# before it is used. Longer than the scope and the machine are ever apart in a
+# scene that keeps up.
+_ROLL_SETTLE_S = 0.5
+# A machine this many settles behind the emulator is not going to be matched.
+_ROLL_READ_TRIES = 10
+_ROLL_READ_TIMEOUT_S = 0.25
+# One request costs about the same at 1 byte and at 175.
+_ROLL_SPAN_GAP = 128
+_ROLL_MAX_SPANS = 4
+_ROLL_MAX_BYTES = 1024
+
+
+def _machine_ram_readable(addr: int) -> bool:
+    """Whether a DMA read of `addr` answers with the tune's own RAM. Under the
+    BASIC and KERNAL ROMs and the I/O page it does not, and the stack page is
+    whatever the interrupted code left there."""
+    return 0x02 <= addr < 0x100 or 0x200 <= addr < 0xA000 or 0xC000 <= addr < 0xD000
+
+
+def _spans(addrs: Iterable[int]) -> list[tuple[int, int]]:
+    """`addrs` as ``(start, length)`` runs, bridging gaps up to _ROLL_SPAN_GAP."""
+    runs: list[list[int]] = []
+    for a in sorted(addrs):
+        if runs and a - runs[-1][1] <= _ROLL_SPAN_GAP:
+            runs[-1][1] = a
+        else:
+            runs.append([a, a])
+    return [(lo, hi - lo + 1) for lo, hi in runs]
+
+
 class TrappedRam:
     """64 KB RAM array that py65's MPU(memory=...) speaks to via plain
     `self.memory[addr]` / `self.memory[addr] = val` (verified in the
@@ -580,6 +629,9 @@ class TrappedRam:
         "access",
         "gate_low_banks",
         "cia1_timer_a_written",
+        "rolled",
+        "rolling",
+        "routine_start",
     )
 
     # The gate bit lives in the voice control register.
@@ -618,6 +670,20 @@ class TrappedRam:
         self.access: bytearray | None = bytearray(65536) if track_access else None
         # A tune writing CIA #1 Timer A is CIA-timed (multispeed), not vsync.
         self.cia1_timer_a_written = False
+        # What a routine wrote after reading a chip value, against what was
+        # there when the routine began, less whatever has been written again
+        # since. None until a routine reads one.
+        self.rolled: dict[int, int] | None = None
+        # True while the routine that opened `rolled` is still running.
+        self.rolling = False
+        # RAM as the running routine found it. Not the value a roll's write
+        # replaces: Times of Lore stirs its random table before it reads the
+        # raster line, and again after.
+        self.routine_start = bytearray(65536)
+
+    def begin_routine(self) -> None:
+        if self.rolled is None:
+            self.routine_start[:] = self.ram
 
     def __getitem__(self, addr: int) -> int:
         # Wrap at 64 KB the way the real 6510's address bus does. py65's
@@ -627,10 +693,18 @@ class TrappedRam:
         addr &= 0xFFFF
         if self.access is not None:
             self.access[addr] = 1
+        if addr >= _CHIP_VALUES_LO and self.rolled is None and addr in _CHIP_VALUES:
+            self.rolled = {}
+            self.rolling = True
         return self.ram[addr]
 
     def __setitem__(self, addr: int, val: int) -> None:
         addr &= 0xFFFF
+        if self.rolled is not None:
+            if self.rolling:
+                self.rolled[addr] = self.routine_start[addr]
+            else:
+                self.rolled.pop(addr, None)
         self.ram[addr] = val
         if self.footprint is not None:
             self.footprint[addr] = 1
@@ -728,6 +802,7 @@ class SidHostEmu:
             if budget is not None
             else RunDeadline.own_cap(self._now(), _INIT_DEADLINE_S)
         )
+        self._memory.begin_routine()
         self._run_routine(
             self._parsed.init_addr,
             a=(self._parsed.song_to_play - 1) & 0xFF,
@@ -740,6 +815,11 @@ class SidHostEmu:
         # moment the caller ticks — and which the undocumented-opcode ending,
         # the commonest way an INIT stops short, does not set at all.
         self.init_truncation: str | None = self._routine_end_cause
+        self._memory.rolling = False
+        self._passes = 0
+        self._roll_waits_from: int | None = None
+        self._roll_tries = 0
+        self._machine_roll: dict[int, int] | None = None
         self._memory.sid_shadows[0][SID.MODE_VOL - SID.BASE] = _PLAYER_VOLUME
 
     @property
@@ -791,12 +871,87 @@ class SidHostEmu:
         one is a censored measurement."""
         for gl in self._memory.gate_low_banks:
             gl[:] = bytes(SID.N_VOICES)
+        self._memory.begin_routine()
         self._run_routine(
             self._parsed.play_addr,
             cap=_PLAY_CYCLE_CAP,
             tag="play",
             deadline=deadline,
         )
+        self._memory.rolling = False
+        self._passes += 1
+
+    def follow_machine_rolls(
+        self, read: Callable[[int, int, float], bytes | None], play_hz: float
+    ) -> None:
+        """Take the outcome of a dice roll from the machine playing the tune.
+
+        A routine that reads a register in `_CHIP_VALUES` gets a value here that
+        the real machine did not get, so what it computes from it differs, and
+        the two play different notes from then on. The bytes it wrote are read
+        back with `read` (address, length, timeout) and used in place of this
+        emulator's.
+
+        Call it after each batch of passes, from the thread that ticks. A byte
+        written again since the roll is left alone: it moves with the song, and
+        the machine is never at exactly the same pass. While half or more of the
+        bytes the roll changed here are still unchanged there, the machine has
+        yet to reach it, and the read is tried again. One changed byte would not
+        do: some of them move with the song."""
+        mem = self._memory
+        if mem.rolled is None:
+            return
+        if self._roll_waits_from is None:
+            self._roll_waits_from = self._passes
+        if self._passes - self._roll_waits_from < _ROLL_SETTLE_S * play_hz:
+            return
+        self._roll_waits_from = self._passes
+        if self._machine_roll is None:
+            self._roll_tries += 1
+            last_try = self._roll_tries >= _ROLL_READ_TRIES
+            before = {a: v for a, v in mem.rolled.items() if _machine_ram_readable(a)}
+            spans = _spans(before)
+            if (
+                not spans
+                or len(spans) > _ROLL_MAX_SPANS
+                or sum(length for _, length in spans) > _ROLL_MAX_BYTES
+            ):
+                self._forget_roll()
+                return
+            found = self._read_machine(read, spans)
+            changed = [a for a, v in before.items() if mem.ram[a] != v]
+            if found is not None and (
+                last_try or 2 * sum(found[a] == before[a] for a in changed) < len(changed)
+            ):
+                self._machine_roll = {a: found[a] for a in before}
+            elif last_try:
+                self._forget_roll()
+            return
+        taken = {a: v for a, v in self._machine_roll.items() if a in mem.rolled}
+        differing = sum(mem.ram[a] != v for a, v in taken.items())
+        for addr, val in taken.items():
+            mem.ram[addr] = val
+        if differing:
+            log.debug("sid_host_emu: took %d bytes of a dice roll from the machine", differing)
+        self._forget_roll()
+
+    @staticmethod
+    def _read_machine(
+        read: Callable[[int, int, float], bytes | None], spans: list[tuple[int, int]]
+    ) -> dict[int, int] | None:
+        found: dict[int, int] = {}
+        for start, length in spans:
+            data = read(start, length, _ROLL_READ_TIMEOUT_S)
+            if data is None:
+                return None
+            found.update(enumerate(data, start))
+        return found
+
+    def _forget_roll(self) -> None:
+        self._memory.rolled = None
+        self._roll_waits_from = None
+        self._roll_tries = 0
+        self._machine_roll = None
 
     def retriggers(self, bank: int = 0) -> tuple[bool, bool, bool]:
         """Per-voice hard-restart detection for chip `bank` on the most recent

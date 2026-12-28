@@ -10,7 +10,9 @@ import shutil
 import tempfile
 import time
 import unittest
-from unittest.mock import MagicMock, patch
+from dataclasses import replace
+from typing import cast
+from unittest.mock import MagicMock, Mock, patch
 
 import numpy as np
 from _fakes import (
@@ -2443,6 +2445,24 @@ class WaveformPollCatchupTest(unittest.TestCase):
         # Envelope advanced once per caught-up tick, each by the fixed dt.
         self.assertEqual(scene.emulator.advance_envelopes.call_count, 5)
         scene.emulator.advance_envelopes.assert_called_with(scene._poll_dt)
+
+    def test_the_batch_is_followed_by_a_look_at_what_the_machine_rolled(self):
+        for readable in (True, False):
+            with self.subTest(supports_read=readable):
+                scene = self._scene()
+                scene._sid_start_time = 1000.0
+                profile = replace(scene.api.profile, supports_read=readable)
+                with (
+                    patch.object(scene.api, "profile", profile),
+                    patch.object(waveform, "time", FrozenClock(1000.0 + 5 / 60.0)),
+                    patch.object(sid_host_emu, "time", FrozenClock(0.0, "monotonic")),
+                ):
+                    scene._poll_regs()
+                follow = cast(Mock, scene._host_emu.follow_machine_rolls)
+                self.assertEqual(
+                    follow.call_args_list,
+                    [((scene.api.read_memory, scene._reg_poll_hz),)] if readable else [],
+                )
 
     def test_no_ticks_when_not_yet_due(self):
         scene = self._scene()

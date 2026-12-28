@@ -998,6 +998,14 @@ to play a track:
 If none of these apply, the waveform scene defaults to 180 s — usually
 wrong for a specific tune.
 
+## The SID scope guesses at a tune that keeps rolling dice
+
+The scope draws from its own copy of the tune. Where a tune picks its notes from
+a value only the C64 has, such as the raster line, c64cast reads the choice back
+from the machine, about a second after it is made. A tune that makes such a
+choice many times a second plays notes the scope does not show. On a TeensyROM+
+whose firmware cannot read memory, no choice is read back.
+
 ## `WaveformScene` defaults to half the video rate (DMA ceiling)
 
 `WaveformScene` renders 3 voice bitmap strips per frame, and because the
