@@ -1549,6 +1549,45 @@ class UltimateCoprocessorTest(unittest.TestCase):
         keyframes = [frame_delta.header(p).keyframe for p in self.machine.payloads]
         self.assertEqual(keyframes, [True, True, False, False, True, True])
 
+    def _push_lost(self, picture: PackedComposeBuffers) -> None:
+        def lose(*_args) -> None:
+            self.machine.losses += 1
+
+        with (
+            mock.patch.object(self.machine, "reu_write", lose),
+            mock.patch.object(self.machine, "write_memory", lose),
+        ):
+            self.mode.push(self.api, picture)
+
+    def test_a_video_goes_on_after_a_frame_that_never_arrived(self):
+        """The C64 passes over the frame after it, which is for the block on
+        screen."""
+        for _ in self._each_mode():
+            pictures = _video(self.mode, 9)
+            for picture in pictures[:3]:
+                self.mode.push(self.api, picture)
+                self._until_shown(picture)
+            self._push_lost(pictures[3])
+            self.mode.push(self.api, pictures[4])
+            self._fields(8)
+            for picture in pictures[5:]:
+                self.mode.push(self.api, picture)
+                self._until_shown(picture)
+
+    def test_a_still_that_never_arrived_is_shown(self):
+        for _ in self._each_mode():
+            first, still = _picture(self.mode, 1), _picture(self.mode, 2)
+            self.mode.push(self.api, first)
+            self._until_shown(first)
+            self._push_lost(still)
+            for _push in range(5):
+                self.mode.push(self.api, still)
+                self._fields(8)
+            self.assertEqual(self._shown(), still["pixels"].tobytes())
+            sent = len(self.machine.payloads)
+            self.mode.push(self.api, still)
+            self.assertEqual(len(self.machine.payloads), sent)
+
     def test_nothing_moves_while_a_palette_is_written(self):
         for _ in self._each_mode():
             picture = _picture(self.mode, 11)

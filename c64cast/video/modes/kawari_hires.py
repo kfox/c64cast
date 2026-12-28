@@ -87,6 +87,10 @@ REU_TRANSPORT_ON_TEENSYROM = False
 # missed a frame stays wrong until a keyframe reaches it. Every this many
 # frames, each block gets one.
 KEYFRAME_INTERVAL = 16
+# After a lost write. The host cannot tell which block is then on screen, and
+# the C64 passes over a packed frame meant for that one, so one more than the
+# two blocks makes sure that two in a row are taken.
+KEYFRAMES_AFTER_A_LOSS = 3
 # Each run costs the C64 as much as dozens of bytes do
 # (kawari_run_cost_bytes), so past this many the narrowest gaps between runs
 # are sent instead.
@@ -434,7 +438,8 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
         comes before the link and the C64 are done with the last is dropped."""
         assert self._kawari is not None
         newest = self._armed_frames.get(self._frame_number)
-        if newest is not None and np.array_equal(newest, pixels):
+        unchanged = newest is not None and np.array_equal(newest, pixels)
+        if unchanged and not self._keyframes_due:
             return
         now = time.monotonic()
         if now < self._link_free_at:
@@ -469,6 +474,8 @@ class KawariHiresDisplayMode(PackedPixelDisplayMode):
         )
         if api.writes_lost_since(mark):
             self._forget_frames()
+            if self._unpacker is not None:
+                self._keyframes_due = KEYFRAMES_AFTER_A_LOSS
             return
         previous = (number - 1) & 0xFF
         self._armed_frames = {n: f for n, f in self._armed_frames.items() if n == previous}
