@@ -1025,17 +1025,17 @@ with its display on bank 2, at ≈170-176 writes/s. The machine powered off
 ≈67 s in, stopped answering ping and REST, and stayed off until it was
 power-cycled by hand.
 
+Since then the waveform scene picks one display bank for all of a tune's
+subtunes, so Times_of_Lore now lands on bank 1 (`$6000`). On that bank the
+same tune at 60 fps, ≈155 writes/s, played its full 7:40 on 3.15a. Other
+tunes still land on bank 2: Galway's `Rastan` is one.
+
 **A first-generation Ultimate 64 Elite on firmware 3.16 did not power off.** The
 same tune was put back on bank 2 at 60 fps on 2026-12-28 (FPGA `126`, core
 `1.51`) and ran at ≈160-170 writes/s for its full 7:40, then twice more for 2:30.
 That does not show that 3.16 fixes the fault: the failure on 3.15a was on an
 Ultimate 64-II, which has not been tried on 3.16. The default stays at half
 rate.
-
-Since then the waveform scene picks one display bank for all of a tune's
-subtunes, so Times_of_Lore now lands on bank 1 (`$6000`). On that bank the
-same tune at 60 fps, ≈155 writes/s, played its full 7:40 on 3.15a. Other
-tunes still land on bank 2: Galway's `Rastan` is one.
 
 Mitigation (shipped): `WaveformScene.target_fps` defaults to **half** the
 system video rate (**30 NTSC / 25 PAL**) instead of the full rate. An
