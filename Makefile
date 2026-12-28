@@ -89,7 +89,7 @@ help:
 	@echo "  schema     regenerate c64cast/data/c64cast.schema.json from the config metadata"
 	@echo "  web        rebuild the web console into c64cast/web/dist (needs Node)"
 	@echo "  web-check  the committed bundle matches a fresh build, emitted files and all (what CI runs)"
-	@echo "  web-bump   rebuild the bundle for Dependabot npm PR=N onto its own branch, staged (BRANCH=name optional)"
+	@echo "  web-bump   rebuild the bundle for Dependabot npm PR=N onto its own branch, commit and push it (BRANCH=name optional)"
 	@echo "  guide      render docs/guide/*.md to the User's Guide PDF (needs typst)"
 	@echo "  reference  render docs/reference/*.md to the Reference Guide PDF (needs typst)"
 	@echo "  card       render docs/card/*.md to the Performance Card PDF (needs typst)"

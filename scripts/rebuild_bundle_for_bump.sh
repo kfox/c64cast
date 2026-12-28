@@ -5,9 +5,8 @@
 # Usage: scripts/rebuild_bundle_for_bump.sh PR [BRANCH]
 #
 # Takes the PR's web/package.json + web/package-lock.json onto a branch off its
-# base, rebuilds the bundle, and stages both halves. Prints what moved and
-# writes no commit: the message carries claims whoever signs it should have
-# checked.
+# base, rebuilds the bundle, commits both halves and pushes the branch to origin.
+# Prints what moved, for the pull request that replaces Dependabot's.
 #
 # Requires gh, make, npm and node. Exit 3 means the bundle did not move, so the
 # PR needs no replacement and can be merged as it is.
@@ -54,7 +53,7 @@ need npm "Building the web console"
 need node "Building the web console"
 
 if ! git diff --quiet || ! git diff --cached --quiet; then
-  die "Working tree is dirty. This checks files out and stages them; commit or set aside first."
+  die "Working tree is dirty. This checks files out and commits them; commit or set aside first."
 fi
 
 echo "==> Reading PR #$PR"
@@ -158,7 +157,8 @@ abandon() {
 # test` it ends with is one of the things a bump breaks - and every such failure
 # would otherwise strand the checkout on this throwaway branch with a rebuilt
 # bundle in it, so the next run refuses twice over: dirty tree, branch exists.
-# Unwind by default; `keep_branch` flips once there is a staged tree to hand on.
+# Unwind by default; `keep_branch` flips once there is a staged tree to keep,
+# so a commit hook or a push that fails does not throw the rebuild away.
 keep_branch=no
 trap '[ "$keep_branch" = yes ] || abandon' EXIT
 
@@ -200,13 +200,13 @@ keep_branch=yes
 moved=$(git diff --cached --name-only -- "$DIST")
 
 echo
-echo "Staged on $BRANCH. Measured facts for the commit message:"
+echo "Staged on $BRANCH. What moved:"
 echo
 # A resolved URL is <registry>/<name>/-/<unscoped-name>-<version>.tgz, and the
 # name carries its scope one segment further left. Printing the tarball basename
 # alone drops that scope and gives two different packages the same label:
 # `@tailwindcss/vite` reads as `vite-4.3.3` beside the real `vite` at 8.3.0, and
-# `@types/node` as `node-26.6.1`. These lines go into a commit message.
+# `@types/node` as `node-26.6.1`.
 echo "  packages that moved:"
 git diff --cached -- "$LOCK" |
   sed -n 's#^\([+-]\).*"resolved": "\([^"]*\)\.tgz".*#\1 \2#p' |
@@ -227,6 +227,22 @@ echo "  bundle files that held still:"
 for asset in "${ASSETS[@]}"; do
   printf '%s\n' "$moved" | grep -qxF "$asset" || echo "    $asset"
 done
+
 echo
-echo "Both halves are staged together because web/README.md requires the bundle be"
-echo "rebuilt in the same commit as its source. Write the message, then: git commit"
+echo "==> Committing"
+git commit -q -F - << MESSAGE ||
+build(web): rebuild the console bundle for #$PR
+
+Takes $MANIFEST and $LOCK from #$PR and commits
+the bundle they build with them, because CI rebuilds the bundle and fails when
+the committed one differs.
+MESSAGE
+  die "The commit failed. The rebuild is still staged on $BRANCH: fix what the hook
+reported, then: git commit && git push -u origin $BRANCH"
+
+echo "==> Pushing $BRANCH to origin"
+git push -q -u origin "$BRANCH" ||
+  die "The push failed. The commit is on $BRANCH: git push -u origin $BRANCH"
+
+echo
+echo "Pushed. Open a pull request from $BRANCH, and close #$PR as superseded."
