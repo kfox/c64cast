@@ -360,6 +360,11 @@ def channel_register_writes(
     if repeat:
         writes.append((REG_REPEAT_A, _be_bytes(repeat_a, 3)))
         writes.append((REG_REPEAT_B, _be_bytes(repeat_b, 3)))
+    else:
+        # The FPGA tests the loop end before the length even with repeat off, and
+        # a machine reset keeps the register: one left at this length would
+        # carry the voice past its end with no interrupt (sampler2.vhd).
+        writes.append((REG_REPEAT_B, _be_bytes(0, 3)))
     return writes
 
 

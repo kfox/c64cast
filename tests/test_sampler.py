@@ -141,7 +141,7 @@ class PureHelperTest(unittest.TestCase):
         self.assertEqual(writes[s.REG_REPEAT_A], [0x00, 0x00, 0x00])
         self.assertEqual(writes[s.REG_REPEAT_B], [0x10, 0x00, 0x00])
 
-    def test_register_writes_omit_repeat_when_off(self):
+    def test_a_one_shot_clears_the_loop_end_an_earlier_loop_left(self):
         writes = dict(
             s.channel_register_writes(
                 reu_offset=0,
@@ -151,11 +151,10 @@ class PureHelperTest(unittest.TestCase):
                 pan=7,
                 repeat=False,
                 repeat_a=0,
-                repeat_b=0,
+                repeat_b=100,
             )
         )
-        self.assertNotIn(s.REG_REPEAT_A, writes)
-        self.assertNotIn(s.REG_REPEAT_B, writes)
+        self.assertEqual(writes[s.REG_REPEAT_B], [0x00, 0x00, 0x00])
 
 
 class _FakeBackend:
