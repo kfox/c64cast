@@ -63,12 +63,13 @@ STREAM_TICK_S = 1.0 / 200.0
 _KEYB_MAX_BYTES = 10
 
 #: How long the connection may sit idle before the next command first proves
-#: it is still open with an IDENTIFY round trip. From firmware 3.15 the
-#: Ultimate closes a DMA connection that has sent it nothing for one second
-#: (`socket_dma_set_timeouts` sets SO_RCVTIMEO, and a timed-out `recv` ends
-#: the connection loop), and a command that crosses that close on the wire is
-#: lost without an error. Half the timeout leaves the round trip, at about
-#: 2.5 ms, a margin wider than any scheduling hiccup between check and send.
+#: it is still open with an IDENTIFY round trip. Firmware 3.15 and 3.15a and
+#: C64 Ultimate 1.2.1 close a DMA connection that has sent nothing for one
+#: second (`socket_dma_set_timeouts` sets SO_RCVTIMEO, and a timed-out `recv`
+#: ends the connection loop; 3.16 retries it instead), and a command that
+#: crosses that close on the wire is lost without an error. Half the timeout
+#: leaves the round trip, at about 2.5 ms, a margin wider than any scheduling
+#: hiccup between check and send.
 IDLE_VERIFY_AFTER_S = 0.5
 
 #: How long after the last command a FIN must arrive to count as the server's
@@ -226,7 +227,7 @@ class SocketDMAClient:
     the connection: a non-blocking peek for a FIN or a reset on every
     command, and an IDENTIFY round trip when nothing has been sent for
     ``idle_verify_after_s``. Either finding redials before the command
-    goes out, so a server that drops an idle connection (firmware 3.15+)
+    goes out, so a server that drops an idle connection (firmware 3.15)
     costs a reconnect rather than the command. ``reconnect_count`` counts
     every implicit redial since construction.
 

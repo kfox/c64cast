@@ -261,7 +261,7 @@ class HardwareProfile:
     #   Ultimate 64 only): keyboard and joystick injection. Granted by the same
     #   probe, so False on an unprobed run.
     supports_rest_mouse: bool = False  # the `mouse` event kind of that route
-    #   (C64 Ultimate 1.2.1): the reply to GET /v1/machine:input carries a
+    #   (3.16+, C64 Ultimate 1.2.1+): the reply to GET /v1/machine:input carries a
     #   `mouse` object. Granted by the same probe, so False on an unprobed run.
     supports_debug_register: bool = False  # the Ultimate 64's $D7FF, which the
     #   6510 can write and socket-DMA 0xFF76 reads back. Granted by
