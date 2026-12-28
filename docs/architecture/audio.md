@@ -768,7 +768,7 @@ Two halves.
 
 **Pure register helpers**, all unit-testable:
 
-* `divider_for_rate(rate)` = `round(6_250_000 / rate)`
+* `divider_for_rate(rate, overhead)` = `round(6_250_000 / rate - overhead)`, and `sample_overhead_ticks(profile, bits)` (see [the calibration](#reference-clock-calibration))
 * `control_byte(...)` — gate b0, repeat b1, irq b2, mode b4-5 (`00` = 8-bit, `01` = 16-bit LE)
 * `pack_pcm(int16, bits)` — signed 8-bit, or int16-LE
 * `channel_register_writes(...)` — the big-endian register byte layout: start `$01000000`+REU offset, length, rate divider, and repeat A/B as **byte positions in the sample**
@@ -857,7 +857,7 @@ So a producer that is catching up is never re-anchored, however long it takes, p
 
 **No servo, no governor, no NMI.** The read head is computed and never read back; the loop is fully open-loop.
 
-`sample_rate` is set to the FPGA's `REF/divider`, and `AVFileSource` resamples to it. `position_seconds()` is `clamp(monotonic - gate_time, 0, total)` — the same contract as the REU-pump branch. The video clock reads it less `reanchor_lag_seconds()` (`audio_source.heard_seconds`, as an audio file's analyzer and end do), since a re-anchor plays every later sample that far behind it. After `mark_eof()` the total is the pushed samples plus `content_lag_seconds`: a re-anchored track's last sample is heard that much past the pushed total, and clamped at the total alone the heard position stopped that lag short of the end.
+`sample_rate` is set to the FPGA's own rate for the divider ([the calibration](#reference-clock-calibration)), and `AVFileSource` resamples to it. `position_seconds()` is `clamp(monotonic - gate_time, 0, total)` — the same contract as the REU-pump branch. The video clock reads it less `reanchor_lag_seconds()` (`audio_source.heard_seconds`, as an audio file's analyzer and end do), since a re-anchor plays every later sample that far behind it. After `mark_eof()` the total is the pushed samples plus `content_lag_seconds`: a re-anchored track's last sample is heard that much past the pushed total, and clamped at the total alone the heard position stopped that lag short of the end.
 
 ### Coming to rest: a stopped voice holds its last sample
 
@@ -879,19 +879,29 @@ A seek keeps the gate on and blanks the ring past the guard, so the voice plays 
 
 Config: `ref_clock_hz` / `[audio].sampler_clock_hz`.
 
-**The requirement.** The open-loop design is only drift-free if the FPGA's *real* sample rate equals our computed `REF/divider`.
+**The requirement.** The open-loop design is only drift-free if the FPGA's *real* sample rate equals the one computed for it.
 
-**The design value.** The firmware (`sampler2.vhd`) uses a fractional prescaler to normalize every platform clock to an effective 50 MHz, giving a 6.25 MHz rate base (50 MHz / 8). So `SAMPLER_REF_CLOCK = 6_250_000` is the design value, kept as the divider-table base and pinned by tests.
+**The rate.** `sampler2.vhd` uses a fractional prescaler to normalize every platform clock to an effective 50 MHz, giving a 6.25 MHz rate base (50 MHz / 8 voices), `SAMPLER_REF_CLOCK`. A sample lasts longer than its divider, though. The counter runs from the divider down to 0, which is one tick more than the divider, and the voice then spends one visit per byte in `fetch1`/`fetch2`, where the prescaler does not advance. A visit is worth the prescaler's fraction of a tick: 1/2 at the Ultimate 64-II's 100 MHz, 4/5 at the Ultimate II+'s 62.5 MHz (`HardwareProfile.sampler_fetch_ticks`). So
 
-**The reality.** The U64 FPGA actually clocks the sampler ≈1.44 % slow — real effective REF ≈ 6.16 MHz. Since video is paced off the host monotonic clock (`position_seconds`) while audio clocks out of the FPGA, that gap makes audio drift *behind* video by seconds over a few minutes. The symptom is the beep sliding off the flash in an A/V-sync test, worsening toward the end.
+```
+rate = 6_250_000 / (divider + 1 + bytes_per_sample * fetch_ticks)
+```
 
-**Why no host-side check catches this.** Comparing the FPGA's observed rate against the *same* assumed clock agrees by construction — that self-check reports "< 0.3 %" whatever the true clock is. The lead telemetry cannot see the true rate either, since there is no read-back, and the sampler's end-of-sample/wrap IRQ is not DMA-readable. There is no host-only runtime signal to self-calibrate against; this is hardware-proven, see `scripts/diags/sampler_irq_clock_probe.py`.
+which is divider + 2.0 for 16-bit sound on a U64-II and divider + 2.6 on a II+. Measured on a II+ (firmware 3.15a, FPGA 125, 2026-12-27), a 1 kHz tone at dividers 140 and 142 and a clip's own soundtrack at divider 385 each came to 2.60. The U64-II's runs below, at divider 142 and 140, come to 2.0, and the −1.2 to −1.45 ms they still drifted at divider 140 is most of the −1.6 ms this rate predicts there.
 
-**Why it ships as a constant, not a per-unit calibration.** The offset is a firmware/FPGA-derivation property — identical across U64 units on the same firmware, not chip-to-chip variation. So it is measured once and shipped as `SAMPLER_REF_CLOCK_DEFAULT = 6_160_000`, threaded into `[audio].sampler_clock_hz`, rather than stored per-unit the way `$D418` DAC calibration is.
+**What a wrong rate does.** Slow, the sound falls behind the picture by seconds over a few minutes. Fast, it is worse: the voice passes the read head computed for it, reaches [the deadline](#the-streaming-reu-ring) before the host has moved it, and stops. The host still counts it as playing, so nothing restarts it and nothing is logged. Until this was counted, the overhead was read as a clock 1.44 % slow (6.16 MHz), which fits near 44.1 kHz and nowhere else. At the 16 kHz of a kawari scene on a II+ the voice ran 0.78 % fast and went silent about 39 s in.
 
-`divider_for_rate`, `actual_rate_for_divider`, `program_channel`, and `UltimateAudioSampler` all take a `ref_clock`, so the programmed divider and the resample target shift together. Heard speed is `real_ref / assumed_ref` — the divider cancels, making the setting monotonic.
+**The first-generation Ultimate 64 and the Ultimate II+L are unmeasured, and played slow.** The same source gives 3/4 of a tick for the 66.67 MHz of an Ultimate 64 or Ultimate 64 Elite, and a whole tick for an Ultimate II+L, whose top level (`u2p_riscv_lattice.vhd`) runs at 50 MHz. `refine_capabilities` goes by config categories, which do not tell either from its sibling; only the `product` string of `/v1/info` does. So the first is taken for a U64-II and the second for a II+. Both errors are on the slow side, about 0.35 % and 0.28 % at 44.1 kHz in 16 bits, so the sound lags instead of stopping.
+
+**Why no host-side check catches this.** Comparing the FPGA's observed rate against the *same* assumed clock agrees by construction. The lead telemetry cannot see the true rate either, since the read position has no read-back. The one signal the sampler gives is the end-of-sample interrupt: the voice raises it as it reaches `finished`, and `$DF20` reads it back over REST (seen on a II+, firmware 3.15a, with `scripts/diags/sampler_irq_clock_probe.py`). A wrap raises none, so a ring that is still playing gives nothing to calibrate against.
+
+`[audio].sampler_clock_hz = 6160000`, the old default and a line of the old example config, is read as 6.25 MHz (`scene_factory.sampler_clock_hz`): beside the overhead it would play every rate about 1.4 % fast of the read head.
+
+`divider_for_rate`, `actual_rate_for_divider` and `UltimateAudioSampler` all take a reference clock, so the programmed divider and the resample target shift together. Heard speed is `real_ref / assumed_ref` — the divider cancels, making the setting monotonic.
 
 #### The measurement
+
+The figures here were taken against a rate of REF/divider, so an effective 6.16 MHz at divider 140 or 142 is 6.25 MHz with 2 ticks of overhead.
 
 `scripts/diags/sampler_av_align_calib.py` is definitive. At each interval it emits two tones into one captured stream, plus a border flash for visual A/V confirmation:
 
@@ -908,9 +918,9 @@ Results on a U64-II:
 * Confirmation runs driven at the candidate converged to ≈6.16 MHz.
 * A run at 6,160,000 showed residual drift of only **−1.3 ms per 5 s** — 17× better than nominal. Verdict `ALIGNED`.
 
-Re-confirmed on firmware 3.15a (FPGA `125`, core `1.50`, U64-II, 2026-10-03), whose bitfile reworked Ultimate Audio's USB tag handling. Three nominal-driven runs measured 6,161,296 – 6,164,366 Hz, and two runs driven at 6,160,000 left a residual of −1.45 and −1.21 ms per 5 s, both `ALIGNED`. The July captures, re-analyzed with the same tool, give 6,157,487 – 6,162,069 Hz from their full-length runs and −1.33 ms at 6,160,000. The shipped value holds on 3.15a, so it did not move.
+Re-confirmed on firmware 3.15a (FPGA `125`, core `1.50`, U64-II, 2026-10-03), whose bitfile reworked Ultimate Audio's USB tag handling. Three nominal-driven runs measured 6,161,296 – 6,164,366 Hz, and two runs driven at 6,160,000 left a residual of −1.45 and −1.21 ms per 5 s, both `ALIGNED`. The July captures, re-analyzed with the same tool, give 6,157,487 – 6,162,069 Hz from their full-length runs and −1.33 ms at 6,160,000. The rate holds on 3.15a.
 
-Re-measure and bump `SAMPLER_REF_CLOCK_DEFAULT` after any firmware release that changes sampler timing; the diag prints the new value. Hardware or firmware that clocks the sampler correctly can set `[audio].sampler_clock_hz` back to 6.25 MHz.
+Re-measure after any firmware release that changes sampler timing, at a low rate as well as 44.1 kHz (`sampler_clock_calib.py --rate 16000`): an error in the overhead shrinks as the divider grows, one in the clock does not.
 
 ### `cut()` / `flush(*, silence_output=False, cut=None)` — transport resync
 
@@ -925,7 +935,7 @@ Added for MIDI live-tune Phase 4. Cuts the ring over to post-splice audio. Steps
 
 **`ring_lead_seconds()` is the margin.** `VideoTransportControls._splice` anchors the picture on what `flush()` returns: the read head as `cut()` took it plus `ring_lead_seconds()`, the moment the target's first sample is heard. It is returned by the flush rather than read before the splice because the cut-over clears `mark_eof`'s clamp: read before it, a splice after the clip's end (a resume, an A/B wrap, a jog back) anchored on the clamped pushed total while the clock went back to the wall, and the picture jumped ahead by however long the audio had been out. The sampler used to return 0 there, while its flush kept `FLUSH_GUARD_S` of old audio ahead of the read head. It also padded the empty ring while the demuxer re-seeked, and the post-seek audio landed behind that pad. Every seek, A/B loop wrap and resume therefore left the sound 150 ms late, or about 520 ms late once the demuxer took more than 20 ms. Now `ring_lead_seconds()` returns the flush margin, and the post-seek audio is anchored there. Audio the demuxer delivers after its slot is dropped rather than shifted. Measured with a fake link at 44.1 kHz/16-bit: residual lag 0–2 ms at demux delays of 0, 50 and 200 ms (before: 150, 523 and 523 ms). The trade is that a seek loses the first *demux-delay* worth of the target's audio (about 60 ms at a 50 ms delay) instead of playing it late.
 
-**`FLUSH_GUARD_S` (0.15 s)** is the margin between the computed read head and the first rewritten byte. It has to cover open-loop consumed-estimate jitter, REUWRITE latency (so the FPGA never fetches a byte mid-write), and the calibrated-ref residual drift. It is also the audible splice latency: old content plays at most this long past the splice point.
+**`FLUSH_GUARD_S` (0.15 s)** is the margin between the computed read head and the first rewritten byte. It has to cover open-loop consumed-estimate jitter and REUWRITE latency (so the FPGA never fetches a byte mid-write). It is also the audible splice latency: old content plays at most this long past the splice point.
 
 **Epoch checks.** Every queued chunk carries the flush epoch it was pushed in, as an `(epoch, pcm)` pair, and the writer compares the chunk's tag against the current epoch under `_io_lock`, so nothing pushed before a splice is written after it. `cut()` bumps the epoch, and `flush(cut=...)` takes that lock for the cut-over after it; nothing drains the queue. The writer holds the lock for a whole REU write, and the demuxer can apply the seek and push the target's first audio in the meantime: a bump that waited for the lock would tag that audio stale, and a drain after the bump would throw it away, so either one loses the start of the seek target and puts the sound ahead of the picture. A stale chunk the writer had already passed its check for is written before `flush`'s locked cut-over, which then rewrites it. Current audio waits for that cut-over: `_cut_epoch` is the epoch whose cut-over has run, and until it catches up with `_flush_epoch` the writer sleeps rather than dequeue, and carries a chunk it already holds rather than write it — written then, the start of the seek target would land in the old lead and be blanked with it. So every `cut()` has to be followed by its `flush()`; a `flush` that raises before its cut-over releases the writer anyway. A producer parked on a full queue when the splice lands gives up its put at the next 0.1 s retry, because its epoch is no longer current. `push_samples` counts `_pushed_samples` only for a put whose epoch is still current after the put; chunks that were counted and then go stale in the queue stay counted, so after a splice the EOF clamp in `position_seconds()` is looser than the audio actually written. `mark_eof` fires only as the scene ends, so that clamp is coarse anyway. `_collect_prebuffer` skips stale tags too.
 

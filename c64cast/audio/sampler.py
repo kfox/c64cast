@@ -48,20 +48,9 @@ log = logging.getLogger("c64cast.audio.sampler")
 SAMPLER_IO_BASE = ULTIMATE_AUDIO.IO_BASE  # channel 0; reads give the IRQ status reg
 SAMPLER_CHANNEL_STRIDE = 0x20  # each channel occupies 32 consecutive bytes
 SAMPLER_NUM_CHANNELS = 7
-# DESIGN value from the firmware's sampler2.vhd (50 MHz effective / 8 cycles
-# per sample tick); the divider table derives from it and tests pin it. The
-# real FPGA clock deviates — see SAMPLER_REF_CLOCK_DEFAULT.
-SAMPLER_REF_CLOCK = 6_250_000  # the rate divider is REF / sample_rate
-
-# The shipping U64 firmware clocks the sampler ~1.44% SLOW against the 6.25 MHz
-# design nominal. HW-measured 6.157-6.16 MHz with
-# scripts/diags/sampler_av_align_calib.py (36 markers / 180 s, differential
-# SID-vs-sampler drift); a firmware/FPGA-derivation property, identical across
-# units, so it ships as the [audio].sampler_clock_hz default rather than a
-# per-unit calibration. Re-measure after any firmware release that changes
-# sampler timing — the diag prints the new value. See
-# docs/architecture/audio.md#reference-clock-calibration.
-SAMPLER_REF_CLOCK_DEFAULT = 6_160_000
+# sampler2.vhd's rate base on every Ultimate: 50 MHz effective, over the 8
+# clocks between two visits to one voice.
+SAMPLER_REF_CLOCK = 6_250_000
 
 # Channel register offsets (relative to the channel base).
 REG_CONTROL = 0x00
@@ -69,7 +58,7 @@ REG_VOLUME = 0x01  # 0..63
 REG_PAN = 0x02  # 7/8 = center, 0 = full left, 15 = full right
 REG_START = 0x04  # 4 bytes BE: $01000000 + REU offset
 REG_LENGTH = 0x09  # 3 bytes BE: length in bytes (16-bit ⇒ even)
-REG_RATE = 0x0E  # 2 bytes BE: divider = round(REF / rate)
+REG_RATE = 0x0E  # 2 bytes BE: divider (divider_for_rate)
 REG_REPEAT_A = 0x11  # 3 bytes BE: loop revert point (byte offset in sample)
 REG_REPEAT_B = 0x15  # 3 bytes BE: loop end point (byte offset in sample)
 REG_INT_CLEAR = 0x1F  # write 1 = clear this channel's IRQ, $FF = all
@@ -116,9 +105,9 @@ REU_WRITE_SLICE = 32 * 1024  # cap per REUWRITE so a NEUTRAL pad can't burst hug
 _INT16_FULL_SCALE = 32768.0
 
 # Margin flush() leaves between the computed read head and the first
-# NEUTRAL-rewritten byte, covering consumed-estimate jitter, REUWRITE latency,
-# and the calibrated-ref residual drift (~1.3 ms / 5 s). It is also the audible
-# splice latency; raise it if HW shows a splice click.
+# NEUTRAL-rewritten byte, covering consumed-estimate jitter and REUWRITE
+# latency. It is also the audible splice latency; raise it if HW shows a splice
+# click.
 FLUSH_GUARD_S = 0.15
 
 # A REU write that raises (a link failure that survived socket_dma's one
@@ -236,24 +225,33 @@ def _failure_text(error: Exception) -> str:
     return f"writer step raised {type(error).__name__} ({error})"
 
 
-def divider_for_rate(rate: float, ref_clock: int = SAMPLER_REF_CLOCK) -> int:
-    """Sample-rate divider for the sampler reference clock (≥ 1). ``ref_clock``
-    defaults to the nominal 6.25 MHz; pass a per-unit calibrated value to
-    compensate a sampler that plays off-speed (see SAMPLER_REF_CLOCK)."""
+def sample_overhead_ticks(profile: HardwareProfile, bits: int) -> float:
+    """The reference-clock ticks a sample lasts beyond its divider: one to
+    reload the counter, and the voice's visits to fetch each byte, during which
+    the prescaler stands still (sampler2.vhd)."""
+    return 1 + bytes_per_sample(bits) * profile.sampler_fetch_ticks
+
+
+def divider_for_rate(rate: float, overhead: float, ref_clock: int = SAMPLER_REF_CLOCK) -> int:
+    """The divider (≥ 1) that plays nearest ``rate``, for a sample that lasts
+    ``overhead`` ticks beyond it (`sample_overhead_ticks`)."""
     if rate <= 0:
         raise ValueError(f"rate must be positive, got {rate}")
-    return max(1, round(ref_clock / rate))
+    return max(1, round(ref_clock / rate - overhead))
 
 
-def actual_rate_for_divider(divider: int, ref_clock: int = SAMPLER_REF_CLOCK) -> float:
-    """The exact rate the FPGA plays at for a given divider (REF / divider).
+def actual_rate_for_divider(
+    divider: int, overhead: float, ref_clock: int = SAMPLER_REF_CLOCK
+) -> float:
+    """The exact rate the FPGA plays at for a given divider and the ticks a
+    sample lasts beyond it (`sample_overhead_ticks`).
 
-    Differs from the nominal request by < 0.5% (e.g. 44100 → div 142 →
-    44014.08 Hz). Feeding samples *at this rate* keeps A/V drift-free; the small
-    nominal offset is an inaudible constant pitch shift, not a drift."""
+    Differs from the nominal request by < 0.5% (e.g. 44100 → 44014.08 Hz).
+    Feeding samples *at this rate* keeps A/V drift-free; the small nominal
+    offset is an inaudible constant pitch shift, not a drift."""
     if divider <= 0:
         raise ValueError(f"divider must be positive, got {divider}")
-    return ref_clock / divider
+    return ref_clock / (divider + overhead)
 
 
 def bytes_per_sample(bits: int) -> int:
@@ -362,6 +360,11 @@ def channel_register_writes(
     if repeat:
         writes.append((REG_REPEAT_A, _be_bytes(repeat_a, 3)))
         writes.append((REG_REPEAT_B, _be_bytes(repeat_b, 3)))
+    else:
+        # The FPGA tests the loop end before the length even with repeat off, and
+        # a machine reset keeps the register: one left at this length would
+        # carry the voice past its end with no interrupt (sampler2.vhd).
+        writes.append((REG_REPEAT_B, _be_bytes(0, 3)))
     return writes
 
 
@@ -371,7 +374,7 @@ def program_channel(
     *,
     reu_offset: int,
     length: int,
-    rate: float,
+    divider: int,
     bits: int,
     volume: int = SAMPLER_VOLUME_MAX,
     pan: int = SAMPLER_PAN_CENTER,
@@ -379,15 +382,11 @@ def program_channel(
     repeat_a: int = 0,
     repeat_b: int = 0,
     gate: bool = True,
-    ref_clock: int = SAMPLER_REF_CLOCK,
 ) -> None:
     """Program a sampler channel and (optionally) gate it on.
 
     All non-control registers are written and flushed first, then the control
-    byte — so the FPGA never starts playback against a half-written channel.
-    ``ref_clock`` must match the one used to derive ``rate`` so the programmed
-    divider and the resample target agree (see SAMPLER_REF_CLOCK)."""
-    divider = divider_for_rate(rate, ref_clock)
+    byte — so the FPGA never starts playback against a half-written channel."""
     base = channel_base(channel)
     for offset, values in channel_register_writes(
         reu_offset=reu_offset,
@@ -454,7 +453,9 @@ def sampler_link_share(
     """The share of `profile`'s link that a sampler streaming `bits`-bit audio
     at `sample_rate` costs, in the ring writes its writer issues."""
     bps = bytes_per_sample(bits)
-    actual_rate = actual_rate_for_divider(divider_for_rate(sample_rate, ref_clock_hz), ref_clock_hz)
+    overhead = sample_overhead_ticks(profile, bits)
+    divider = divider_for_rate(sample_rate, overhead, ref_clock_hz)
+    actual_rate = actual_rate_for_divider(divider, overhead, ref_clock_hz)
     lead_target = _lead_target_bytes(actual_rate, bps, lead_seconds, ring_size - ring_size % bps)
     bytes_per_s = actual_rate * bps
     writes_per_s = bytes_per_s / _ring_write_quantum(profile, lead_target, bps)
@@ -548,12 +549,11 @@ class UltimateAudioSampler:
         self._volume = volume
         self._pan = pan
 
-        # Both the programmed divider and the resample target derive from this,
-        # so they stay consistent (see SAMPLER_REF_CLOCK_DEFAULT).
         self._ref_clock = ref_clock_hz
         self.bps = bytes_per_sample(bits)
-        self._divider = divider_for_rate(sample_rate, self._ref_clock)
-        self._actual_rate = actual_rate_for_divider(self._divider, self._ref_clock)
+        overhead = sample_overhead_ticks(_link_profile(api), bits)
+        self._divider = divider_for_rate(sample_rate, overhead, self._ref_clock)
+        self._actual_rate = actual_rate_for_divider(self._divider, overhead, self._ref_clock)
         # AVFileSource resamples to this; feeding samples at the FPGA's real
         # rate is what makes the wall-clock read head drift-free.
         self.sample_rate = int(round(self._actual_rate))
@@ -816,7 +816,7 @@ class UltimateAudioSampler:
 
         Same contract as `AudioStreamer.effective_rate`, so a scene can read
         either sink's real-time rate without caring which one it holds. Here
-        it is the exact (unrounded) REF/divider; `sample_rate` is that value
+        it is the exact (unrounded) `actual_rate_for_divider`; `sample_rate` is that value
         rounded to an int for the resampler. Note this class has always
         reported the *achieved* rate rather than the request — the DAC path
         only just caught up.
@@ -1607,7 +1607,7 @@ class UltimateAudioSampler:
             self.channel,
             reu_offset=self.ring_base,
             length=length,
-            rate=self._actual_rate,
+            divider=self._divider,
             bits=self.bits,
             volume=0,
             pan=self._pan,
@@ -1615,7 +1615,6 @@ class UltimateAudioSampler:
             repeat_a=0,
             repeat_b=self.ring_size,
             gate=False,
-            ref_clock=self._ref_clock,
         )
 
     def _send_gate_on(self, volume: int) -> None:

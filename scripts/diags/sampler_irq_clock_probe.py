@@ -4,10 +4,10 @@ sampler's true reference clock, via the end-of-sample interrupt.
 
 Why this exists
 ---------------
-The sampler plays PCM out of a REU ring at REF/divider; a unit's real REF can
-differ from the firmware-nominal 6.25 MHz (HW-measured ~2% slow on one U64-II),
-so sampler audio drifts against the host-clock-paced video. Today the only fix
-is a hand-tuned ``[audio].sampler_clock_hz`` (measured with sampler_clock_calib.py,
+The sampler plays PCM out of a REU ring at REF over the divider plus a few ticks a
+sample (`sampler.sample_overhead_ticks`). Where either is wrong, sampler audio
+drifts against the host-clock-paced video, and the only fix for a wrong REF is a
+hand-tuned ``[audio].sampler_clock_hz`` (measured with sampler_clock_calib.py,
 which needs the Cam Link HDMI-audio rig). We want that number derived
 automatically, out of the box.
 
@@ -19,7 +19,7 @@ gives the effective REF with NO capture hardware. This probe answers the
 linchpin question before any production change:
 
   (A) one-shot: does end-of-sample IRQ fire + read back at $DF20, and does the
-      timing yield a sane effective REF (~6.12-6.25 MHz on .64)?
+      timing yield a sane effective REF (~6.25 MHz)?
   (B) repeat:   in A<->B loop mode with interrupt set, does the IRQ re-fire at
       each ring wrap? (that would enable LIVE refinement during streaming.)
 
@@ -62,6 +62,7 @@ def _probe(
         channel_register_writes,
         control_byte,
         divider_for_rate,
+        sample_overhead_ticks,
     )
     from c64cast.hw.backend import make_backend
 
@@ -69,6 +70,7 @@ def _probe(
     apply_to_config(cfg, parse_connection_uri(url))
     cfg.ultimate64.auto_reu = True
     api = make_backend(cfg)
+    api.refine_capabilities()
 
     # REST base for reading $DF20 (address WITHOUT $, per the recurring gotcha).
     rest_url = url.replace("u64://", "http://").split("?", 1)[0]
@@ -81,8 +83,9 @@ def _probe(
 
     # Program at the NOMINAL ref so the divider matches what production uses;
     # the measured elapsed then reveals the REAL ref.
-    divider = divider_for_rate(44100, SAMPLER_REF_CLOCK)
-    nominal_rate = actual_rate_for_divider(divider, SAMPLER_REF_CLOCK)  # REF/div
+    overhead = sample_overhead_ticks(api.profile, 16)
+    divider = divider_for_rate(44100, overhead)
+    nominal_rate = actual_rate_for_divider(divider, overhead)
     rate_i = int(round(nominal_rate))
     bps = 2  # 16-bit
     ring_base = DEFAULT_RING_BASE
@@ -150,6 +153,7 @@ def _probe(
 
         if mode in ("oneshot", "both"):
             print("\n=== TEST A: one-shot end-of-sample IRQ ===")
+            program(nbytes, repeat=False)
             refs: list[float] = []
             for i in range(repeats):
                 base = read_status() or 0
@@ -178,7 +182,7 @@ def _probe(
                     continue
                 elapsed = fired_at - t0
                 true_rate = (nbytes / bps) / elapsed
-                eff_ref = true_rate * divider
+                eff_ref = true_rate * (divider + overhead)
                 refs.append(eff_ref)
                 ratio = true_rate / nominal_rate
                 print(
@@ -191,10 +195,10 @@ def _probe(
             if refs:
                 med = statistics.median(refs)
                 print(
-                    f"\n  => median effective REF {med:,.0f} Hz  "
-                    f"(nominal {SAMPLER_REF_CLOCK:,}, ear-tuned .64 was 6,155,000)"
+                    f"\n  => median effective REF at least {med:,.0f} Hz  "
+                    f"(nominal {SAMPLER_REF_CLOCK:,}, the default): the poll sees the "
+                    "interrupt late, so this is no value for sampler_clock_hz"
                 )
-                print(f"  => suggested [audio].sampler_clock_hz = {round(med / 1000) * 1000}")
                 rc = 0
             else:
                 print("\n  => one-shot IRQ mechanism did NOT fire — dead end for host-only cal.")
@@ -223,7 +227,7 @@ def _probe(
                 periods = [b - a for a, b in zip(wraps, wraps[1:], strict=False)]
                 per = statistics.median(periods)
                 true_rate = (loop_bytes / bps) / per
-                eff_ref = true_rate * divider
+                eff_ref = true_rate * (divider + overhead)
                 print(
                     f"  => {len(wraps)} wraps, median period {per:.3f}s "
                     f"(expected {loop_bytes / bps / nominal_rate:.3f}s) -> eff REF {eff_ref:,.0f} Hz"

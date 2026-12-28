@@ -48,6 +48,7 @@ from c64cast.audio.sampler import (
     KAWARI_SAMPLER_LINK_BUDGET,
     SAMPLER_FORMAT_AUTO,
     SAMPLER_LINK_BUDGET,
+    SAMPLER_REF_CLOCK,
     SamplerFormat,
     UltimateAudioSampler,
     resolve_sampler_format,
@@ -1507,10 +1508,23 @@ def validate_nmi_sample_rate(cfg: Config) -> None:
 
 
 #: Accepted [audio].sampler_clock_hz: ±20 % around the 6.25 MHz design clock,
-#: so the measured ~6.16 MHz and any plausible firmware fix pass while a unit
+#: so any plausible firmware change passes while a unit
 #: slip (6160, 61600000) or a zero, which leaves the sampler a 0 Hz rate to
 #: divide by, is refused at load.
 SAMPLER_CLOCK_HZ_RANGE = (5_000_000, 7_500_000)
+
+#: The default through v0.8.1, and written out in its example config: a stand-in
+#: for the ticks sampler.py's `sample_overhead_ticks` now counts, right near
+#: 44.1 kHz only.
+OLD_DEFAULT_SAMPLER_CLOCK_HZ = 6_160_000
+
+
+def sampler_clock_hz(cfg: Config) -> int:
+    """The reference clock to play the sampler by: [audio].sampler_clock_hz,
+    or today's default for the old one, which would have the voice outrun its
+    stop position and fall silent."""
+    clock = cfg.audio.sampler_clock_hz
+    return SAMPLER_REF_CLOCK if clock == OLD_DEFAULT_SAMPLER_CLOCK_HZ else clock
 
 
 def validate_sampler_cfg(cfg: Config) -> None:
@@ -1534,8 +1548,7 @@ def validate_sampler_cfg(cfg: Config) -> None:
     if not lo <= cfg.audio.sampler_clock_hz <= hi:
         raise ConfigError(
             f"[audio].sampler_clock_hz must be {lo}..{hi} Hz, got "
-            f"{cfg.audio.sampler_clock_hz} (the shipped default is the measured 6160000; "
-            "the design nominal is 6250000)"
+            f"{cfg.audio.sampler_clock_hz} (the default is {SAMPLER_REF_CLOCK})"
         )
 
 
@@ -2861,7 +2874,7 @@ def _sampler_format(ctx: _SceneBuildContext, display: str) -> SamplerFormat:
         ctx.api.profile,
         bits=ctx.cfg.audio.sampler_bits,
         sample_rate=ctx.cfg.audio.sampler_sample_rate,
-        ref_clock_hz=ctx.cfg.audio.sampler_clock_hz,
+        ref_clock_hz=sampler_clock_hz(ctx.cfg),
         budget=(
             KAWARI_SAMPLER_LINK_BUDGET if display in KAWARI_PICTURE_MODES else SAMPLER_LINK_BUDGET
         ),
@@ -2892,7 +2905,7 @@ def _resolve_sampler_audio(ctx: _SceneBuildContext) -> UltimateAudioSampler | No
         ctx.api,
         sample_rate=fmt.sample_rate,
         bits=fmt.bits,
-        ref_clock_hz=ctx.cfg.audio.sampler_clock_hz,
+        ref_clock_hz=sampler_clock_hz(ctx.cfg),
     )
 
 

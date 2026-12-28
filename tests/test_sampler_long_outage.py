@@ -79,7 +79,7 @@ def _outage_run(outage: tuple[float, float], seconds: float) -> dict[str, Any]:
         bits=16,
         ring_base=RING_BASE,
         ring_size=0x30000,
-        ref_clock_hz=s.SAMPLER_REF_CLOCK_DEFAULT,
+        ref_clock_hz=s.SAMPLER_REF_CLOCK,
     )
     chan = _Channel(clock, ring=smp.ring_size, byte_rate=smp._actual_rate * 2, bps=2)  # type: ignore[arg-type]
     smp.api = cast(Any, chan)

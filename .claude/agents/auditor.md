@@ -178,7 +178,8 @@ The classes this codebase keeps producing, so look for them first:
   (`hw/teensyrom_dma.py`). Background loops use `_pollthread.py`, and a loop
   that does not is a finding.
 - **Clocks and rates.**
-  - The U64 sampler's effective clock is 6,160,000 Hz, not the nominal 6.25 MHz.
+  - The Ultimate Audio sampler plays at 6.25 MHz / (divider + 1 + bytes per
+    sample × `sampler_fetch_ticks`), not 6.25 MHz / divider.
   - The DMA link tops out near 200 writes per second, shared by audio and
     render.
   - PAL and NTSC timings differ.

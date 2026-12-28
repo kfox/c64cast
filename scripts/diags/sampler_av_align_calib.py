@@ -4,9 +4,9 @@ sampler's true reference clock, via a differential SID-vs-sampler drift run.
 
 Why this method
 ---------------
-The sampler plays PCM out of a REU ring at REF/divider; a U64's real REF differs
-from the firmware-nominal 6.25 MHz (~1.44% slow), so sampler audio drifts against
-the host-clock-paced video. Measuring that with a single captured pitch is limited
+The sampler plays PCM out of a REU ring at REF over the divider plus a few ticks a
+sample (`sampler.sample_overhead_ticks`); where either is wrong, sampler audio
+drifts against the host-clock-paced video. Measuring that with a single captured pitch is limited
 by the Cam Link path's own ASRC offset (~0.5%) AND by the avfoundation capture, which
 drops samples under heavy host DMA load (the sampler's own REU-streaming writes, bitmap
 re-uploads elsewhere). The recorder now puts silence in their place. Before it did, the
@@ -216,6 +216,7 @@ def play_and_capture(
     apply_to_config(cfg, parse_connection_uri(url))
     cfg.ultimate64.auto_reu = True
     api = make_backend(cfg)
+    api.refine_capabilities()
     rest_url = url.replace("u64://", "http://").split("?", 1)[0]
     if not rest_url.startswith("http"):
         rest_url = d.U64_URL

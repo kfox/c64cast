@@ -270,20 +270,28 @@ about making that audio position *true*.
 
 ### The Sampler's Clock
 
-The sampler's design rate base is 6.25 MHz, and the U64's FPGA clocks it about
-1.44 % slow. Since video is paced by the host's clock while audio clocks out of
-the FPGA, that gap slides the sound behind the picture by seconds over a few
-minutes — the beep drifting off the flash, worsening toward the end.
+The sampler divides a 6.25 MHz clock, `[audio].sampler_clock_hz`, by a divider
+c64cast programs for the sample rate. Each sample then takes a little longer
+than the divider says: one tick to reload the counter, and a fraction of a tick
+for each byte the FPGA fetches. For 16-bit sound that comes to 2 ticks on an
+Ultimate 64-II and 2.6 on an Ultimate II+. c64cast counts them, because video is
+paced by the host's clock while audio clocks out of the FPGA, and a rate that is
+off by a percent slides the sound away from the picture by seconds over a few
+minutes.
+
+Only those two machines have been measured. The first-generation Ultimate 64, the
+Ultimate 64 Elite and the Ultimate II+L have not: they play at the figure of the
+nearer of the two. By the FPGA source that is about 0.3 percent slow for 16-bit
+sound at 44.1 kHz, or about a second behind the picture after five minutes.
 
 Nothing on the host can detect this: comparing the observed rate against the
 assumed one agrees by construction, and there is no read-back to check against.
-So the real figure is measured once and shipped as the default,
-`[audio].sampler_clock_hz = 6160000`. It is a property of the firmware's clock
-derivation rather than of an individual unit, so every U64 on the same firmware
-wants the same value, and at that setting a five-second interval drifts by
-1.3 ms. Ultimate 64 firmware 3.15a (FPGA 125, core 1.50) re-measured at the
-same value, with a drift of 1.2 to 1.5 ms per five seconds. Hardware that
-clocks the sampler correctly can set 6250000.
+Sound that ran ahead unseen used to reach the end of what c64cast had cleared it
+to play, and stop there for the rest of the scene.
+
+Leave `sampler_clock_hz` alone unless you hear sound drift against the picture.
+`6160000`, the default up to v0.8.1, stood in for those ticks and was only right
+near 44.1 kHz; c64cast reads it as `6250000`.
 
 ### The Bitmap-and-DAC Time Stretch
 

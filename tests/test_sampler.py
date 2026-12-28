@@ -25,6 +25,7 @@ from c64cast.hw.backend import (
     TEENSYROM_PROFILE,
     ULTIMATE_II_PLUS_LINK_COST,
     ULTIMATE_II_PLUS_LINK_LIMITS,
+    ULTIMATE_II_PLUS_SAMPLER_FETCH_TICKS,
     ULTIMATE_PROFILE,
     HardwareProfile,
     LinkCost,
@@ -47,30 +48,45 @@ class PureHelperTest(unittest.TestCase):
         self.assertEqual(s.channel_base(s.SAMPLER_NUM_CHANNELS - 1), 0xDFE0)
 
     def test_divider_table_matches_doc(self):
-        # round(6.25 MHz / rate); 44100 -> 142 is the documented value.
-        self.assertEqual(s.divider_for_rate(44100), 142)
-        self.assertEqual(s.divider_for_rate(48000), 130)
-        self.assertEqual(s.divider_for_rate(8000), 781)
-        self.assertEqual(s.divider_for_rate(16000), 391)
+        self.assertEqual(s.divider_for_rate(44100, 0), 142)
+        self.assertEqual(s.divider_for_rate(48000, 0), 130)
+        self.assertEqual(s.divider_for_rate(8000, 0), 781)
+        self.assertEqual(s.divider_for_rate(16000, 0), 391)
 
     def test_divider_rejects_nonpositive(self):
         with self.assertRaises(ValueError):
-            s.divider_for_rate(0)
+            s.divider_for_rate(0, 0)
 
     def test_actual_rate_roundtrips(self):
-        div = s.divider_for_rate(44100)
-        self.assertAlmostEqual(s.actual_rate_for_divider(div), 6_250_000 / 142, places=2)
+        div = s.divider_for_rate(44100, 2.0)
+        self.assertEqual(div, 140)
+        self.assertAlmostEqual(s.actual_rate_for_divider(div, 2.0), 6_250_000 / 142, places=2)
 
     def test_ref_clock_calibration(self):
         # A per-unit calibrated reference clock shifts BOTH the divider and the
         # actual rate together, keeping the resample target matched to what the
         # FPGA clocks out. A lower ref picks a smaller divider (audio sped up).
         ref = 6_120_000
-        div = s.divider_for_rate(44100, ref)
+        div = s.divider_for_rate(44100, 0, ref)
         self.assertEqual(div, 139)  # round(6_120_000 / 44100)
-        self.assertAlmostEqual(s.actual_rate_for_divider(div, ref), ref / 139, places=2)
-        # Default arg still the nominal design value.
-        self.assertEqual(s.divider_for_rate(44100), s.divider_for_rate(44100, 6_250_000))
+        self.assertAlmostEqual(s.actual_rate_for_divider(div, 0, ref), ref / 139, places=2)
+
+    def test_the_rate_is_what_the_fpga_plays(self):
+        for profile, num, den in ((ULTIMATE_PROFILE, 1, 2), (_U2PLUS, 4, 5)):
+            for bits, rate in s.SAMPLER_FORMAT_LADDER:
+                with self.subTest(profile=profile.name, bits=bits, rate=rate):
+                    api = _FakeBackend()
+                    api.profile = profile  # type: ignore[attr-defined]
+                    smp = _make(api, sample_rate=rate, bits=bits)
+                    played = _fpga_rate(smp._divider, smp.bps, num, den)
+                    self.assertAlmostEqual(smp.effective_rate / played, 1.0, places=5)
+
+    def test_the_measured_rates_on_an_ultimate_ii_plus(self):
+        overhead = s.sample_overhead_ticks(_U2PLUS, 16)
+        for divider, measured in ((140, 43_828.8), (142, 43_222.6), (385, 16_124.8)):
+            with self.subTest(divider=divider):
+                rate = s.actual_rate_for_divider(divider, overhead)
+                self.assertAlmostEqual(rate / measured, 1.0, places=4)
 
     def test_bytes_per_sample(self):
         self.assertEqual(s.bytes_per_sample(8), 1)
@@ -125,7 +141,7 @@ class PureHelperTest(unittest.TestCase):
         self.assertEqual(writes[s.REG_REPEAT_A], [0x00, 0x00, 0x00])
         self.assertEqual(writes[s.REG_REPEAT_B], [0x10, 0x00, 0x00])
 
-    def test_register_writes_omit_repeat_when_off(self):
+    def test_a_one_shot_clears_the_loop_end_an_earlier_loop_left(self):
         writes = dict(
             s.channel_register_writes(
                 reu_offset=0,
@@ -135,11 +151,10 @@ class PureHelperTest(unittest.TestCase):
                 pan=7,
                 repeat=False,
                 repeat_a=0,
-                repeat_b=0,
+                repeat_b=100,
             )
         )
-        self.assertNotIn(s.REG_REPEAT_A, writes)
-        self.assertNotIn(s.REG_REPEAT_B, writes)
+        self.assertEqual(writes[s.REG_REPEAT_B], [0x00, 0x00, 0x00])
 
 
 class _FakeBackend:
@@ -234,7 +249,7 @@ class StreamerTest(unittest.TestCase):
     def test_init_resolves_rate_and_ring(self):
         smp = _make(_FakeBackend(), sample_rate=44100, bits=16, ring_size=4097)
         self.assertEqual(smp.bps, 2)
-        self.assertEqual(smp._divider, 142)
+        self.assertEqual(smp._divider, 140)
         self.assertEqual(smp.sample_rate, round(6_250_000 / 142))
         # Ring frame-aligned (even for 16-bit).
         self.assertEqual(smp.ring_size % 2, 0)
@@ -298,17 +313,14 @@ class StreamerTest(unittest.TestCase):
         self.assertGreater(consumed, 0)
 
     def test_start_programs_the_divider_of_the_configured_clock(self):
-        # The resample target (sample_rate) and the programmed divider must come
-        # from the same clock; at the shipped 6.16 MHz, 44.1 kHz is divider 140,
-        # where the 6.25 MHz design value would program 142 and play 1.4 % slow.
         api = _FakeBackend()
-        smp = _make(api, sample_rate=44100, bits=16, ref_clock_hz=s.SAMPLER_REF_CLOCK_DEFAULT)
+        smp = _make(api, sample_rate=44100, bits=16, ref_clock_hz=6_120_000)
         smp.start(prebuffer_timeout=0.01)
         with quiet_logging():  # the idle writer's pads are not the subject
             smp.stop()
-        self.assertEqual(smp.sample_rate, 44000)
+        self.assertEqual(smp.sample_rate, round(6_120_000 / 139))
         rate_reg = f"{s.SAMPLER_IO_BASE + s.REG_RATE:04X}"
-        self.assertIn((rate_reg, (0, 140)), api.reg_writes)
+        self.assertIn((rate_reg, (0, 137)), api.reg_writes)
 
     def test_start_reports_the_prefill_slice_by_slice(self):
         api = _FakeBackend()
@@ -3348,8 +3360,36 @@ class ValidateSamplerCfgTest(unittest.TestCase):
                 scene_factory.validate_sampler_cfg(self._cfg(bits=bits, rate=rate))
 
 
-_U2PLUS = ULTIMATE_PROFILE.with_link_cost(ULTIMATE_II_PLUS_LINK_COST)
-_CLOCK = s.SAMPLER_REF_CLOCK_DEFAULT
+_U2PLUS = replace(
+    ULTIMATE_PROFILE.with_link_cost(ULTIMATE_II_PLUS_LINK_COST),
+    sampler_fetch_ticks=ULTIMATE_II_PLUS_SAMPLER_FETCH_TICKS,
+)
+_CLOCK = s.SAMPLER_REF_CLOCK
+
+
+def _divider(profile: HardwareProfile, bits: int, rate: int) -> int:
+    return s.divider_for_rate(rate, s.sample_overhead_ticks(profile, bits))
+
+
+def _fpga_rate(divider: int, fetches: int, numerator: int, denominator: int) -> float:
+    """The sample rate of sampler2.vhd's voice, stepped one visit at a time
+    with the prescaler fraction of one Ultimate."""
+    visits_per_s = 6_250_000 * denominator / numerator
+    samples = 4 * denominator
+    visits = prescale = 0
+    for _ in range(samples):
+        visits += fetches
+        counter = divider
+        while True:
+            visits += 1
+            prescale += numerator
+            if prescale < denominator:
+                continue
+            prescale -= denominator
+            if counter == 0:
+                break
+            counter -= 1
+    return samples * visits_per_s / visits
 
 
 def _resolve(profile: HardwareProfile, bits: int | str, rate: int | str) -> s.SamplerFormat:
@@ -3459,7 +3499,7 @@ class SamplerAudioFromConfigTest(unittest.TestCase):
                 smp = self._build(self._api(profile), cfgmod.Config())
             assert smp is not None
             self.assertEqual(smp.bits, bits)
-            self.assertEqual(smp._divider, s.divider_for_rate(rate, _CLOCK))
+            self.assertEqual(smp._divider, _divider(profile, bits, rate))
             [line] = [r.getMessage() for r in cm.records if "sampler" in r.getMessage()]
             self.assertIn(f"{bits}-bit {rate} Hz (auto)", line)
             self.assertIn("% of the link", line)
@@ -3473,7 +3513,7 @@ class SamplerAudioFromConfigTest(unittest.TestCase):
                 smp = self._build(self._api(_U2PLUS), cfgmod.Config(), display)
                 assert smp is not None
                 self.assertEqual(smp.bits, 16)
-                self.assertEqual(smp._divider, s.divider_for_rate(16000, _CLOCK))
+                self.assertEqual(smp._divider, _divider(_U2PLUS, 16, 16000))
                 self.assertIn("16-bit 16000 Hz (auto)", cm.output[0])
 
     def test_the_forced_dac_yields_to_the_sampler_only_where_it_breaks_the_picture(self):
@@ -3497,6 +3537,17 @@ class SamplerAudioFromConfigTest(unittest.TestCase):
                 smp = self._build(self._api(profile), cfg, display)
                 self.assertEqual(smp is not None, sampler)
 
+    def test_the_old_default_clock_plays_at_todays(self):
+        # v0.8.1's example config wrote it out.
+        for clock, played in ((6_160_000, 6_250_000), (6_200_000, 6_200_000)):
+            cfg = cfgmod.Config()
+            cfg.audio.sampler_clock_hz = clock
+            with self.subTest(clock=clock), quiet_logging():
+                smp = self._build(self._api(_U2PLUS), cfg)
+                assert smp is not None
+                overhead = s.sample_overhead_ticks(_U2PLUS, smp.bits)
+                self.assertAlmostEqual(smp.effective_rate * (smp._divider + overhead), played)
+
     def test_set_values_reach_the_sampler(self):
         cfg = cfgmod.Config()
         cfg.audio.sampler_bits = 16
@@ -3505,7 +3556,7 @@ class SamplerAudioFromConfigTest(unittest.TestCase):
             smp = self._build(self._api(_U2PLUS), cfg)
         assert smp is not None
         self.assertEqual(smp.bits, 16)
-        self.assertEqual(smp._divider, s.divider_for_rate(44100, _CLOCK))
+        self.assertEqual(smp._divider, _divider(_U2PLUS, 16, 44100))
 
 
 class LiveAudioOnAnUltimateIIPlusTest(unittest.TestCase):

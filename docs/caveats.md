@@ -100,11 +100,15 @@ programmed as an A↔B loop over a region of REU; a host writer thread REUWRITEs
 decoded PCM ahead of a *wall-clock-computed* read head and wraps. The FPGA
 sample clock is fixed, so the read position is computed (never read back) and
 the whole thing is open-loop — no servo, no governor, no NMI. The sample rate
-is `[audio].sampler_clock_hz / divider`: the FPGA divides a 6.25 MHz design
-clock that the shipping firmware actually runs at ≈6.16 MHz, which is that
-setting's default. The rate lands a constant <0.5 % from the nominal request
+is `[audio].sampler_clock_hz` (6.25 MHz) over the divider plus the few ticks
+the FPGA spends on each sample beyond it, which c64cast counts for the connected
+machine and the bit depth. The rate lands a constant <0.5 % from the nominal request
 (inaudible, and drift-free as long as `sampler_clock_hz` matches the real
-clock, because A/V both ride it). The ring lives in REU SDRAM, so a sampler run also
+clock, because A/V both ride it). Those ticks are measured on the Ultimate 64-II
+and the Ultimate II+ only. The first-generation Ultimate 64, the Ultimate 64
+Elite and the Ultimate II+L are unmeasured and play at their sibling's figure;
+the FPGA source puts them about 0.3 % slow at 44.1 kHz in 16 bits, which is
+about a second behind the picture after five minutes. The ring lives in REU SDRAM, so a sampler run also
 provisions the REU (16 MB) — which makes bitmap video resolve to
 the tear-free REU bank-swap path; the sampler installs no `$0314` IRQ, so the
 two coexist with no contention.

@@ -6,8 +6,8 @@ artifact-free, and report the effective reference clock to plug into
 Why this exists
 ---------------
 The sampler streams PCM from a REU ring; the host paces the ring write head off
-the *host* monotonic clock while the FPGA clocks samples out at REF/divider. If a
-unit's real REF differs from the firmware's nominal 6.25 MHz, the audio plays
+the *host* monotonic clock while the FPGA clocks samples out at REF over the divider
+plus a few ticks a sample (`sampler.sample_overhead_ticks`). If either is off, the audio plays
 off-speed and drifts against the (host-clock-paced) video — audible as the beep
 sliding off the flash on an A/V-sync test, worse over minutes. Host-side
 telemetry can't see it (it's all referenced to the same host clock), and the
@@ -108,7 +108,16 @@ def measure_pitch(wav: Path, nominal_freq: float) -> tuple[float, float] | None:
     return float(np.median(arr)), float((np.percentile(arr, 84) - np.percentile(arr, 16)) / 2)
 
 
-def play_tone(url: str, seconds: float, freq: float, ref_hz: int, no_reset: bool) -> None:
+def play_tone(
+    url: str,
+    seconds: float,
+    freq: float,
+    ref_hz: int,
+    no_reset: bool,
+    *,
+    sample_rate: int,
+    bits: int,
+) -> None:
     import c64cast.app.config as cfgmod
     import c64cast.hw.hw_provision as hw_provision
     from c64cast.app.connect import apply_to_config, parse_connection_uri
@@ -119,11 +128,12 @@ def play_tone(url: str, seconds: float, freq: float, ref_hz: int, no_reset: bool
     apply_to_config(cfg, parse_connection_uri(url))
     cfg.ultimate64.auto_reu = True
     api = make_backend(cfg)
+    api.refine_capabilities()
     reu_restore = hw_provision.provision_reu(api, cfg)  # noqa: F841 (kept on the unit for the run)
     samp_restore = hw_provision.provision_sampler(api, cfg)
     master_restore = hw_provision.provision_master_volume(api, cfg)
     try:
-        sampler = UltimateAudioSampler(api, sample_rate=44100, bits=16, ref_clock_hz=ref_hz)
+        sampler = UltimateAudioSampler(api, sample_rate=sample_rate, bits=bits, ref_clock_hz=ref_hz)
         rate = sampler.sample_rate
         print(f"[play] ref={ref_hz} Hz -> sample_rate {rate} Hz; tone {freq} Hz for {seconds}s")
         t = np.arange(int(seconds * rate)) / rate
@@ -189,6 +199,14 @@ def main() -> int:
         "Use the nominal to MEASURE the real REF; pass a candidate to VERIFY it (pitch "
         "should land on --freq).",
     )
+    ap.add_argument(
+        "--rate",
+        type=int,
+        default=44100,
+        help="sample rate to play at: an error in the ticks beyond the divider grows with it, "
+        "so compare a high and a low rate",
+    )
+    ap.add_argument("--bits", type=int, choices=(8, 16), default=16)
     ap.add_argument("--no-reset", action="store_true", help="leave the machine running")
     ap.add_argument("--analyze-only", metavar="WAV", help="skip playback; analyze an existing wav")
     d.add_audio_device_arg(ap, "-D", "--avf-audio", dest="avf_audio", backend="avf")
@@ -208,7 +226,15 @@ def main() -> int:
     print(f"[cap] {cap_secs:.0f}s of HDMI audio ({audio_dev}) -> {wav}")
     recording = d.AudioRecording(audio_dev, cap_secs, wav)
     try:
-        play_tone(args.url, args.seconds, args.freq, args.ref, args.no_reset)
+        play_tone(
+            args.url,
+            args.seconds,
+            args.freq,
+            args.ref,
+            args.no_reset,
+            sample_rate=args.rate,
+            bits=args.bits,
+        )
     finally:
         recorded = recording.finish()
     if not recorded:

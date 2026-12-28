@@ -51,8 +51,10 @@ from .backend import (
     ULTIMATE_64_HALT_CYCLES_PER_BYTE,
     ULTIMATE_64_LINK_COST,
     ULTIMATE_64_LINK_LIMITS,
+    ULTIMATE_64_SAMPLER_FETCH_TICKS,
     ULTIMATE_II_PLUS_LINK_COST,
     ULTIMATE_II_PLUS_LINK_LIMITS,
+    ULTIMATE_II_PLUS_SAMPLER_FETCH_TICKS,
     ULTIMATE_PROFILE,
     BackendCapabilityError,
     BackendSetupError,
@@ -2192,6 +2194,14 @@ class Ultimate64API(_SidPlayerMixin, _StubRunnerBackend):
         halt = ULTIMATE_64_HALT_CYCLES_PER_BYTE if has_system_mode else 0.0
         if halt != self.profile.halt_cycles_per_byte:
             self.profile = replace(self.profile, halt_cycles_per_byte=halt)
+        self.profile = replace(
+            self.profile,
+            sampler_fetch_ticks=(
+                ULTIMATE_64_SAMPLER_FETCH_TICKS
+                if has_system_mode
+                else ULTIMATE_II_PLUS_SAMPLER_FETCH_TICKS
+            ),
+        )
         self.profile = self.profile.with_link_cost(
             ULTIMATE_64_LINK_COST if has_system_mode else ULTIMATE_II_PLUS_LINK_COST
         ).with_link_limits(
