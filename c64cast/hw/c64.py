@@ -548,9 +548,9 @@ NMI_CEILING_LATCH: Final = max(1, NMI_SAFE_MIN_PERIOD_CYCLES - 1)
 # The live-pipeline overrun onset is ~12.5 kHz (docs/architecture/audio.md).
 DEFAULT_DAC_SAMPLE_RATE: Final = 12000
 # A TeensyROM+ slice locked to the sample store shrinks with the NMI period:
-# at the default rate a bitmap video cannot reach its frame rate through them
-# (measured NTSC MultiHires: ~14 fps at 12 kHz and 20-byte slices, the clip's
-# full 20 fps at 10 kHz and 36). REU-staged frames go out in no slices, but the
+# at the default rate a bitmap video cannot send its frame rate through them
+# (measured NTSC MultiHires: ~14 fps sent at 12 kHz and 20-byte slices, the
+# clip's full 20 fps at 10 kHz and 36). REU-staged frames go out in no slices, but the
 # C64's own REU copies then land late samples at the default rate, and the copies
 # get less time between samples (12.0 fps, against 14.9 at 10 kHz).
 LOCKED_BITMAP_DAC_SAMPLE_RATE: Final = 10000

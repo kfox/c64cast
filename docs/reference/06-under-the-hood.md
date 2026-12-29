@@ -409,6 +409,15 @@ firmware 1.20's does.
 | TeensyROM+ | `kawari160` NTSC | DAC 10 kHz | 14.8–20 | 2026-12-27 |
 | TeensyROM+ | `kawari160` NTSC, co-processor | DAC 10 kHz | 20.2–27.7 | 2026-12-27 |
 | TeensyROM+ | `kawari320` NTSC, co-processor | DAC 10 kHz | 12.1–14.6 | 2026-12-27 |
-| TeensyROM+ | `dmcm` NTSC | DAC 10 kHz | 20 | 2026-12-07 |
-| TeensyROM+ | `mhires` NTSC | DAC 10 kHz | 20 | 2026-10-24 |
-| TeensyROM+ | `mhires` NTSC | DAC 12 kHz | 14 | 2026-10-24 |
+| TeensyROM+ | `dmcm` NTSC | DAC 10 kHz | 19.8–20 | 2026-12-28 |
+| TeensyROM+ | `dmcm` PAL | DAC 10 kHz | 19.5–20 | 2026-12-28 |
+| TeensyROM+ | `mhires` NTSC | DAC 10 kHz | 14.8–15 | 2026-12-28 |
+| TeensyROM+ | `mhires` NTSC | DAC 12 kHz | 11.9 | 2026-12-28 |
+| TeensyROM+ | `mhires` PAL | DAC 10 kHz | 12.3–12.7 | 2026-12-28 |
+| TeensyROM+ | `mhires` PAL | DAC 12 kHz | 10 | 2026-12-28 |
+| TeensyROM+ | `hires` NTSC | DAC 10 kHz | 14.9–15 | 2026-12-28 |
+| TeensyROM+ | `hires` PAL | DAC 10 kHz | 14.9–15.8 | 2026-12-28 |
+| TeensyROM+ | `kawari160` PAL, co-processor | DAC 10 kHz | 20.6–24.2 | 2026-12-28 |
+| TeensyROM+ | `kawari320` PAL, co-processor | DAC 10 kHz | 11.8–17.1 | 2026-12-28 |
+| TeensyROM+ | `petscii` NTSC | DAC 12 kHz | 45.5–57.6 | 2026-12-28 |
+| TeensyROM+ | `mcm` NTSC | DAC 12 kHz | 53–57.2 | 2026-12-28 |

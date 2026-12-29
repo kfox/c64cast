@@ -248,32 +248,142 @@ standard = "NTSC"
 mode = "dmcm"
 audio = "dac"
 format = "10 kHz"
-fps = 20
-recorded = "2026-12-07"
-note = "mhires showed 10 on the same clips and machine"
+fps = [19.8, 20]
+recorded = "2026-12-28"
+note = "The default cap for bitmap video beside the DAC; with it lifted, 30 fps clips showed 29"
 
 [[run]]
 platform = "TeensyROM+"
-machine = "C64"
+machine = "C64 (Kawari)"
+link = "USB"
+standard = "PAL"
+mode = "dmcm"
+audio = "dac"
+format = "10 kHz"
+fps = [19.5, 20]
+recorded = "2026-12-28"
+note = "The default cap for bitmap video beside the DAC"
+
+[[run]]
+platform = "TeensyROM+"
+machine = "C64 (Kawari)"
 link = "USB"
 standard = "NTSC"
 mode = "mhires"
 audio = "dac"
 format = "10 kHz"
-fps = 20
-recorded = "2026-10-24"
-note = "The clip's full 20 fps, with slices locked to the sample player"
+fps = [14.8, 15]
+recorded = "2026-12-28"
+note = "Counted on the HDMI output; 20 are sent, and lifting that cap shows no more"
 source = "docs/architecture/hardware-io.md"
 
 [[run]]
 platform = "TeensyROM+"
-machine = "C64"
+machine = "C64 (Kawari)"
 link = "USB"
 standard = "NTSC"
 mode = "mhires"
 audio = "dac"
 format = "12 kHz"
-fps = 14
-recorded = "2026-10-24"
-note = "The shorter sample period limits how much each slice can carry"
+fps = 11.9
+recorded = "2026-12-28"
+note = "Counted on the HDMI output; the higher rate leaves the C64 less time to copy each frame"
 source = "docs/architecture/hardware-io.md"
+
+[[run]]
+platform = "TeensyROM+"
+machine = "C64 (Kawari)"
+link = "USB"
+standard = "PAL"
+mode = "mhires"
+audio = "dac"
+format = "10 kHz"
+fps = [12.3, 12.7]
+recorded = "2026-12-28"
+note = "Counted on the HDMI output"
+
+[[run]]
+platform = "TeensyROM+"
+machine = "C64 (Kawari)"
+link = "USB"
+standard = "PAL"
+mode = "mhires"
+audio = "dac"
+format = "12 kHz"
+fps = 10
+recorded = "2026-12-28"
+note = "Counted on the HDMI output"
+
+[[run]]
+platform = "TeensyROM+"
+machine = "C64 (Kawari)"
+link = "USB"
+standard = "NTSC"
+mode = "hires"
+audio = "dac"
+format = "10 kHz"
+fps = [14.9, 15]
+recorded = "2026-12-28"
+note = "Counted on the HDMI output"
+
+[[run]]
+platform = "TeensyROM+"
+machine = "C64 (Kawari)"
+link = "USB"
+standard = "PAL"
+mode = "hires"
+audio = "dac"
+format = "10 kHz"
+fps = [14.9, 15.8]
+recorded = "2026-12-28"
+note = "Counted on the HDMI output"
+
+[[run]]
+platform = "TeensyROM+"
+machine = "C64 (Kawari)"
+link = "USB"
+standard = "PAL"
+mode = "kawari160"
+variant = "co-processor"
+audio = "dac"
+format = "10 kHz"
+fps = [20.6, 24.2]
+recorded = "2026-12-28"
+note = "Kawari firmware 1.20, whose co-processor unpacks the frames"
+
+[[run]]
+platform = "TeensyROM+"
+machine = "C64 (Kawari)"
+link = "USB"
+standard = "PAL"
+mode = "kawari320"
+variant = "co-processor"
+audio = "dac"
+format = "10 kHz"
+fps = [11.8, 17.1]
+recorded = "2026-12-28"
+note = "Kawari firmware 1.20, whose co-processor unpacks the frames"
+
+[[run]]
+platform = "TeensyROM+"
+machine = "C64 (Kawari)"
+link = "USB"
+standard = "NTSC"
+mode = "petscii"
+audio = "dac"
+format = "12 kHz"
+fps = [45.5, 57.6]
+recorded = "2026-12-28"
+note = "60 fps clips; a slower clip plays at its own frame rate. Counted as writes to the screen on show, not on the HDMI output"
+
+[[run]]
+platform = "TeensyROM+"
+machine = "C64 (Kawari)"
+link = "USB"
+standard = "NTSC"
+mode = "mcm"
+audio = "dac"
+format = "12 kHz"
+fps = [53, 57.2]
+recorded = "2026-12-28"
+note = "60 fps clips; a slower clip plays at its own frame rate. Counted as writes to the screen on show, not on the HDMI output"
