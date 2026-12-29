@@ -264,25 +264,46 @@ class SearchIndexTest(unittest.TestCase):
         for book in books:
             bs.load_book(book)
         expected = set(bs.build_page_map(books).values())
-        self.assertEqual(expected, set(self.by_url))
+        self.assertEqual(expected, {url for url in self.by_url if "#" not in url})
+        self.assertEqual(len(self.entries), len(self.by_url))
+
+    def test_every_section_entry_lands_on_its_heading(self) -> None:
+        root = _BuiltSite.get()
+        for url, entry in self.by_url.items():
+            page, _, anchor = url.partition("#")
+            if not anchor:
+                continue
+            with self.subTest(url=url):
+                self.assertIn(f'id="{anchor}"', (root / page).read_text(encoding="utf-8"))
+                self.assertEqual(entry["page"], self.by_url[page]["title"])
+
+    def test_a_section_holds_its_own_text_and_no_permalink(self) -> None:
+        page = "reference/06-under-the-hood.html"
+        entry = self.by_url[f"{page}#measured-frame-rates"]
+        self.assertEqual("Measured Frame Rates", entry["title"])
+        self.assertTrue(entry["text"].startswith("What the budget above"), entry["text"][:60])
+        self.assertNotIn("What the budget above", self.by_url[page]["text"])
 
     def test_an_entry_has_a_real_title_and_body_text(self) -> None:
         for url, entry in self.by_url.items():
             with self.subTest(url=url):
                 self.assertTrue(entry["title"].strip(), url)
-                self.assertTrue(entry["text"].strip(), url)
+                page = url.partition("#")[0]
+                on_page = [e["text"] for u, e in self.by_url.items() if u.partition("#")[0] == page]
+                self.assertTrue("".join(on_page).strip(), url)
                 # The chrome is identical on every page, so it must not have
                 # leaked in as if it were this page's own content.
                 self.assertNotIn("Search docs", entry["text"])
                 self.assertNotIn("source on GitHub", entry["text"])
 
     def test_a_known_chapter_is_findable_by_its_own_words(self) -> None:
-        entry = self.by_url["guide/01-quick-start.html"]
-        self.assertIn("Quick Start", entry["title"])
-        self.assertIn("Multi Function", entry["text"])
+        page = "guide/01-quick-start.html"
+        self.assertIn("Quick Start", self.by_url[page]["title"])
+        text = " ".join(e["text"] for e in self.entries if e["url"].startswith(page))
+        self.assertIn("Multi Function", text)
 
     def test_a_chart_adds_nothing_the_table_beside_it_does_not_say(self) -> None:
-        entry = self.by_url["reference/06-under-the-hood.html"]
+        entry = self.by_url["reference/06-under-the-hood.html#measured-frame-rates"]
         self.assertIn("Recorded", entry["text"])
         self.assertNotIn("mhires · DAC · NTSC", entry["text"])
 
