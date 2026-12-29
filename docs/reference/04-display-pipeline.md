@@ -113,6 +113,9 @@ against color differently.
 | `kawari160` | 160×200 | any of the 16 colors at every pixel |
 | `kawari320` | 320×200 | any of the 16 colors at every pixel, at about half `kawari160`'s frame rate |
 
+["Measured Frame Rates"](06-under-the-hood.md#measured-frame-rates) charts how fast video has played,
+by mode and platform.
+
 **`petscii`** builds the picture out of the machine's own character set: each
 cell takes a glyph chosen by brightness and a color chosen by hue. It is the
 cheapest mode on the wire — 1000 bytes of screen and 1000 of color, against a

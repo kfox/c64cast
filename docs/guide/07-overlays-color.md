@@ -27,6 +27,10 @@ scene's `display` setting.
 | `kawari160` | 160×200 | Any color at any pixel. Needs a VIC-II Kawari and a TeensyROM+ or Ultimate II+ |
 | `kawari320` | 320×200 | The same at full resolution. Best for slideshows |
 
+How fast video plays depends on the mode and on the hardware driving it. The
+Reference Guide charts the
+[measured frame rates](../reference/06-under-the-hood.md#measured-frame-rates).
+
 The important thing to understand about the C64 is that its color limits
 are *spatial*, not global. All sixteen colors are available at once, but
 only a few of them may appear within any one 8×8 block of pixels. Every

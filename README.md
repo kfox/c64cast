@@ -102,7 +102,9 @@ with `c64cast --list-examples` (one demo per scene type and per overlay).
   (optionally music-reactive), native `.prg`/`.crt` hand-off, a virtual WLED
   matrix fed live pixels by LedFx/xLights, and a blank canvas for title cards.
 * **Display + audio** — six VIC-II display modes, each with its own vectorized
-  quantizer (≈30 fps bitmap, 50/60 fps char over a LAN); audio through the
+  quantizer ([measured frame
+  rates](https://github.com/kfox/c64cast/blob/main/docs/reference/06-under-the-hood.md#measured-frame-rates)
+  by mode and platform); audio through the
   SID's lo-fi `$D418` DAC (4-bit, or ≈6-7-bit via the Mahoney companding
   technique) or, on the U64, the high-fidelity Ultimate Audio PCM sampler.
 * **Overlays** — scrolling text, marquee, RSS ticker, spectrum analyzers,

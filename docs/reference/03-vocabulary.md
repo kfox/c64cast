@@ -74,6 +74,9 @@ The exception worth knowing is video on the Ultimate Audio sampler: that audio
 is off the Commodore's bus entirely, so the scene keeps the full system rate.
 An explicit `target_fps` always wins over every row of that table.
 
+These are caps. The rates real machines have reached are charted under
+["Measured Frame Rates"](06-under-the-hood.md#measured-frame-rates).
+
 ### Audio
 
 A scene that can make sound follows `[audio].enabled`, and a per-scene
