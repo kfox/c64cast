@@ -300,8 +300,8 @@ Every name c64cast answers to — 478 of them — and the pages that discuss eac
 <!-- table: index -->
 | Term | See |
 |---|---|
-| `kawari160` | [Frame Rate (2)](03-vocabulary.md#frame-rate), [The Nine Display Modes (3)](04-display-pipeline.md#the-nine-display-modes), [Measured Frame Rates (5)](06-under-the-hood.md#measured-frame-rates) |
-| `kawari320` | [Frame Rate (2)](03-vocabulary.md#frame-rate), [The Nine Display Modes (3)](04-display-pipeline.md#the-nine-display-modes), [Measured Frame Rates (5)](06-under-the-hood.md#measured-frame-rates) |
+| `kawari160` | [Frame Rate (2)](03-vocabulary.md#frame-rate), [`generative` (2)](03-vocabulary.md#generative), [`slideshow` (2)](03-vocabulary.md#slideshow) |
+| `kawari320` | [Frame Rate (2)](03-vocabulary.md#frame-rate), [`generative` (2)](03-vocabulary.md#generative), [`slideshow` (2)](03-vocabulary.md#slideshow) |
 
 ## L
 

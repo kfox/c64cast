@@ -702,8 +702,8 @@ that renders one as a pasteable block, if you would rather not write your own.
 You have reached the end of the guided part. From here:
 
 - [**The Programmer's Reference Guide**](https://github.com/kfox/c64cast/tree/main/docs/reference)
-  is the second volume: every scene, every knob and every register, with nine
-  appendices generated from the code. It is the book to open when you know what
+  is the second volume: every scene, every knob and every register, with ten
+  appendices, nine of them generated from the code. It is the book to open when you know what
   you want and need to know exactly what it is called.
 - **`c64cast --list-examples`** lists the runnable demonstration of
   every scene and every overlay that ships inside c64cast (browsable

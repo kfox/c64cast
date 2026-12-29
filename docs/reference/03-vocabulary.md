@@ -223,7 +223,8 @@ duration_s = 90.0
 *Needs the `mic` extra for `audio_source = "mic"` or `"listen"` and the `video`
 extra for `"file"`; no extra otherwise. `file` defaults to `assets/sids/` for a
 `sid` source and is required for a `file` one. Display modes: `hires_edges`
-(the default), `hires`, `mhires`, `mcm`, `dmcm`, `petscii`.*
+(the default), `hires`, `mhires`, `mcm`, `dmcm`, `petscii`, and on a VIC-II
+Kawari `kawari160` and `kawari320`, though not with a `sid` source.*
 
 The twenty sources and eight effects are Appendix E; the pipeline they feed is
 Chapter 3. `audio_source` is what turns a pattern into a visualizer:
@@ -346,7 +347,8 @@ aspect_mode = "crop"
 
 *Needs no extra. `file` defaults to `assets/pictures/`. Display modes:
 `mhires` (the default, and what `hires_edges` becomes here), `hires`, `mcm`,
-`dmcm`, `petscii`, and `random`.*
+`dmcm`, `petscii`, `random`, and on a VIC-II Kawari `kawari160` and
+`kawari320`.*
 
 Two durations doing different jobs: `image_duration_s` is how long one picture
 holds, `duration_s` how long the whole scene runs. The picker shuffles and
@@ -385,7 +387,7 @@ aspect_mode = "crop"
 *Needs the `video` extra, and the `yt` extra as well for a URL that is a page
 rather than a media file. `file` defaults to `assets/videos/`. Display modes:
 `mhires` (the default), `hires`, `hires_edges`, `mcm`, `dmcm`, `petscii`,
-`blank`.*
+`blank`, and on a VIC-II Kawari `kawari160` and `kawari320`.*
 
 The recognized extensions are `.mp4 .avi .mkv .mov .webm .m4v`.
 
@@ -490,7 +492,8 @@ duration_s = 45.0
 
 *Needs no extra to run, and the `camera` extra to name a camera by name or USB
 identifier rather than by index. Takes no files. Display modes: `hires_edges`
-(the default), `hires`, `mhires`, `mcm`, `dmcm`, `petscii`, `blank`.*
+(the default), `hires`, `mhires`, `mcm`, `dmcm`, `petscii`, `blank`, and on a
+VIC-II Kawari `kawari160` and `kawari320`.*
 
 Choose the camera with `-d` — an index, part of the camera's name, or its USB
 identifier — and `c64cast --list-devices` prints what it can find. Frames are
@@ -523,7 +526,8 @@ duration_s = 0.0
 ```
 
 *Needs no extra — the sink speaks plain UDP. Takes no files. Display modes:
-`mhires` (the default), `hires`, `hires_edges`, `mcm`, `dmcm`, `petscii`.*
+`mhires` (the default), `hires`, `hires_edges`, `mcm`, `dmcm`, `petscii`, and on
+a VIC-II Kawari `kawari160` and `kawari320`.*
 
 A sender on the network — LedFx, xLights, Jinx!, Glediator, or another WLED
 device with sync enabled — streams frames over UDP; c64cast assembles them

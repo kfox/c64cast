@@ -101,12 +101,12 @@ with `c64cast --list-examples` (one demo per scene type and per overlay).
   live MIDI → SID and ASID streams, 20 procedural generative sources
   (optionally music-reactive), native `.prg`/`.crt` hand-off, a virtual WLED
   matrix fed live pixels by LedFx/xLights, and a blank canvas for title cards.
-* **Display + audio** — six VIC-II display modes, each with its own vectorized
-  quantizer ([measured frame
+* **Display + audio** — six VIC-II display modes and two for a VIC-II Kawari,
+  each with its own vectorized quantizer ([measured frame
   rates](https://github.com/kfox/c64cast/blob/main/docs/reference/06-under-the-hood.md#measured-frame-rates)
   by mode and platform); audio through the
   SID's lo-fi `$D418` DAC (4-bit, or ≈6-7-bit via the Mahoney companding
-  technique) or, on the U64, the high-fidelity Ultimate Audio PCM sampler.
+  technique) or, on an Ultimate, the high-fidelity Ultimate Audio PCM sampler.
 * **Overlays** — scrolling text, marquee, RSS ticker, spectrum analyzers,
   clock, weather, callsign, countdown, network info, logos, demo-scene big
   text, OBS Studio status — stackable on any compatible scene.
@@ -220,7 +220,7 @@ for every section and field.
 ## Live control
 
 While the show is running you can drive it from the C64's own keyboard (pause,
-skip, cycle styles, an on-C64 menu of live knobs), a MIDI controller (a
+skip, cycle display modes and styles, an on-C64 menu of live knobs), a MIDI controller (a
 clip-launch grid quantized to a beat grid, CC knobs mapped to live parameters,
 pad LEDs driven from actual state, saved *looks* that recall a scene and its
 whole effect chain in one press), a browser, webcam gestures, or plain HTTP +
@@ -231,8 +231,8 @@ the zero-dependency phone console — clips, the effect rack, the current scene'
 tune knobs, tempo, transport, looks and a jump to any scene — and needs only
 `[control] enabled = true`. **`c64cast --serve`** (the `web` extra) is the full
 console: the same performance surface plus the C64's live screen, a form that
-edits and validates a configuration, save-back of anything you tuned, and a
-read-only link to hand out.
+edits and validates a configuration, a tab that maps a MIDI controller,
+save-back of anything you tuned, and a read-only link to hand out.
 
 [Inputs and Outputs](https://github.com/kfox/c64cast/blob/main/docs/reference/07-inputs-and-outputs.md)
 documents every surface in full, and the

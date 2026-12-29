@@ -102,7 +102,7 @@ video does or after `duration_s` seconds, whichever comes first.
 Video is where c64cast works hardest. Each frame is decoded, scaled, color
 corrected and quantized into whatever the display mode allows, then written
 to the Commodore. The soundtrack is decoded in parallel and played through
-the sound chip, and the video is paced off the audio clock rather than a
+the sound chip, or through an Ultimate's sampler, and the video is paced off the audio clock rather than a
 timer, so the two cannot drift apart over a long clip.
 
 All that preparation takes a few seconds before the first frame appears, and
@@ -141,7 +141,7 @@ three voices and draws them.
 ![Figure 3-1. Three voices of a SID tune, drawn from the chip's own registers.](img/fig-3-1-waveform.png)
 
 Point `file` at a directory and each time the scene starts it picks a tune at
-random. Leave `duration_s` out and, if you have the SID song-length database,
+random, playing them all before it repeats one. Leave `duration_s` out and, if you have the SID song-length database,
 c64cast plays each tune for its actual length.
 
 `color_mode` decides what the colors mean: `per_voice` gives each voice its
@@ -420,9 +420,8 @@ without claiming it is the only one, so on its own it checks the model and
 leaves the chip count alone.
 
 > [!NOTE]
-> The waveform scene needs a bitmap display mode, and it needs the Web
-> Remote Control Service from Chapter 1, because starting the player is a
-> different kind of operation from painting pixels.
+> The waveform scene always draws its own bitmap picture, so it ignores a
+> `display` setting.
 
 ## Generative
 
@@ -442,7 +441,8 @@ A generative scene is built from three independent choices. The **source**
 is the pattern: about twenty of them, including `plasma`, `tunnel`, `fire`,
 `mandelbrot`, `metaballs`, `rotozoomer`, `game_of_life` and `fireworks`. The
 **effect** is an optional filter over the result: `trails`, `pulse`,
-`rgb_shift` or `blur`. The **audio source** decides whether the picture
+`rgb_shift`, `blur`, `strobe`, `invert`, `mirror` or `posterize`. To stack
+several, list them in order: `effects = ["mirror", "trails"]`. The **audio source** decides whether the picture
 reacts to anything.
 
 ![Figure 3-2. A plasma field, quantized to four colors per cell.](img/fig-3-2-generative.png)

@@ -190,10 +190,11 @@ from the Kawari's own 64K of video memory. The frame is staged in C64
 memory, where only the bytes that changed are sent, and copied into the
 Kawari; the picture flips between two copies in the border, so it never
 tears. Video runs at 14 to 20 frames a second with audio through a
-TeensyROM+, and at 6 to 7 through an Ultimate II+. To a Kawari on firmware
+TeensyROM+, and at 5 to 7 through an Ultimate II+. To a Kawari on firmware
 1.20, the frame crosses compressed and the Kawari's co-processor unpacks it,
 at 20 to 28 frames a second and 12 to 13. Each shot gets
-sixteen colors of its own unless `hardware_palette` is `"off"`. It runs
+sixteen colors of its own unless `hardware_palette` is `"off"`; through an
+Ultimate II+ one set serves the whole video. It runs
 through a TeensyROM+, where every copy is waited on by reading the
 machine, or through an Ultimate II+ with its REU on, where the changed
 bytes go into the REU and the C64 copies them in on its own, and only

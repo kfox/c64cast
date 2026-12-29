@@ -465,7 +465,8 @@ start, not sharing a clock. It is an oscilloscope of the music, not of the
 output.
 
 Multi-SID tunes are detected from the header (and from an HVSC-style filename
-when the header understates the count), and each chip gets its own emulator
+when the header understates the count). A standard header names up to three
+chips, and the unofficial "websid" header up to eight, and each chip gets its own emulator
 and its own column in each voice row.
 
 ### Duration and Subtunes
