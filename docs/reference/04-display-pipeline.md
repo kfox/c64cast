@@ -155,7 +155,8 @@ A character set holds 256 characters and the screen has 1000 cells, so every
 frame gets a set of its own, fitted so that cells that look alike share a
 character. A busy picture loses fine detail to that sharing, and a plain one
 loses little. A frame is 4 KB against `mhires`'s 10: on a TeensyROM+ with
-audio on the DAC, video plays at 20 frames a second where `mhires` plays at 10.
+audio on the DAC, video plays at 20 frames a second where `mhires` plays at 15
+on NTSC and 12 on PAL.
 Page flips keep it from tearing, as on the bitmap modes. Every `dither` method
 but `none` is drawn as `ordered`, whose pattern repeats every two cells, because
 any other gives every cell a pattern of its own and runs out of characters.
