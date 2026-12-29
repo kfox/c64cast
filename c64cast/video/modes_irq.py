@@ -195,7 +195,7 @@ FRAME_TRACKER_ADDR = 0xC700
 #   $C700-$C706 : bitmap REU regs ($DF02-$DF08 pre-staged values, 7 bytes)
 #                 c64_lo, c64_hi, reu_lo, reu_mi, reu_hi, len_lo, len_hi
 #   $C707-$C70D : screen REU regs (same layout, 7 bytes)
-#   $C70E       : border value to write to $D020
+#   $C70E       : unused, 0
 #   $C70F       : ready flag (1 = frame staged, 0 = no new frame)
 #
 # The host sets $C70F = 1 (last byte of the DMAWRITE blob) to arm, and the
@@ -204,7 +204,6 @@ FRAME_TRACKER_ADDR = 0xC700
 FRAME_TRACKER_LEN = 16
 TRACKER_OFF_BITMAP_REGS = 0  # 7 bytes
 TRACKER_OFF_SCREEN_REGS = 7  # 7 bytes
-TRACKER_OFF_BORDER = 14  # 1 byte
 TRACKER_OFF_READY_FLAG = 15  # 1 byte
 
 # MultiHires tracker (24 bytes at $C700), the hires layout plus a third REC
@@ -249,21 +248,13 @@ MHIRES_TRACKER_OFF_READY_FLAG = 23  # 1 byte
 # The commit writes bg0 and copies color RAM a field or more after the copy
 # started, by when the host has usually staged a newer frame: reading those
 # from the live tracker put the next frame's colors under this frame's bitmap.
-#
-# The hires commit writes the border only when it differs from the value it
-# last wrote, kept here. The host pokes $D020 itself to show a loop is armed,
-# and a commit that rewrote the border every frame would erase that at once.
-# The host marks the value stale (bit 7 set) whenever it would have rewritten
-# $D020 itself, so the next commit writes it.
 BANK_SWAP_STATE_ADDR = 0xC718
 assert FRAME_TRACKER_ADDR + MHIRES_FRAME_TRACKER_LEN == BANK_SWAP_STATE_ADDR
 _DISPLAYED_BANK = BANK_SWAP_STATE_ADDR  # $DD00 value of the bank on screen
 _HIDDEN_BANK_HI = BANK_SWAP_STATE_ADDR + 1  # $80 when the hidden bank is bank 2
 _COPIED = BANK_SWAP_STATE_ADDR + 2  # nonzero: the hidden bank holds a frame to show
-BORDER_SHOWN_ADDR = BANK_SWAP_STATE_ADDR + 3  # the $D020 value the last commit wrote
-BORDER_STALE = 0x80  # bit 7 set: never a color, so the next commit writes its border
-_SNAPSHOT = BANK_SWAP_STATE_ADDR + 4  # the copied frame's tracker
-BANK_SWAP_STATE_INIT = bytes([CIA2.PORT_A_BANK_0, 0x00, 0x00, BORDER_STALE])
+_SNAPSHOT = BANK_SWAP_STATE_ADDR + 3  # the copied frame's tracker
+BANK_SWAP_STATE_INIT = bytes([CIA2.PORT_A_BANK_0, 0x00, 0x00])
 assert BANK_SWAP_STATE_ADDR + len(BANK_SWAP_STATE_INIT) == _SNAPSHOT
 BANK_SWAP_STATE_LEN = len(BANK_SWAP_STATE_INIT) + MHIRES_FRAME_TRACKER_LEN
 
@@ -711,7 +702,6 @@ def _bank_swap_dispatcher(
     hidden: tuple[tuple[int, int], ...],
     after_flip: tuple[tuple[int, int], ...],
     bg0_off: int | None,
-    border_off: int | None,
     ready_off: int,
     bg1_bg2_off: int | None = None,
     pump: bool,
@@ -727,10 +717,10 @@ def _bank_swap_dispatcher(
 
     * **Commit** the frame the hidden bank holds, and only while the raster
       gate says the beam is outside the picture: write the shared background
-      colors the mode has, flip $DD00 to the
-      hidden bank, write the border if it changed, start the frame's palette
-      copy if it was cued, copy the ``after_flip`` families. Out of the window
-      the frame waits for the next field, and nothing is copied over it.
+      colors the mode has, flip $DD00 to the hidden bank, start the frame's
+      palette copy if it was cued, copy the ``after_flip`` families. Out of
+      the window the frame waits for the next field, and nothing is copied
+      over it.
     * **Copy** a staged frame (ready flag set) into the now-hidden bank: clear
       the ready flag, take the palette cue, snapshot the tracker, copy the
       ``hidden`` families, mark the bank copied. A host that re-arms during
@@ -790,18 +780,6 @@ def _bank_swap_dispatcher(
         if bg1_bg2_off is not None
         else ""
     )
-    border = (
-        f"""
-            LDA ${_SNAPSHOT + border_off:04X}
-            CMP ${BORDER_SHOWN_ADDR:04X}
-            BEQ border_done
-            STA $D020
-            STA ${BORDER_SHOWN_ADDR:04X}
-        border_done:
-        """
-        if border_off is not None
-        else ""
-    )
     commit_families = "".join(
         _family_source(
             f"f{i}",
@@ -858,7 +836,6 @@ def _bank_swap_dispatcher(
             EOR #${CIA2.PORT_A_BANK_0 ^ CIA2.PORT_A_BANK_2:02X}
             STA ${_DISPLAYED_BANK:04X}
             STA ${CIA2.PORT_A:04X}
-            {border}
             {_cue_source(_SNAPSHOT_CUE)}
             {commit_families}
             LDA #$00
@@ -911,12 +888,12 @@ assert VIC_BANK_2.SCREEN == VIC_BANK_0.SCREEN | 0x8000
 
 
 # The last raster line a hires commit may start on. A cued Kawari palette copy
-# starts 44 cycles after the flip and has to beat the picture's first line too,
+# starts 26 cycles after the flip and has to beat the picture's first line too,
 # whose side border would otherwise show the previous frame's color beside the
-# new picture. Under the same worst case as the flip, a commit read on line 40
+# new picture. Under the same worst case as the flip, a commit read on line 41
 # started it on line 51. The worst case is computed from these bytes in
 # tests/test_commit_window.py.
-HIRES_COMMIT_LAST_SAFE_LINE = RASTER_COMMIT_LAST_SAFE_LINE - 2
+HIRES_COMMIT_LAST_SAFE_LINE = RASTER_COMMIT_LAST_SAFE_LINE - 1
 
 
 def _hires_dispatcher(
@@ -934,7 +911,6 @@ def _hires_dispatcher(
         ),
         after_flip=(),
         bg0_off=None,
-        border_off=TRACKER_OFF_BORDER,
         ready_off=TRACKER_OFF_READY_FLAG,
         pump=pump,
         last_line=HIRES_COMMIT_LAST_SAFE_LINE,
@@ -981,7 +957,6 @@ def _mhires_dispatcher(
         ),
         after_flip=((MHIRES_TRACKER_OFF_COLOR_REGS, REU_VIDEO_BITMAP_COLOR_LEN),),
         bg0_off=MHIRES_TRACKER_OFF_BG0,
-        border_off=None,
         ready_off=MHIRES_TRACKER_OFF_READY_FLAG,
         pump=pump,
         last_line=_mhires_last_line(verify=verify),
@@ -1017,7 +992,6 @@ def _dmcm_dispatcher(*, pump: bool, chunk_bytes: int, verify: bool) -> bytes:
         after_flip=((MHIRES_TRACKER_OFF_COLOR_REGS, REU_VIDEO_BITMAP_COLOR_LEN),),
         bg0_off=MHIRES_TRACKER_OFF_BG0,
         bg1_bg2_off=MHIRES_TRACKER_OFF_BG1_BG2,
-        border_off=None,
         ready_off=MHIRES_TRACKER_OFF_READY_FLAG,
         pump=pump,
         last_line=_mhires_last_line(verify=verify) - _DMCM_EARLIER_LINES,
@@ -1908,7 +1882,6 @@ def push_bitmap_via_reu(
     api: C64Backend,
     bitmap_bytes: bytes,
     screen_bytes: bytes,
-    border: int,
     slot: int,
     *,
     screen_b: bytes = b"",
@@ -1921,7 +1894,6 @@ def push_bitmap_via_reu(
 
     ``slot`` is the caller's rotation through REU_VIDEO_SLOTS (see the REU
     staging layout). The destinations are bank 0's; the IRQ re-aims them.
-    ``border`` is the frame's $D020 value, which the IRQ writes as it flips.
     ``screen_b`` is a flicker pair's second screen page.
     ``cue`` is the palette cue byte that rides this frame (`arm_frame`).
 
@@ -1931,7 +1903,7 @@ def push_bitmap_via_reu(
     offset, regs = _stage_bitmap_and_screen(api, bitmap_bytes, screen_bytes, slot, screen_b)
     # Order matches the IRQ handler's layout exactly, and the ready flag is the
     # LAST byte, so the regs are consistent before ready flips.
-    tracker = regs + bytes([border & 0x0F, 0x01])  # border, ready flag
+    tracker = regs + bytes([0x00, 0x01])  # unused, ready flag
     assert len(tracker) == FRAME_TRACKER_LEN
     arm_frame(api, tracker, cue=cue)
 

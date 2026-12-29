@@ -401,7 +401,7 @@ class VideoTransportControls:
         """Red border while a loop is armed.
 
         A poke, not part of the frame: a display mode that pushes $D020
-        (hires, mcm, petscii, blank) replaces it while the loop is still
+        (mcm, petscii, blank) replaces it while the loop is still
         armed, whenever that push sends — on a change of its own value, or
         after a lost write. Clearing it drops that push's cache entry, so a
         mode whose border is not black puts its own back on its next push."""

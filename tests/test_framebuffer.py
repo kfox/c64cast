@@ -118,7 +118,6 @@ class FrameDeliveryTest(unittest.TestCase):
             b"\x55" * SCREEN.BITMAP_BYTES,
             b"\x12" * SCREEN.N_CELLS,
             0,
-            0,
             cue=KAWARI_PALETTE_CUE,
         )
         self.assertEqual(fb.ram[SCREEN.BITMAP], 0x55)

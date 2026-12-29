@@ -492,7 +492,7 @@ class FlickerC64:
             color = bytes([number]) * 1000
             modes_irq.push_mhires_via_reu(link, *parts, color, 0, number, screen_b=page_b)
         else:
-            modes_irq.push_bitmap_via_reu(link, *parts, 0, number, screen_b=page_b)
+            modes_irq.push_bitmap_via_reu(link, *parts, number, screen_b=page_b)
 
     def run_fields(self, count: int):
         """`count` more fields, serving each raster IRQ as it comes."""
