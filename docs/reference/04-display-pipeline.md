@@ -67,8 +67,9 @@ palette colors, so dithering them would fight the assignment.
 
 **7. Sharpening and dithering.** On `mhires` and `dmcm`, `input_smoothing`
 first steadies grain that would flip pixels from one color to the next, then
-`sharpen` crisps the edges. Video uses both by default; see "Motion Smoothing
-and Fades" below. Then the dither: the ordered family adds a position-dependent threshold
+`sharpen` crisps the edges. By default video uses both, except that `mhires`
+is not sharpened on a palette fitted to the source; see "Motion Smoothing and
+Fades" below. Then the dither: the ordered family adds a position-dependent threshold
 offset to every channel, nudging pixels across quantization boundaries. The
 error-diffusion family instead replaces the final per-pixel decision, pushing
 each pixel's error onto its neighbors.
