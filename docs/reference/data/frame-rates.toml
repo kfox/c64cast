@@ -374,7 +374,7 @@ audio = "dac"
 format = "12 kHz"
 fps = [45.5, 57.6]
 recorded = "2026-12-28"
-note = "60 fps clips; a slower clip plays at its own frame rate"
+note = "60 fps clips; a slower clip plays at its own frame rate. Counted as writes to the screen on show, not on the HDMI output"
 
 [[run]]
 platform = "TeensyROM+"
@@ -386,4 +386,4 @@ audio = "dac"
 format = "12 kHz"
 fps = [53, 57.2]
 recorded = "2026-12-28"
-note = "60 fps clips; a slower clip plays at its own frame rate"
+note = "60 fps clips; a slower clip plays at its own frame rate. Counted as writes to the screen on show, not on the HDMI output"
