@@ -340,6 +340,7 @@ _HIRES_ART = [
     "00111100",
 ]
 _MCM_ART = ["0110", "1221", "2332", "2332", "2332", "1221", "0110", "0000"]
+_DMCM_ART = ["0110", "1221", "1231", "2332", "2323", "1332", "0121", "0010"]
 _MHIRES_ART = ["0012", "0123", "1233", "2331", "3312", "3120", "1200", "2000"]
 
 
@@ -390,6 +391,17 @@ _CELL_PANELS: list[tuple[str, str, list[str], dict[str, tuple[int, int, int]], l
         ],
     ),
     (
+        "dmcm",
+        "4 × 8 double-wide pixels — mcm's colors, at every pixel",
+        _DMCM_ART,
+        {"0": c64(0), "1": c64(6), "2": c64(14), "3": c64(3)},
+        [
+            "$0400+n   the character, one of 256 drawn for the frame",
+            "00 → $D021    01 → $D022    10 → $D023    all shared",
+            "11 → $D800+n  the cell's foreground, one of the first 8",
+        ],
+    ),
+    (
         "hires",
         "8 × 8 pixels, one bit each — two colors, held in one byte's nibbles",
         _HIRES_ART,
@@ -417,7 +429,7 @@ CELL_ART = 170.0
 
 
 def fig_cells() -> Image.Image:
-    margin, gutter, row_h = 40, 24, 276
+    margin, gutter, row_h = 40, 24, 290
     height = margin * 2 + row_h * len(_CELL_PANELS) + gutter * (len(_CELL_PANELS) - 1)
     img, d = canvas(height)
 
@@ -451,8 +463,8 @@ _PIPELINE = [
     ("Downscaled to the mode's grid", "display", True),
     ("Colors are shaped", "channel_boost · hue_corrections · auto_fit", True),
     ("A forced palette is applied", "force_palette · force_palette_colors", True),
-    ("Dithering", "dither", True),
-    ("Every pixel matched to the palette", "color_match", True),
+    ("Sharpening and dithering", "input_smoothing · sharpen · dither", True),
+    ("Pixels matched to the palette", "color_match · hardware_palette", True),
     ("Slots allocated, buffers packed", "palette_mode · cell_strategy", True),
     ("Overlays fold in", "[[overlays]]", True),
     ("A fade or a dim is applied", "fade_duration_s", True),
@@ -620,7 +632,7 @@ def _stack(
 
 
 def fig_audio() -> Image.Image:
-    height = 1240
+    height = 1260
     img, d = canvas(height)
 
     left = (60.0, 720.0)
@@ -640,7 +652,7 @@ def fig_audio() -> Image.Image:
 
     for band, title, rate, steps in (
         (left, "4-bit DAC", "12 kHz · 4 bits", _DAC_PATH),
-        (right, "Ultimate Audio sampler", "44.1 kHz · 16 bits", _SAMPLER_PATH),
+        (right, "Ultimate Audio sampler", "up to 44.1 kHz · 16 bits", _SAMPLER_PATH),
     ):
         cx = (band[0] + band[1]) / 2
         arrow(d, (cx, 178), (cx, 236), ACCENT, 3, 13)
@@ -650,10 +662,10 @@ def fig_audio() -> Image.Image:
 
     for band, cost in (
         (left, "Costs the 6510 an interrupt\nper sample, and shares the\nlink with the picture"),
-        (right, "Costs the 6510 nothing at all.\nThe picture keeps the full\nframe rate"),
+        (right, "Costs the 6510 nothing, and\nleaves most of the link\nto the picture"),
     ):
-        box(d, (band[0], 1052, band[1], 1180), fill=PAPER, outline=ACCENT)
-        text(d, ((band[0] + band[1]) / 2, 1116), cost, cost_f, INK, anchor="mm")
+        box(d, (band[0], 1046, band[1], 1206), fill=PAPER, outline=ACCENT)
+        text(d, ((band[0] + band[1]) / 2, 1126), cost, cost_f, INK, anchor="mm")
 
     return finish(img)
 

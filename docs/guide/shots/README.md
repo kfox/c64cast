@@ -93,7 +93,7 @@ the desktop gets in the shot. `--dump` prints the screen as text, which is how
 you find the right moment to stop before spending a render on it.
 
 ```bash
-uv run --with pyte --with pillow python scripts/capture_terminal_figure.py \
+env -u C64CAST_URL uv run --with pyte --with pillow python scripts/capture_terminal_figure.py \
     -o docs/guide/img/fig-1-1-doctor.png --cols 118 --rows 48 --settle 8 \
     --sub '/Users/YOURNAME=/Users/commodore' \
     -- .venv/bin/python -m c64cast --doctor --skip-probe
@@ -101,7 +101,8 @@ uv run --with pyte --with pillow python scripts/capture_terminal_figure.py \
 
 `--skip-probe` matters: a full `--doctor` adds a CONNECTIVITY section carrying
 the machine's IP and hardware identity key, neither of which belongs in a
-published figure. `--sub` swaps the home directory for a neutral one for the
+published figure. Unsetting `C64CAST_URL` keeps the same address out of the log
+line above the report. `--sub` swaps the home directory for a neutral one for the
 same reason.
 
 The wizard is interactive, so it is driven by timed keystrokes — `\r` is

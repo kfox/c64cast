@@ -243,7 +243,7 @@ Every name c64cast answers to — 478 of them — and the pages that discuss eac
 |---|---|
 | `halo` | [`generative` (B)](21-appendix-b-scene-types.md#generative), [Generators (E)](24-appendix-e-generators-effects.md#generators), [`source` (F)](25-appendix-f-live-targets.md#source) |
 | `[hardware]` | [The Extra Layer (1)](02-config-rules.md#the-extra-layer), [Near To What — `hardware.host_palette` (3)](04-display-pipeline.md#near-to-what--hardwarehost_palette), [`hardware` (A)](20-appendix-a-configuration.md#hardware) |
-| `hardware_palette` | [The Nine Display Modes (3)](04-display-pipeline.md#the-nine-display-modes), [Choosing the Sixteen — `hardware_palette` (3)](04-display-pipeline.md#choosing-the-sixteen--hardware_palette), [What Each Firmware Can Do (5)](06-under-the-hood.md#what-each-firmware-can-do) |
+| `hardware_palette` | [From Frame to Screen (3)](04-display-pipeline.md#from-frame-to-screen), [The Nine Display Modes (3)](04-display-pipeline.md#the-nine-display-modes), [Choosing the Sixteen — `hardware_palette` (3)](04-display-pipeline.md#choosing-the-sixteen--hardware_palette) |
 | `hardware_palette_shots` | [`color` (A)](20-appendix-a-configuration.md#color) |
 | `hdmi_scan_resolution` | [Tempo, Pitch, and the Machine's Standard (4)](05-sound-and-music.md#tempo-pitch-and-the-machines-standard), [`ultimate64` (A)](20-appendix-a-configuration.md#ultimate64) |
 | `--heartbeat` | [Debug (G)](26-appendix-g-cli-flags.md#debug) |
@@ -276,7 +276,7 @@ Every name c64cast answers to — 478 of them — and the pages that discuss eac
 |---|---|
 | `image_duration_s` | [`slideshow` (2)](03-vocabulary.md#slideshow), [`slideshow` (B)](21-appendix-b-scene-types.md#slideshow) |
 | `--init` | [Editor Autocomplete (1)](02-config-rules.md#editor-autocomplete), [Introspection (G)](26-appendix-g-cli-flags.md#introspection), [The Extras (I)](28-appendix-i-extras.md#the-extras) |
-| `input_smoothing` | [`input_smoothing` (3)](04-display-pipeline.md#input_smoothing), [`color` (A)](20-appendix-a-configuration.md#color) |
+| `input_smoothing` | [From Frame to Screen (3)](04-display-pipeline.md#from-frame-to-screen), [`input_smoothing` (3)](04-display-pipeline.md#input_smoothing), [`color` (A)](20-appendix-a-configuration.md#color) |
 | `input_source` | [`launcher` (2)](03-vocabulary.md#launcher), [`launcher` (B)](21-appendix-b-scene-types.md#launcher) |
 | `--install-char-rom` | [Introspection (G)](26-appendix-g-cli-flags.md#introspection) |
 | `intensity` (effect) | [`effect` (F)](25-appendix-f-live-targets.md#effect) |
@@ -509,7 +509,7 @@ Every name c64cast answers to — 478 of them — and the pages that discuss eac
 | `setup_progress_bar` | [`video` (A)](20-appendix-a-configuration.md#video) |
 | `setup_wizard` | [`web` (A)](20-appendix-a-configuration.md#web) |
 | `shape` (source) | [`source` (F)](25-appendix-f-live-targets.md#source) |
-| `sharpen` | [`sharpen` (3)](04-display-pipeline.md#sharpen), [`color` (A)](20-appendix-a-configuration.md#color) |
+| `sharpen` | [From Frame to Screen (3)](04-display-pipeline.md#from-frame-to-screen), [`sharpen` (3)](04-display-pipeline.md#sharpen), [`color` (A)](20-appendix-a-configuration.md#color) |
 | `show_date` | [`clock` (C)](22-appendix-c-overlays.md#clock) |
 | `show_dropped` | [`obs_status` (C)](22-appendix-c-overlays.md#obs_status) |
 | `--sid-model` | [Machine Settings (1)](02-config-rules.md#machine-settings), [Writing It With `--save-settings` (1)](02-config-rules.md#writing-it-with---save-settings), [Connection (G)](26-appendix-g-cli-flags.md#connection) |

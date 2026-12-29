@@ -23,7 +23,7 @@ get is the single most audible choice in the program.
 |---|---|---|
 | Where it plays | The SID's `$D418` volume register | An FPGA PCM channel, off the bus |
 | Resolution | 4 bits, or ≈6–7 effective with a companding curve | 8 or 16 bits |
-| Rate | 12 kHz by default (10 kHz for bitmap scenes on a TeensyROM+ that locks its DMA slices) | 44.1 kHz by default |
+| Rate | 12 kHz by default (10 kHz for bitmap scenes on a TeensyROM+ that locks its DMA slices) | 44.1 kHz by default on an Ultimate 64, 22.05 kHz or 16 kHz on an Ultimate II+ |
 | Costs the 6510 | An interrupt per sample | Nothing at all |
 | Available on | Everything | The Ultimate 64 / Ultimate II+ |
 

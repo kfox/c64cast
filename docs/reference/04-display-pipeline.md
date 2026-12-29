@@ -65,14 +65,19 @@ palette fitted to the source
 table, and it short-circuits the next stage: those pixels are already exact
 palette colors, so dithering them would fight the assignment.
 
-**7. Dithering.** The ordered family adds a position-dependent threshold
+**7. Sharpening and dithering.** On `mhires` and `dmcm`, `input_smoothing`
+first steadies grain that would flip pixels from one color to the next, then
+`sharpen` crisps the edges. Video uses both by default; see "Motion Smoothing
+and Fades" below. Then the dither: the ordered family adds a position-dependent threshold
 offset to every channel, nudging pixels across quantization boundaries. The
 error-diffusion family instead replaces the final per-pixel decision, pushing
 each pixel's error onto its neighbors.
 
 **8. Every pixel is matched to the palette,** in weighted BGR or in CIE-Lab,
 with the shaping biases folded into the distance. *Which* sixteen colors it is
-matched against depends on the machine — see "Near To What" below.
+matched against depends on the machine — see "Near To What" below — and on
+`hardware_palette`, which can replace the machine's own colors with ones
+fitted to the source.
 
 **9. The mode allocates its color slots and packs its buffers** — which is
 the part that differs per mode, and the subject of the next two sections.
@@ -232,7 +237,7 @@ slots are filled:
 background color stops wasting a slot on it, and a corner of the frame stops
 being forced into a palette chosen for the subject in the middle.
 
-![Figure 3-2. One hardware cell in each of the four modes that draw a picture, with the bytes that color it and where they live.](img/fig-3-2-cells.png)
+![Figure 3-2. One hardware cell in each of the five VIC-II cell layouts, with the bytes that color it and where they live.](img/fig-3-2-cells.png)
 
 ## Quantizing a Cell
 
