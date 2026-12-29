@@ -1884,6 +1884,8 @@ class WaveformScene(VoiceScopeRenderer, Scene):
             seconds=batch_s,
         )
         self._ticks_done += batch.passes
+        if self.api.profile.supports_read:
+            self._host_emu.follow_machine_rolls(self.api.read_memory, self._reg_poll_hz)
         backlog = target - self._ticks_done
         if batch.overran or (
             batch.passes < n

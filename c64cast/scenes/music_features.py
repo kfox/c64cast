@@ -21,6 +21,7 @@ import logging
 import math
 import threading
 import time
+from collections.abc import Callable
 
 from c64cast._pollthread import PollThread
 from c64cast.hw.c64 import SID, cpu_clock
@@ -73,17 +74,21 @@ class SidFeatureStream:
         reg_poll_hz: float | None = None,
         vsync_play_hz: float | None = None,
         started_at: float | None = None,
+        read_memory: Callable[[int, int, float], bytes | None] | None = None,
     ) -> None:
         """`vsync_play_hz` is the rate the machine calls a vsync-timed PLAY at,
         and `started_at` the `time.time()` its first note sounded: what the chip
         does, where the caller knows it. Without them the stream assumes the
-        nominal frame rate of `system` and a start at `start()`."""
+        nominal frame rate of `system` and a start at `start()`. `read_memory`
+        reads the machine playing the tune, for
+        SidHostEmu.follow_machine_rolls."""
         self._sid_bytes = sid_bytes
         self._song = song
         self._system = system
         self._clock = cpu_clock(system)
         self._video_hz = vsync_play_hz or (50.0 if system.upper() == "PAL" else 60.0)
         self._started_at = started_at
+        self._read_memory = read_memory
         self._user_reg_poll_hz = reg_poll_hz
 
         self._lock = threading.Lock()
@@ -245,6 +250,8 @@ class SidFeatureStream:
             seconds=batch_s,
         )
         self._ticks_done += batch.passes
+        if self._read_memory is not None:
+            emu.follow_machine_rolls(self._read_memory, self._reg_poll_hz)
         backlog = target - self._ticks_done
         if batch.overran or (
             batch.passes < n

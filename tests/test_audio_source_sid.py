@@ -7,6 +7,7 @@ from __future__ import annotations
 import os
 import tempfile
 import unittest
+from dataclasses import replace
 from typing import cast
 from unittest.mock import patch
 
@@ -403,6 +404,18 @@ class SidFileAudioSourceTest(unittest.TestCase):
         assert stream is not None
         self.assertAlmostEqual(stream._reg_poll_hz, 50.12)
         self.assertEqual(stream._sid_start_time, 1234.5)
+
+    def test_the_feature_stream_reads_the_machine_only_where_it_can(self):
+        for readable in (True, False):
+            with self.subTest(supports_read=readable):
+                api = FakeAPI()
+                api.profile = replace(api.profile, supports_read=readable)
+                src = self._src(self._write(make_psid()), api=api)
+                with patch.object(music_features.PollThread, "start"):
+                    src.setup()
+                self.addCleanup(src.teardown)
+                assert src._features is not None
+                self.assertEqual(src._features._read_memory, api.read_memory if readable else None)
 
     def test_reactive_false_skips_feature_stream(self):
         path = self._write(make_psid())

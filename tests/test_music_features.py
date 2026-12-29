@@ -175,6 +175,21 @@ class CatchupBoundTest(unittest.TestCase):
         self.assertEqual(s._ticks_done, 2)
         self.assertIn("can't keep up", "\n".join(logs.output))
 
+    def test_the_batch_is_followed_by_a_look_at_what_the_machine_rolled(self):
+        read = MagicMock()
+        s = SidFeatureStream(self.sid, song=0, system="NTSC", read_memory=read)
+        s._prepare()
+        s._host_emu = MagicMock()
+        s._host_emu.regs.return_value = _regs(gate=False)
+        s._host_emu.retriggers.return_value = (False, False, False)
+        s._sid_start_time = 1000.0
+        with (
+            patch.object(music_features, "time", FrozenClock(1000.0 + 2 / 60.0)),
+            patch.object(sid_host_emu, "time", FrozenClock(0.0, "monotonic")),
+        ):
+            s._poll_loop()
+        s._host_emu.follow_machine_rolls.assert_called_once_with(read, s._reg_poll_hz)
+
     def test_the_late_start_of_a_multispeed_tune_is_not_reported_as_lag(self):
         # The stream starts a third of a second behind the chip. 13 passes of a
         # 208 Hz tune a wakeup clear that in 40 ms.
