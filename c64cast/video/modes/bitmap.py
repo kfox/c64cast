@@ -417,7 +417,7 @@ class BitmapDisplayMode(DisplayMode):
 
     def apply_fade(self, buffers: BitmapComposeBuffers) -> BitmapComposeBuffers:
         """Hires per-cell colors are packed into the screen byte (hi nibble =
-        fg, lo nibble = bg) plus the global bg/border scalar; the bitmap is a
+        fg, lo nibble = bg) plus the global bg scalar; the bitmap is a
         per-pixel fg/bg selector, so it's left untouched. Dim both nibbles and
         the bg. MultiHires overrides to also dim its per-cell color RAM (c3)."""
         out: BitmapComposeBuffers = dict(buffers)  # type: ignore[assignment]

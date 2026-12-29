@@ -42,7 +42,6 @@ from c64cast.hw.backend import (
 )
 from c64cast.video.modes import (
     BlankDisplayMode,
-    HiresDisplayMode,
     MCMDisplayMode,
     MultiHiresDisplayMode,
     PETSCIIDisplayMode,
@@ -791,9 +790,6 @@ class DisplayModeColorRegistersTest(unittest.TestCase):
 
     def test_mcm(self):
         self._check(MCMDisplayMode(), 0xD020)
-
-    def test_hires(self):
-        self._check(HiresDisplayMode(), 0xD020)
 
     def test_mhires(self):
         self._check(MultiHiresDisplayMode(), 0xD021)

@@ -81,7 +81,6 @@ from c64cast.video.modes_irq import (
     REU_VIDEO_SLOT_STRIDE,
     REU_VIDEO_SLOTS,
     TRACKER_OFF_BITMAP_REGS,
-    TRACKER_OFF_BORDER,
     TRACKER_OFF_READY_FLAG,
     TRACKER_OFF_SCREEN_REGS,
     bank_swap_irq_handler,
@@ -557,7 +556,6 @@ class ReuHiresTrackerLayoutTest(unittest.TestCase):
         # sides together — but the ready flag has to stay the blob's last byte.
         self.assertEqual(TRACKER_OFF_BITMAP_REGS, 0)
         self.assertEqual(TRACKER_OFF_SCREEN_REGS, 7)
-        self.assertEqual(TRACKER_OFF_BORDER, 14)
         self.assertEqual(TRACKER_OFF_READY_FLAG, 15)
         self.assertEqual(FRAME_TRACKER_LEN, 16)
 

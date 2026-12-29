@@ -597,11 +597,10 @@ statement about the light one machine emits, not about "the C64 palette" in
 the abstract, so the table is rebuilt whenever the palette changes. Arming
 also pins `color_match` to `perceptual` and `cell_strategy` to `error-min`,
 because a blended color sits deliberately between two solids and only that
-distance space and that search find the better fit for a cell. The border
-cannot join in — `$D020` is a single register the field IRQ does not manage,
-so it holds the field-A color throughout — and the effect does not survive a
-30 fps capture: c64cast's own `[preview]` window and `[recording]` reconstruct
-the fused color arithmetically, but a camera records the flicker.
+distance space and that search find the better fit for a cell. The effect does
+not survive a 30 fps capture: c64cast's own `[preview]` window and
+`[recording]` reconstruct the fused color arithmetically, but a camera records
+the flicker.
 
 ### Fades
 
