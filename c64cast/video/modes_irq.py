@@ -889,10 +889,9 @@ assert VIC_BANK_2.SCREEN == VIC_BANK_0.SCREEN | 0x8000
 
 # The last raster line a hires commit may start on. A cued Kawari palette copy
 # starts 26 cycles after the flip and has to beat the picture's first line too,
-# whose side border would otherwise show the previous frame's color beside the
-# new picture. Under the same worst case as the flip, a commit read on line 41
-# started it on line 51. The worst case is computed from these bytes in
-# tests/test_commit_window.py.
+# which would otherwise show the new picture in the previous palette. Under the
+# same worst case as the flip, a commit read on line 41 started it on line 51.
+# The worst case is computed from these bytes in tests/test_commit_window.py.
 HIRES_COMMIT_LAST_SAFE_LINE = RASTER_COMMIT_LAST_SAFE_LINE - 1
 
 

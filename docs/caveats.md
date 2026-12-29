@@ -1291,7 +1291,7 @@ The Phase 3 record-armed red border (`VideoTransportControls.set_record_border`
 in [video_transport.py](../c64cast/scenes/video_transport.py)) writes `$00`
 when the loop leaves the armed state, then drops the mode's `$D020` cache
 entry, so a mode whose border is not black puts its own back on its next push.
-A mode that pushes `$D020` (hires, mcm, petscii, blank) replaces the red while
+A mode that pushes `$D020` (mcm, petscii, blank) replaces the red while
 the loop is still armed whenever that push sends.
 
 ## `backgrounds.py` constants are screen codes, not PETSCII

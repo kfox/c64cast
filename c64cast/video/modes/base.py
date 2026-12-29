@@ -101,7 +101,7 @@ class DMCMComposeBuffers(TypedDict):
 class BitmapComposeBuffers(TypedDict):
     """The buffers a bitmap display's ``compose()`` produces and ``push()``
     consumes. ``bitmap`` is the 8000-byte VIC bitmap, ``screen`` the 1000-byte
-    screen matrix (per-cell color nibbles), ``bg`` the global bg0/border
+    screen matrix (per-cell color nibbles), ``bg`` the global bg0
     palette index, ``text`` the glyph-folding surface overlays paint into.
     Overlay text is folded into ``bitmap``/``screen`` before push (so it rides
     the same host-DMA or REU bank-swap path as the frame)."""
