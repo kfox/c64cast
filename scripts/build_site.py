@@ -791,7 +791,7 @@ def render_book_index(site: Site, book: Book) -> str:
     for chapter in book.chapters:
         target = SiteLinks.relative(book.page_url(chapter.path), url)
         eyebrow = (
-            f'<span class="num">{esc(chapter_label(chapter))}</span>' if chapter.number else ""
+            f'<span class="num">{esc(chapter_label(chapter))}</span> ' if chapter.number else ""
         )
         sections = "".join(
             f'<li><a href="{attr(target)}#{attr(ref.slug)}">{title}</a></li>'
