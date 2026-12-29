@@ -118,6 +118,9 @@ _PERMALINK_RE = re.compile(r'<a class="anchor".*?</a>', re.S)
 _SECTION_RE = re.compile(r'<h([2-6]) id="([^"]*)">(.*?)</h\1>', re.S)
 
 _TAG_RE = re.compile(r"<[^>]+>")
+_BREAK_RE = re.compile(
+    r"</?(?:aside|blockquote|br|dd|div|dt|figcaption|figure|h[1-6]|li|ol|p|pre|t[dhr]|ul)\b[^>]*>"
+)
 
 
 def strip_tags(markup: str) -> str:
@@ -126,7 +129,7 @@ def strip_tags(markup: str) -> str:
 
 
 def plain_text(markup: str) -> str:
-    return re.sub(r"\s+", " ", strip_tags(markup)).strip()
+    return re.sub(r"\s+", " ", strip_tags(_BREAK_RE.sub(" ", markup))).strip()
 
 
 def esc(text: str) -> str:

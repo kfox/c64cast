@@ -34,6 +34,20 @@ test("rank: a quoted phrase finds unquoted text, and only the words together", (
   assert.deepEqual(rank([apart, phrase], parseTerms('"frame rate"')), [phrase]);
 });
 
+test("rank: a curly apostrophe and a straight one find each other", () => {
+  const straight = entry("The Sampler's Clock", "", { url: "a.html#s" });
+  const curly = entry("Fades", "slow", { url: "b.html#f", page: "User’s Guide" });
+  assert.deepEqual(rank([straight, curly], parseTerms("sampler’s")), [straight]);
+  assert.deepEqual(rank([straight, curly], parseTerms("user's")), [curly]);
+  assert.equal(mark("User’s Guide", parseTerms("user's")), "<mark>User’s</mark> Guide");
+});
+
+test("rank: a term typed twice still finds a page whose terms are scattered", () => {
+  const lead = entry("Page", "mhires", { url: "a.html" });
+  const two = entry("Two", "sampler", { url: "a.html#2", page: "Page" });
+  assert.deepEqual(rank([lead, two], parseTerms("mhires mhires sampler")), [lead]);
+});
+
 test("rank: a section matches a term that only its page's title holds, below a direct hit", () => {
   const onPage = entry("Fades", "slow", { url: "a.html#f", page: "Display Pipeline" });
   const direct = entry("Pipeline", "stages", { url: "b.html#p", page: "Other" });
@@ -171,6 +185,12 @@ function loadWiredSearch() {
     escape() {
       input.fire("keydown", { key: "Escape" });
     },
+    enter() {
+      results.querySelectorAll = () => [{ href: "#bus" }];
+      globalThis.window = { location: {} };
+      input.fire("keydown", { key: "Enter" });
+      return globalThis.window.location.href;
+    },
     clickResult() {
       clickPage({ target: { closest: () => ({}) } });
     },
@@ -179,6 +199,7 @@ function loadWiredSearch() {
     },
     cleanup() {
       delete globalThis.document;
+      delete globalThis.window;
       delete globalThis.fetch;
     },
   };
@@ -233,6 +254,19 @@ test("search(): choosing a result closes the list, which a link within the same 
     await flush();
     assert.equal(page.results.hidden, false);
     page.clickResult();
+    assert.equal(page.results.hidden, true);
+  } finally {
+    page.cleanup();
+  }
+});
+
+test("search(): Enter opens the first result and closes the list", async () => {
+  const page = loadWiredSearch();
+  try {
+    page.type("bus");
+    page.deliverIndex([{ url: "guide/x.html#bus", title: "Bus", page: "X", text: "bus info" }]);
+    await flush();
+    assert.equal(page.enter(), "#bus");
     assert.equal(page.results.hidden, true);
   } finally {
     page.cleanup();

@@ -11,11 +11,16 @@
   const TEXT_WEIGHT_DECAY = 20; // chars per point of falloff
   const TEXT_WEIGHT_FLOOR = 1;
 
+  // Phones type curly quotes, and the book titles hold them where the prose has
+  // straight ones. One character for one, so offsets into the text still hold.
+  function fold(text) {
+    return text.toLowerCase().replace(/[‘’]/g, "'").replace(/[“”„]/g, '"');
+  }
+
   // A quote still waiting for its partner takes the rest of the query, so the
-  // results do not jump when the closing one is typed. Phones type curly quotes.
+  // results do not jump when the closing one is typed.
   function parseTerms(query) {
-    const plain = query.toLowerCase().replace(/[“”„]/g, '"');
-    return [...plain.matchAll(/"([^"]*)"?|[^\s"]+/g)]
+    return [...fold(query).matchAll(/"([^"]*)"?|[^\s"]+/g)]
       .map((m) => (m[1] ?? m[0]).trim().replace(/\s+/g, " "))
       .filter(Boolean);
   }
@@ -38,9 +43,9 @@
   function prepare(entry) {
     return {
       ...entry,
-      titleLower: entry.title.toLowerCase(),
-      pageLower: (entry.page || "").toLowerCase(),
-      textLower: entry.text.toLowerCase(),
+      titleLower: fold(entry.title),
+      pageLower: fold(entry.page || ""),
+      textLower: fold(entry.text),
     };
   }
 
@@ -93,7 +98,7 @@
   // string lets a later term match characters inside a `<mark>` an earlier one
   // inserted (the "ark" in "market").
   function mark(text, terms) {
-    const lower = text.toLowerCase();
+    const lower = fold(text);
     const ranges = [];
     for (const term of terms) {
       if (!term) continue;

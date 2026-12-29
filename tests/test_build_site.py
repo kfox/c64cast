@@ -284,6 +284,12 @@ class SearchIndexTest(unittest.TestCase):
         self.assertTrue(entry["text"].startswith("What the budget above"), entry["text"][:60])
         self.assertNotIn("What the budget above", self.by_url[page]["text"])
 
+    def test_words_in_neighboring_blocks_stay_apart(self) -> None:
+        text = self.by_url["guide/04-setting-up.html"]["text"]
+        self.assertTrue(text.startswith("Chapter 1 Setting Up This chapter"), text[:60])
+        self.assertEqual("one two three", bs.plain_text("<li>one</li><li>two<br>three</li>"))
+        self.assertEqual("mhires.", bs.plain_text("<p><code>mhires</code>.</p>"))
+
     def test_an_entry_has_a_real_title_and_body_text(self) -> None:
         for url, entry in self.by_url.items():
             with self.subTest(url=url):
