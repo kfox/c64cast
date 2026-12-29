@@ -451,6 +451,13 @@ class EmitterTest(unittest.TestCase):
         out = self.convert("- a\n  - b\n- c\n")
         self.assertEqual("<ul>\n<li>a\n<ul>\n<li>b\n</li></ul>\n</li>\n<li>c\n</li></ul>", out)
 
+    def test_markup_wrapped_across_lines_of_a_list_item_is_converted(self) -> None:
+        out = self.convert(
+            "- see [measured\n  rates](https://example.com) and **bold\n  text**\n- two"
+        )
+        self.assertIn(">measured rates</a> and <strong>bold text</strong>", out)
+        self.assertEqual(2, out.count("<li>"))
+
     def test_an_ordered_list_is_an_ol(self) -> None:
         self.assertEqual(
             "<ol>\n<li>one\n</li>\n<li>two\n</li></ol>", self.convert("1. one\n2. two\n")

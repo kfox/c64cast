@@ -535,10 +535,6 @@ class HtmlEmitter(Emitter):
         out: list[str] = []
         stack: list[tuple[int, str]] = []  # (indent width, tag)
         for item in items:
-            if item.continuation:
-                # A wrapped line of the item above, not an item of its own.
-                out.append(" " + item.text)
-                continue
             width = len(item.indent.expandtabs(4))
             tag = "ol" if item.ordered else "ul"
             while stack and width < stack[-1][0]:
