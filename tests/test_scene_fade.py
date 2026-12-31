@@ -371,6 +371,21 @@ class PlaylistFadeOutTest(unittest.TestCase):
         self.assertEqual(s.display_mode.repush_calls, [0.0])
         self.assertTrue(s.display_mode.ends_black)
 
+    def test_a_lap_that_cannot_start_leaves_the_last_laps_picture_alone(self):
+        s = _FakeScene()
+        s.teardown = lambda: None
+        s.setup = mock.Mock(side_effect=ValueError("the file is gone"))
+        pl = _playlist(s)
+        pl.api = FakeAPI()
+        with quiet_logging():
+            pl.fades.fade_out(s)
+            pl.safe_teardown(s)
+            s.display_mode.repush_calls.clear()
+            pl.safe_setup(s)
+            self.assertTrue(pl.setup_failed(s))
+            pl.fades.fade_out(s)
+        self.assertEqual(s.display_mode.repush_calls, [])
+
     def test_with_fades_off_a_scene_ends_on_a_cut_to_black(self):
         s = _FakeScene()
         pl = _playlist(s)

@@ -69,8 +69,8 @@ class SceneFades:
     Fade-in overlaps the opening live frames (the display mode's fade_alpha
     ramps 0→1 as frames render); fade-out freezes the last composed frame
     and dims it to black before teardown on a NORMAL end. A CTRL skip
-    cancels both (see the skip branch in Playlist.run_one_frame and the
-    ended_via_skip guard in fade_out)."""
+    cancels the fade-in and cuts to black without the dimming (see
+    Playlist._apply_skip and the ended_via_skip check in _dim)."""
 
     def __init__(self, playlist: Playlist, *, duration_s: float) -> None:
         self._pl = playlist
@@ -131,6 +131,14 @@ class SceneFades:
         dm = getattr(scene, "display_mode", None)
         if dm is not None:
             dm.fade_alpha = 1.0
+
+    def forget_picture(self, scene: Scene) -> None:
+        """Drop the last composed frame of a scene that was torn down. Its next
+        setup can fail, and ending it then would push that frame through a mode
+        that is not set up."""
+        dm = self.fade_mode(scene)
+        if dm is not None:
+            dm.last_buffers = None
 
     def fade_out(self, scene: Scene) -> None:
         """Freeze the scene's last composed frame, dim it to black over the
