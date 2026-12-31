@@ -133,36 +133,37 @@ class SceneFades:
             dm.fade_alpha = 1.0
 
     def fade_out(self, scene: Scene) -> None:
-        """Freeze the scene's last composed frame and dim it to black over the
-        fade window, then leave the mode at full brightness for the next scene.
-        Aborts immediately on a CTRL skip (consuming the event so it doesn't
-        also skip the next scene), a stop request (which cuts to black), or a
-        dead link (a `LinkError`, which goes to the playlist's outage log).
-        No-op when fades are off, the scene ended via skip, the mode can't
-        compose, or nothing was rendered yet."""
-        pl = self._pl
-        if self.ended_via_skip:
-            return
+        """Freeze the scene's last composed frame, dim it to black over the
+        fade window, and leave the mode at full brightness for the next scene.
+        With fades off, on a CTRL skip, or on a stop request, the picture cuts
+        to black instead. No-op when the mode can't compose or nothing was
+        rendered yet."""
         dm = self.fade_mode(scene)
         if dm is None or dm.last_buffers is None:
             return
+        if self._dim(scene, dm):
+            self.cut_to_black(scene)
+        dm.fade_alpha = 1.0
+
+    def _dim(self, scene: Scene, dm: DisplayMode) -> bool:
+        """Push the fade-out's frames short of black. False when a push failed.
+        A CTRL skip ends the dimming and is consumed, so it doesn't also skip
+        the next scene. A `LinkError` goes to the playlist's outage log."""
+        pl = self._pl
+        if self.ended_via_skip:
+            return True
         n = self.fade_frames(scene)
-        if n <= 0:
-            return
         frame_time = pl.frame_time_for(scene)
-        for i in range(1, n + 1):
+        for i in range(1, n):
             if pl.stop_event.is_set():
-                self.cut_to_black(scene)
-                break
+                return True
             if pl.skip_event.is_set():
-                pl.skip_event.clear()  # satisfied by ending the fade early
-                break
+                pl.skip_event.clear()
+                return True
             push_start = pl.link_outage.now()
             try:
                 dm.repush_faded(pl.api, 1.0 - i / n)
             except LinkError as e:
-                # A dead link, not a defect: reported through the playlist's
-                # throttled outage log rather than as a traceback per scene end.
                 pl.link_outage.failed(
                     f"fade-out of {scene.name!r}",
                     e,
@@ -170,19 +171,17 @@ class SceneFades:
                     started=push_start,
                     frame_time=frame_time,
                 )
-                break
+                return False
             except Exception:
                 pl.log.exception("fade-out push failed on %r — ending fade", scene.name)
-                break
+                return False
             pl.stop_event.wait(timeout=frame_time)
-        else:
-            dm.ends_black = True
-        dm.fade_alpha = 1.0
+        return True
 
     def cut_to_black(self, scene: Scene) -> None:
-        """Black out the scene's picture in one frame, for a run that stops
-        with it on screen: the end of the run puts the machine's palette back
-        and resets, and either one would change what is still showing."""
+        """Black out the scene's picture in one frame. What follows a scene
+        puts the machine's palette back, sets up another scene or resets, and
+        each would change a picture that is still showing."""
         dm = self.fade_mode(scene)
         if dm is None or dm.last_buffers is None:
             return

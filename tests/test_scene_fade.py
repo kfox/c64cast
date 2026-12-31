@@ -363,12 +363,21 @@ class PlaylistFadeOutTest(unittest.TestCase):
         self.assertEqual(torn_down, [True])
         self.assertFalse(s.display_mode.ends_black)
 
-    def test_skip_before_fade_out_suppresses_it(self):
+    def test_a_skipped_scene_cuts_to_black_without_dimming(self):
         s = _FakeScene()
         pl = _playlist(s)
         pl.fades.ended_via_skip = True
         pl.fades.fade_out(s)
-        self.assertEqual(s.display_mode.repush_calls, [])
+        self.assertEqual(s.display_mode.repush_calls, [0.0])
+        self.assertTrue(s.display_mode.ends_black)
+
+    def test_with_fades_off_a_scene_ends_on_a_cut_to_black(self):
+        s = _FakeScene()
+        pl = _playlist(s)
+        pl.fades.duration_s = 0.0
+        pl.fades.fade_out(s)
+        self.assertEqual(s.display_mode.repush_calls, [0.0])
+        self.assertTrue(s.display_mode.ends_black)
 
     def test_skip_during_fade_out_aborts_and_consumes_event(self):
         s = _FakeScene()
@@ -384,7 +393,8 @@ class PlaylistFadeOutTest(unittest.TestCase):
 
         s.display_mode.repush_faded = spy
         pl.fades.fade_out(s)
-        self.assertEqual(len(s.display_mode.repush_calls), 2)
+        self.assertEqual(len(s.display_mode.repush_calls), 3)
+        self.assertEqual(s.display_mode.repush_calls[-1], 0.0)
         self.assertFalse(pl.skip_event.is_set(), "skip must be consumed by the aborted fade")
 
     def test_a_dead_link_ends_the_fade_through_the_outage_log(self):

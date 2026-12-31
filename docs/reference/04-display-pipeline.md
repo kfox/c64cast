@@ -617,8 +617,8 @@ the flicker.
 
 `[playlist].fade_duration_s` fades a scene up from black on entry and down to
 black on a normal end, across every mode that composes buffers. Set it to 0
-for hard cuts. A CTRL skip aborts a fade in progress, because a skip means
-now.
+for hard cuts through black. A CTRL skip cuts to black at once, because a
+skip means now.
 
 The Commodore has no brightness register and its sixteen palette entries are
 not ordered by luminance, so a fade cannot be an arithmetic dim. It is a
