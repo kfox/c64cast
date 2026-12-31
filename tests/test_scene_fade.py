@@ -333,6 +333,23 @@ class PlaylistFadeOutTest(unittest.TestCase):
             pl.run()
         self.assertEqual(at_teardown, [([0.0], True)])
 
+    def test_a_stop_during_the_fade_out_cuts_the_picture_to_black(self):
+        s = _FakeScene()
+        pl = _playlist(s)
+        real = s.display_mode.repush_faded
+
+        def stop_on_the_second_push(api, alpha):
+            real(api, alpha)
+            if len(s.display_mode.repush_calls) == 2:
+                pl.stop_event.set()
+
+        s.display_mode.repush_faded = stop_on_the_second_push
+        pl.fades.fade_out(s)
+        self.assertEqual(len(s.display_mode.repush_calls), 3)
+        self.assertEqual(s.display_mode.repush_calls[-1], 0.0)
+        self.assertTrue(s.display_mode.ends_black)
+        self.assertEqual(s.display_mode.fade_alpha, 1.0)
+
     def test_a_stop_over_a_dead_link_still_tears_the_scene_down(self):
         s = _FakeScene()
         torn_down = []

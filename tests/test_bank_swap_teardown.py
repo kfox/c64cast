@@ -271,12 +271,14 @@ class NeverSetUpModeTest(unittest.TestCase):
                 self.assertEqual(_writes(api), before, "a second teardown unhooks nothing")
 
     def test_a_picture_that_ended_black_is_blanked_before_bank_0_comes_up(self):
-        blanked = ["D800", "0400", "2000"]
         for ends_black in (True, False):
             for mode in _hooking_modes():
                 with self.subTest(
                     mode=type(mode).__name__, reu=mode.use_reu_staged, ends_black=ends_black
                 ):
+                    blanked = ["D800", "0400", "2000"]
+                    if mode._blend_table is not None:
+                        blanked.append("0C00")
                     api = _LossyAPI({})
                     with mock.patch.object(modes_irq, "time"):
                         mode.setup(cast(Ultimate64API, api))

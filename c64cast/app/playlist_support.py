@@ -136,10 +136,10 @@ class SceneFades:
         """Freeze the scene's last composed frame and dim it to black over the
         fade window, then leave the mode at full brightness for the next scene.
         Aborts immediately on a CTRL skip (consuming the event so it doesn't
-        also skip the next scene), a stop request, or a dead link (a
-        `LinkError`, which goes to the playlist's outage log). No-op when
-        fades are off, the scene ended via skip, the mode can't compose, or
-        nothing was rendered yet."""
+        also skip the next scene), a stop request (which cuts to black), or a
+        dead link (a `LinkError`, which goes to the playlist's outage log).
+        No-op when fades are off, the scene ended via skip, the mode can't
+        compose, or nothing was rendered yet."""
         pl = self._pl
         if self.ended_via_skip:
             return
@@ -152,6 +152,7 @@ class SceneFades:
         frame_time = pl.frame_time_for(scene)
         for i in range(1, n + 1):
             if pl.stop_event.is_set():
+                self.cut_to_black(scene)
                 break
             if pl.skip_event.is_set():
                 pl.skip_event.clear()  # satisfied by ending the fade early

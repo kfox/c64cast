@@ -993,7 +993,11 @@ class SlideshowPushTest(unittest.TestCase):
             "c64cast.scenes.scenes._render_with_overlays",
             side_effect=lambda *_, **__: alphas.append(self.mode.fade_alpha),
         ):
-            self._next_slide()
+            self.scene.process_frame(
+                self.scene._image_start
+                + self.scene.image_duration_s
+                + self.scene.fade_duration_s / 2
+            )
         self.assertEqual(alphas, [1.0])
 
     def _on_a_kawari(self):
@@ -1039,6 +1043,25 @@ class SlideshowPushTest(unittest.TestCase):
         self.assertIsNone(self.scene._slide_pusher)
         self.assertEqual(self.control.load.call_count, 1)
         self.assertEqual(self.control.show.call_count, 3)
+
+    def test_the_slide_whose_colors_do_not_load_fades_in_without_a_flash(self):
+        self._on_a_kawari()
+        self.control.load.return_value = False
+        self.mode.fade_alpha = 1.0
+        self.scene.fade_duration_s = 0.4
+        self.scene.setup()
+        self.addCleanup(self.scene.teardown)
+        alphas = []
+        with (
+            mock.patch(
+                "c64cast.scenes.scenes._render_with_overlays",
+                side_effect=lambda *_, **__: alphas.append(self.mode.fade_alpha),
+            ),
+            mock.patch("c64cast.scenes.scenes.SLIDE_PALETTE_WAIT_S", 0.2),
+        ):
+            self._next_slide()
+            self.scene.process_frame(self.scene._image_start + 0.1)
+        self.assertEqual([round(a, 2) for a in alphas], [0.0, 0.25])
 
     def test_loading_a_slides_colors_does_not_use_up_its_time(self):
         self._on_a_kawari()

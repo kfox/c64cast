@@ -1960,6 +1960,13 @@ class PlaylistUserDimTest(unittest.TestCase):
     def test_default_user_dim_is_full_brightness(self):
         self.assertEqual(self._playlist([FakeScene("A")]).user_dim, 1.0)
 
+    def test_safe_setup_gives_the_scene_the_fade_length(self):
+        scene = FakeScene("A")
+        pl = self._playlist([scene])
+        pl.fades.duration_s = 0.7
+        pl.safe_setup(scene)
+        self.assertEqual(scene.fade_duration_s, 0.7)
+
     def test_safe_setup_stamps_dim_onto_each_fresh_mode(self):
         a, b = FakeScene("A"), FakeScene("B")
         a.display_mode = self._Mode()

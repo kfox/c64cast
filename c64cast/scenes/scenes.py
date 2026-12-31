@@ -1839,7 +1839,7 @@ class SlideshowScene(MediaFileMixin, Scene):
                 return False
             new_colors = self._prepare_slide_palette()
             self._queue_next_slide()
-            if through_black:
+            if through_black or self._changes_colors_in_black():
                 self.display_mode.fade_alpha = self._slide_brightness(current_time)
         self._draw(self._current_img, current_time, new_colors)
         return True

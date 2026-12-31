@@ -118,11 +118,13 @@ def engage_bitmap_mode(
     api.write_memory("d011", d011)
 
 
-def _clear_bank_0(api: C64Backend) -> None:
+def _clear_bank_0(api: C64Backend, *, second_page: bool) -> None:
     api.write_regs(f"{VIC.D020_BORDER:04X}", 0, 0)
     api.write_memory_file(f"{SCREEN.COLOR_RAM:04X}", bytes(SCREEN.N_CELLS))
     api.write_memory_file(f"{VIC_BANK_0.SCREEN:04X}", bytes(SCREEN.N_CELLS))
     api.write_memory_file(f"{VIC_BANK_0.BITMAP:04X}", bytes(SCREEN.BITMAP_BYTES))
+    if second_page:
+        api.write_memory_file(f"{VIC_BANK_0.SCREEN_ALT:04X}", bytes(SCREEN.N_CELLS))
 
 
 class BitmapDisplayMode(DisplayMode):
@@ -217,10 +219,12 @@ class BitmapDisplayMode(DisplayMode):
         # The black frame may not have been swapped in yet, and bank 0
         # holds an older, brighter one that would come back up here and then
         # change color with the palette restore and the reset.
+        blends = self._blend_table is not None
+        black_bank_0 = ("black bank 0", lambda: _clear_bank_0(api, second_page=blends))
         uninstall_bank_swap_irq(
             api,
             drain_reu_copy=self.use_reu_staged,
-            before_bank_0=(("black bank 0", lambda: _clear_bank_0(api)),) if ends_black else (),
+            before_bank_0=(black_bank_0,) if ends_black else (),
         )
         if self._blend_table is not None:
             # uninstall restores $DD00 but not $D018, which the flicker
