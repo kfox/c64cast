@@ -318,7 +318,7 @@ fade_duration_s = 0.4
 <!-- table: fields -->
 | Field | Description |
 |---|---|
-| **`fade_duration_s`**<br>*Type:* `float`<br>*Default:* `0.4` | Fade-in/out duration (seconds) at scene setup/teardown: non-black pixels rise from black on entry and sink to black on a normal scene end, across every compose-based display mode. 0 disables (hard cuts). A CTRL skip aborts an in-progress fade immediately. |
+| **`fade_duration_s`**<br>*Type:* `float`<br>*Default:* `0.4` | Fade-in/out duration (seconds) at scene setup/teardown: non-black pixels rise from black on entry and sink to black on a normal scene end, across every compose-based display mode. A slideshow whose pictures each get their own hardware colors fades between them too. 0 disables (hard cuts). A CTRL skip aborts an in-progress fade immediately. |
 | **`interleave_videos`**<br>*Type:* `bool`<br>*Default:* `False` | Insert a video from videos_dir after each scene (multi-scene playlists only; ignored in single-scene mode). |
 | **`loop`**<br>*Type:* `bool`<br>*Default:* `True` | Loop the playlist after the last scene (`--no-loop` exits after one pass; useful for 'play one video and quit'). |
 | **`songlengths_file`**<br>*Type:* `str \| None`<br>*Default:* `None` | Path to an HVSC Songlengths.md5 file; gives waveform scenes their true duration when duration_s is unset. Left unset (the default), an unpacked HVSC under assets/sids/ (either the whole C64Music/ tree or just its contents) is auto-detected. Set to an empty string to disable auto-detection. |

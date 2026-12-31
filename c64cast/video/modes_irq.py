@@ -22,6 +22,7 @@ import itertools
 import logging
 import math
 import time
+from collections.abc import Callable, Sequence
 from functools import cache
 from typing import NamedTuple
 
@@ -1797,7 +1798,12 @@ def install_bank_swap_irq(
     api.write_memory(f"{CIA1.ICR:04X}", f"{_CIA1_ICR_ENABLE_TIMER_A:02X}")
 
 
-def uninstall_bank_swap_irq(api: C64Backend, *, drain_reu_copy: bool = True) -> None:
+def uninstall_bank_swap_irq(
+    api: C64Backend,
+    *,
+    drain_reu_copy: bool = True,
+    before_bank_0: Sequence[tuple[str, Callable[[], object]]] = (),
+) -> None:
     """Tear down the bank-swap raster IRQ. Mirror of install_bank_swap_irq
     in reverse, plus restore $DD00 = bank 0 so the next scene's setup
     sees the kernal-default VIC bank.
@@ -1809,13 +1815,15 @@ def uninstall_bank_swap_irq(api: C64Backend, *, drain_reu_copy: bool = True) -> 
     `drain_reu_copy` waits out a REU dispatcher's in-flight copy between the
     masks and the vector restore. A caller whose installed handler is the
     host-DMA swap, which copies nothing, passes False and skips
-    the wait."""
+    the wait. `before_bank_0` holds the caller's own steps, run once no copy
+    can land and before bank 0 comes up."""
     unhook_raster_irq(
         api,
         log,
         "bank-swap IRQ",
         drain=wait_out_reu_copy if drain_reu_copy else None,
         before_unmask=(
+            *before_bank_0,
             # Restore VIC bank 0 (kernal default) so the next scene paints into
             # the addresses it expects.
             (

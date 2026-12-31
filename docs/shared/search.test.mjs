@@ -7,15 +7,60 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
-const { words, score, snippet, mark, escapeHtml } = require("./search.js");
+const { parseTerms, prepare, score, rank, snippet, mark, escapeHtml } = require("./search.js");
 
-function entry(title, text) {
-  return { title, text, titleLower: title.toLowerCase(), textLower: text.toLowerCase() };
+function entry(title, text, { url = "x.html", page } = {}) {
+  return prepare({ url, title, text, page });
 }
 
-test("words: splits, lowercases, drops empty tokens", () => {
-  assert.deepEqual(words("  Bus  Operation "), ["bus", "operation"]);
-  assert.deepEqual(words(""), []);
+test("parseTerms: splits, lowercases, drops empty tokens", () => {
+  assert.deepEqual(parseTerms("  Bus  Operation "), ["bus", "operation"]);
+  assert.deepEqual(parseTerms(""), []);
+});
+
+test("parseTerms: a quoted phrase is one term, without its quotes", () => {
+  assert.deepEqual(parseTerms('"Frame  Rate" mhires'), ["frame rate", "mhires"]);
+  assert.deepEqual(parseTerms("“frame rate”"), ["frame rate"]);
+  assert.deepEqual(parseTerms('""'), []);
+});
+
+test("parseTerms: an unclosed quote takes the rest of the query", () => {
+  assert.deepEqual(parseTerms('mhires "frame ra'), ["mhires", "frame ra"]);
+});
+
+test("rank: a quoted phrase finds unquoted text, and only the words together", () => {
+  const phrase = entry("Measured Frame Rates", "on real hardware", { url: "a.html#m" });
+  const apart = entry("Other", "the rate of each frame", { url: "b.html" });
+  assert.deepEqual(rank([apart, phrase], parseTerms('"frame rate"')), [phrase]);
+});
+
+test("rank: a curly apostrophe and a straight one find each other", () => {
+  const straight = entry("The Sampler's Clock", "", { url: "a.html#s" });
+  const curly = entry("Fades", "slow", { url: "b.html#f", page: "User’s Guide" });
+  assert.deepEqual(rank([straight, curly], parseTerms("sampler’s")), [straight]);
+  assert.deepEqual(rank([straight, curly], parseTerms("user's")), [curly]);
+  assert.equal(mark("User’s Guide", parseTerms("user's")), "<mark>User’s</mark> Guide");
+});
+
+test("rank: a term typed twice still finds a page whose terms are scattered", () => {
+  const lead = entry("Page", "mhires", { url: "a.html" });
+  const two = entry("Two", "sampler", { url: "a.html#2", page: "Page" });
+  assert.deepEqual(rank([lead, two], parseTerms("mhires mhires sampler")), [lead]);
+});
+
+test("rank: a section matches a term that only its page's title holds, below a direct hit", () => {
+  const onPage = entry("Fades", "slow", { url: "a.html#f", page: "Display Pipeline" });
+  const direct = entry("Pipeline", "stages", { url: "b.html#p", page: "Other" });
+  assert.deepEqual(rank([onPage, direct], ["pipeline"]), [direct, onPage]);
+});
+
+test("rank: a page whose terms sit in different sections is listed last, as the page", () => {
+  const lead = entry("Page", "intro", { url: "a.html" });
+  const one = entry("One", "mhires", { url: "a.html#1", page: "Page" });
+  const two = entry("Two", "sampler", { url: "a.html#2", page: "Page" });
+  const both = entry("Both", "mhires sampler", { url: "b.html#3", page: "Else" });
+  assert.deepEqual(rank([lead, one, two, both], ["mhires", "sampler"]), [both, lead]);
+  assert.deepEqual(rank([lead, one], ["mhires", "sampler"]), []);
 });
 
 test("score: every term must match somewhere, title or text", () => {
@@ -112,12 +157,15 @@ function loadWiredSearch() {
   // CommonJS caches by resolved path, so the wired half needs the entry cleared.
   delete require.cache[resolved];
 
+  let clickPage = null;
   const input = fakeElement();
   const results = fakeElement();
   globalThis.document = {
     baseURI: "https://example.invalid/guide/x.html",
     getElementById: (id) => (id === "site-search" ? input : id === "search-results" ? results : null),
-    addEventListener() {},
+    addEventListener(type, fn) {
+      if (type === "click") clickPage = fn;
+    },
   };
 
   let deliver = null;
@@ -137,11 +185,21 @@ function loadWiredSearch() {
     escape() {
       input.fire("keydown", { key: "Escape" });
     },
+    enter() {
+      results.querySelectorAll = () => [{ href: "#bus" }];
+      globalThis.window = { location: {} };
+      input.fire("keydown", { key: "Enter" });
+      return globalThis.window.location.href;
+    },
+    clickResult() {
+      clickPage({ target: { closest: () => ({}) } });
+    },
     deliverIndex(data) {
       deliver(data);
     },
     cleanup() {
       delete globalThis.document;
+      delete globalThis.window;
       delete globalThis.fetch;
     },
   };
@@ -183,6 +241,33 @@ test("search(): a fetch still in flight when Escape dismisses it does not reopen
     await flush();
     assert.equal(page.results.hidden, true);
     assert.equal(page.results.innerHTML, "");
+  } finally {
+    page.cleanup();
+  }
+});
+
+test("search(): choosing a result closes the list, which a link within the same page would leave open", async () => {
+  const page = loadWiredSearch();
+  try {
+    page.type("bus");
+    page.deliverIndex([{ url: "guide/x.html#bus", title: "Bus", page: "X", text: "bus info" }]);
+    await flush();
+    assert.equal(page.results.hidden, false);
+    page.clickResult();
+    assert.equal(page.results.hidden, true);
+  } finally {
+    page.cleanup();
+  }
+});
+
+test("search(): Enter opens the first result and closes the list", async () => {
+  const page = loadWiredSearch();
+  try {
+    page.type("bus");
+    page.deliverIndex([{ url: "guide/x.html#bus", title: "Bus", page: "X", text: "bus info" }]);
+    await flush();
+    assert.equal(page.enter(), "#bus");
+    assert.equal(page.results.hidden, true);
   } finally {
     page.cleanup();
   }

@@ -363,6 +363,8 @@ class Scene:
     redraw_due: bool = False
     # Wall-clock time the playlist holds this scene from, None while it plays.
     held_at: float | None = None
+    # `[playlist].fade_duration_s`, stamped by the playlist at each setup.
+    fade_duration_s: float = 0.0
     # What the last frame was drawn from, for `redraw_held` to draw again.
     _drawn_at: float = 0.0
     _drawn_beat: MusicModulation | None = None
@@ -1751,6 +1753,26 @@ class SlideshowScene(MediaFileMixin, Scene):
     def _carry_on_palette_changes(self) -> None:
         self._start_cued_palettes()
 
+    def _changes_colors_in_black(self) -> bool:
+        """Whether the next slide's colors are pushed outright, which would
+        recolor the slide on screen."""
+        return (
+            self._hw_palette is not None
+            and self._slide_pusher is None
+            and self._upcoming is not None
+            and self._upcoming[0] != self._current_path
+        )
+
+    def _slide_brightness(self, t: float) -> float:
+        """The slide's fade at `t`: up from black as it comes on, and down to
+        black once its time is up."""
+        shown = t - self._image_start
+        fade = min(self.fade_duration_s, self.image_duration_s / 2)
+        if fade <= 0:
+            return 1.0 if shown < self.image_duration_s else 0.0
+        left = self.image_duration_s + fade - shown
+        return max(0.0, min(1.0, shown / fade, left / fade))
+
     def _prepare_slide_palette(self) -> PaletteShot | None:
         """The new slide's colors, loaded for the render that shows it, or
         None when they were pushed outright."""
@@ -1802,13 +1824,23 @@ class SlideshowScene(MediaFileMixin, Scene):
             return False
         if self._current_img is None:
             return False
+        assert self.display_mode is not None
         new_colors: PaletteShot | None = None
-        if (current_time - self._image_start) >= self.image_duration_s:
+        due = (current_time - self._image_start) >= self.image_duration_s
+        through_black = self._changes_colors_in_black()
+        if through_black:
+            self.display_mode.fade_alpha = self._slide_brightness(current_time)
+            due = due and self.display_mode.fade_alpha <= 0
+        if due:
+            if through_black:
+                self._draw(self._current_img, current_time)
             self._advance_image()
             if self.is_done or self._current_img is None:
                 return False
             new_colors = self._prepare_slide_palette()
             self._queue_next_slide()
+            if through_black or self._changes_colors_in_black():
+                self.display_mode.fade_alpha = self._slide_brightness(current_time)
         self._draw(self._current_img, current_time, new_colors)
         return True
 

@@ -16,13 +16,15 @@ import sys
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parent))
-from _fakes import FakeAPI  # noqa: E402
+from _fakes import FakeAPI, quiet_logging  # noqa: E402
 
 from c64cast.app.playlist import Playlist  # noqa: E402
+from c64cast.hw.backend import LinkError  # noqa: E402
 from c64cast.video.modes import (  # noqa: E402
     HiresDisplayMode,
     MCMDisplayMode,
@@ -157,6 +159,16 @@ class RepushFadedTest(unittest.TestCase):
         # fade_alpha restored to its prior value after the push.
         self.assertEqual(mode.fade_alpha, 1.0)
 
+    def test_a_frame_already_in_black_stays_black(self):
+        mode = HiresDisplayMode("normal")
+        api = FakeAPI()
+        mode.setup(api)
+        mode.last_buffers = mode.compose(_frame())
+        mode.fade_alpha = 0.0
+        mode.repush_faded(api, 0.75)
+        self.assertFalse(any(api.regions[0x0400]))
+        self.assertEqual(mode.fade_alpha, 0.0)
+
     def test_repush_noop_without_cache(self):
         mode = HiresDisplayMode("normal")
         api = FakeAPI()
@@ -234,6 +246,7 @@ class _FakeMode:
 
     def __init__(self):
         self.fade_alpha = 1.0
+        self.ends_black = False
         self.last_buffers = object()  # non-None: a frame was "composed"
         self.repush_calls: list[float] = []
 
@@ -305,13 +318,81 @@ class PlaylistFadeOutTest(unittest.TestCase):
         # alphas descend toward (and reach) 0, then mode left at full brightness.
         self.assertAlmostEqual(s.display_mode.repush_calls[-1], 0.0)
         self.assertEqual(s.display_mode.fade_alpha, 1.0)
+        self.assertTrue(s.display_mode.ends_black)
 
-    def test_skip_before_fade_out_suppresses_it(self):
+    def test_a_stopped_run_cuts_the_picture_to_black(self):
+        s = _FakeScene()
+        at_teardown = []
+        s.teardown = lambda: at_teardown.append(
+            (s.display_mode.repush_calls[-1:], s.display_mode.ends_black)
+        )
+        pl = _playlist(s)
+        pl.current = s
+        pl.stop_event.set()
+        with quiet_logging():
+            pl.run()
+        self.assertEqual(at_teardown, [([0.0], True)])
+
+    def test_a_stop_during_the_fade_out_cuts_the_picture_to_black(self):
+        s = _FakeScene()
+        pl = _playlist(s)
+        real = s.display_mode.repush_faded
+
+        def stop_on_the_second_push(api, alpha):
+            real(api, alpha)
+            if len(s.display_mode.repush_calls) == 2:
+                pl.stop_event.set()
+
+        s.display_mode.repush_faded = stop_on_the_second_push
+        pl.fades.fade_out(s)
+        self.assertEqual(len(s.display_mode.repush_calls), 3)
+        self.assertEqual(s.display_mode.repush_calls[-1], 0.0)
+        self.assertTrue(s.display_mode.ends_black)
+        self.assertEqual(s.display_mode.fade_alpha, 1.0)
+
+    def test_a_stop_over_a_dead_link_still_tears_the_scene_down(self):
+        s = _FakeScene()
+        torn_down = []
+        s.teardown = lambda: torn_down.append(True)
+        s.display_mode.repush_faded = mock.Mock(side_effect=LinkError("gone"))
+        pl = _playlist(s)
+        pl.current = s
+        pl.stop_event.set()
+        with quiet_logging():
+            pl.run()
+        self.assertEqual(torn_down, [True])
+        self.assertFalse(s.display_mode.ends_black)
+
+    def test_a_skipped_scene_cuts_to_black_without_dimming(self):
         s = _FakeScene()
         pl = _playlist(s)
         pl.fades.ended_via_skip = True
         pl.fades.fade_out(s)
+        self.assertEqual(s.display_mode.repush_calls, [0.0])
+        self.assertTrue(s.display_mode.ends_black)
+
+    def test_a_lap_that_cannot_start_leaves_the_last_laps_picture_alone(self):
+        s = _FakeScene()
+        s.teardown = lambda: None
+        s.setup = mock.Mock(side_effect=ValueError("the file is gone"))
+        pl = _playlist(s)
+        pl.api = FakeAPI()
+        with quiet_logging():
+            pl.fades.fade_out(s)
+            pl.safe_teardown(s)
+            s.display_mode.repush_calls.clear()
+            pl.safe_setup(s)
+            self.assertTrue(pl.setup_failed(s))
+            pl.fades.fade_out(s)
         self.assertEqual(s.display_mode.repush_calls, [])
+
+    def test_with_fades_off_a_scene_ends_on_a_cut_to_black(self):
+        s = _FakeScene()
+        pl = _playlist(s)
+        pl.fades.duration_s = 0.0
+        pl.fades.fade_out(s)
+        self.assertEqual(s.display_mode.repush_calls, [0.0])
+        self.assertTrue(s.display_mode.ends_black)
 
     def test_skip_during_fade_out_aborts_and_consumes_event(self):
         s = _FakeScene()
@@ -327,7 +408,8 @@ class PlaylistFadeOutTest(unittest.TestCase):
 
         s.display_mode.repush_faded = spy
         pl.fades.fade_out(s)
-        self.assertEqual(len(s.display_mode.repush_calls), 2)
+        self.assertEqual(len(s.display_mode.repush_calls), 3)
+        self.assertEqual(s.display_mode.repush_calls[-1], 0.0)
         self.assertFalse(pl.skip_event.is_set(), "skip must be consumed by the aborted fade")
 
     def test_a_dead_link_ends_the_fade_through_the_outage_log(self):

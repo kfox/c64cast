@@ -51,29 +51,37 @@ Frames land in `scripts/diags/out/guide/` (git-ignored).
 | Figure | Captured from | Notes |
 |---|---|---|
 | `fig-qs-1-hello.png` | `c64cast/examples/hello.toml` | `--burst 110 --at 36.6`, then `center hb` to pick the frame where HELLO is actually centered |
-| `fig-qs-2-video.png` | [`fig-qs-2-video.toml`](fig-qs-2-video.toml) | `--at 10 -n 14 --spacing 0.7` |
-| `fig-ft-1-slideshow.png` | `c64cast assets/pictures/` | quick playback; `--at 9 -n 18 --spacing 2.5` and pick |
+| `fig-qs-2-video.png` | [`fig-qs-2-video.toml`](fig-qs-2-video.toml) | `--at 11 -n 14 --spacing 1` |
+| `fig-ft-1-slideshow.png` | `c64cast assets/pictures/C64.webp` | quick playback; `--at 11 -n 1` |
 | `fig-1-1-doctor.png` | `c64cast --doctor --skip-probe` | terminal; see below |
 | `fig-2-1-interstitial.png` | [`fig-2-1-interstitial.toml`](fig-2-1-interstitial.toml) | `--at 10 -n 24 --spacing 1.4` |
 | `fig-2-2-wizard.png` | `c64cast --init` | terminal, driven by keystrokes; see below |
 | `fig-3-1-waveform.png` | [`fig-3-1-waveform.toml`](fig-3-1-waveform.toml) | `--at 14 -n 15 --spacing 2` |
 | `fig-3-2-generative.png` | `c64cast/examples/scene-generative-plasma.toml` | `--at 12 -n 10 --spacing 1.8` |
 | `fig-3-3-webcam.png` | [`fig-3-3-webcam.toml`](fig-3-3-webcam.toml) | check `[video].device` first — see the config |
-| `fig-4-1-modes.png` | [`fig-4-1-modes-*.toml`](.) ×4 | four runs, then `plate`; see below |
+| `fig-4-1-modes.png` | [`fig-4-1-modes-*.toml`](.) ×6 | six runs, then `plate`; see below |
 | `fig-4-2-overlays.png` | [`fig-4-2-overlays.toml`](fig-4-2-overlays.toml) | `--at 14 -n 12 --spacing 1.5` |
 
-### The four-mode plate
+### The six-mode plate
 
 One run per mode, then compose the panels into a labeled grid:
 
 ```bash
-for m in petscii mcm hires mhires; do
+for m in petscii mcm dmcm hires hires_edges mhires; do
   uv run python scripts/capture_guide_figure.py shoot \
       --config docs/guide/shots/fig-4-1-modes-$m.toml --label p-$m --at 16 -n 1
 done
 uv run python scripts/capture_guide_figure.py plate fig-4-1-modes \
-    p-petscii_00=petscii p-mcm_00=mcm p-hires_00=hires p-mhires_00=mhires
+    p-petscii_00=petscii p-mcm_00=mcm p-dmcm_00=dmcm \
+    p-hires_00=hires p-hires_edges_00=hires_edges p-mhires_00=mhires
 ```
+
+A slideshow draws `hires_edges` as `mhires`, so that panel plays the picture as
+a still clip; [its config](fig-4-1-modes-hires_edges.toml) has the command that
+makes one.
+
+The landing page's `docs/shared/landing/pictures.png` is the slideshow figure's
+1200×900 picture area (at 120, 90) scaled to 320×200.
 
 `plate` also takes `--cols`, and a trailing `=` on a panel means "no label" —
 for a plate whose panels should not be named.
@@ -93,7 +101,7 @@ the desktop gets in the shot. `--dump` prints the screen as text, which is how
 you find the right moment to stop before spending a render on it.
 
 ```bash
-uv run --with pyte --with pillow python scripts/capture_terminal_figure.py \
+env -u C64CAST_URL uv run --with pyte --with pillow python scripts/capture_terminal_figure.py \
     -o docs/guide/img/fig-1-1-doctor.png --cols 118 --rows 48 --settle 8 \
     --sub '/Users/YOURNAME=/Users/commodore' \
     -- .venv/bin/python -m c64cast --doctor --skip-probe
@@ -101,7 +109,8 @@ uv run --with pyte --with pillow python scripts/capture_terminal_figure.py \
 
 `--skip-probe` matters: a full `--doctor` adds a CONNECTIVITY section carrying
 the machine's IP and hardware identity key, neither of which belongs in a
-published figure. `--sub` swaps the home directory for a neutral one for the
+published figure. Unsetting `C64CAST_URL` keeps the same address out of the log
+line above the report. `--sub` swaps the home directory for a neutral one for the
 same reason.
 
 The wizard is interactive, so it is driven by timed keystrokes — `\r` is

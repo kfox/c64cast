@@ -27,6 +27,14 @@ scene's `display` setting.
 | `kawari160` | 160×200 | Any color at any pixel. Needs a VIC-II Kawari and a TeensyROM+ or Ultimate II+ |
 | `kawari320` | 320×200 | The same at full resolution. Best for slideshows |
 
+How fast video plays depends on the mode and on the hardware driving it. The
+Reference Guide charts the
+[measured frame rates](../reference/06-under-the-hood.md#measured-frame-rates).
+
+The quickest way to compare them is on your own picture: press the Commodore key
+while a scene runs, and it carries on in the next mode. Chapter 5 has the rest of
+the keys.
+
 The important thing to understand about the C64 is that its color limits
 are *spatial*, not global. All sixteen colors are available at once, but
 only a few of them may appear within any one 8×8 block of pixels. Every
@@ -49,7 +57,8 @@ runs at the machine's full frame rate.
 **`dmcm` is for video that moves.** It redraws the Commodore's 256 characters
 for every frame, so that together they make a 160×200 picture. That is 4 KB a
 frame where `mhires` sends 10. On a TeensyROM+ with sound, it plays at 20
-frames a second where `mhires` manages 10. The colors are coarser than
+frames a second where `mhires` manages 15 on an NTSC machine and 12 on a PAL
+one. The colors are coarser than
 `mhires`: three are shared by the whole screen, and each cell adds one of the
 first eight. If gradients look banded, try `dither_strength = 0.5` under
 `[color]`.
@@ -57,7 +66,8 @@ first eight. If gradients look banded, try `dither_strength = 0.5` under
 **`kawari160` lifts the spatial limit altogether**, on a C64 whose VIC-II
 is a Kawari. The Kawari draws a 160×200 picture of its own in which every
 pixel may be any of the sixteen colors, with no cells at all, and the
-sixteen themselves are fitted to each shot of a video. It is a
+sixteen themselves are fitted to each shot of a video, or to the video as a
+whole through an Ultimate II+. It is a
 choice you make by name, connected through a TeensyROM+ or an
 Ultimate II+; `random` and
 quick playback never pick it, and a scene that asks for it on any other
@@ -67,11 +77,12 @@ hides the ordinary screen, so text overlays are not available on it.
 **`kawari320` is the same idea at full resolution**, for photographs. Each
 slide gets 320×200 pixels of any color and sixteen colors of its own, which
 change together with the picture. Video plays in it too, but with sound it
-manages only 8 to 10 frames a second, about half what `kawari160` does, so
+manages only 8 to 10 frames a second through a TeensyROM+ and 3 to 4 through an
+Ultimate II+, about half what `kawari160` does, so
 choose it when detail matters more than motion. Letterboxed video is the
 faster kind, since the black bars are not sent again. Setting
-`sample_rate = 8000` under `[audio]` gains one or two frames a second, for
-duller sound.
+`sample_rate = 8000` under `[audio]` gains one or two frames a second on a
+TeensyROM+, for duller sound.
 
 **Kawari firmware 1.20 makes both faster.** It adds a processor to the
 Kawari, and c64cast has it unpack compressed pictures, so less has to cross
@@ -79,7 +90,7 @@ the cable. With sound, `kawari160` then plays video at 20 to 28 frames a
 second through a TeensyROM+ and 12 to 13 through an Ultimate II+, and
 `kawari320` at 12 to 15 and 8 to 10. There is nothing to turn on.
 
-![Figure 4-1. One frame, rendered in four different display modes.](img/fig-4-1-modes.png)
+![Figure 4-1. One frame, rendered in six display modes.](img/fig-4-1-modes.png)
 
 ## Color, and How It Is Chosen
 
@@ -333,9 +344,10 @@ twelve thousand times a second, and that roughness is most of the charm. It
 is the only path available on a TeensyROM, and the path used for microphone
 and webcam audio everywhere.
 
-The **Ultimate Audio sampler** is available on the C64U. It is a
-proper PCM sampler in the FPGA, entirely off the C64's bus, and it sounds
-like a normal audio device.
+The **Ultimate Audio sampler** is available on the C64 Ultimate, the Ultimate 64
+and the Ultimate II+. It is a proper PCM sampler in the FPGA, entirely off the
+C64's bus, and it sounds like a normal audio device. On an Ultimate II+ it comes
+out of the cartridge's own audio jack, not the C64's.
 
 ```toml
 [audio]

@@ -187,7 +187,7 @@ class Playlist:
         # fade_duration_s <= 0 disables (hard cuts). Fade-in overlaps the opening
         # live frames as the display mode's `fade_alpha` ramps 0→1; fade-out
         # freezes the last composed frame and dims it before teardown on a NORMAL
-        # end. A CTRL skip cancels both.
+        # end. A CTRL skip cancels the fade-in and cuts to black.
         self.fades = SceneFades(self, duration_s=fade_duration_s)
         self.api = api
         self.link_outage = RenderLinkOutage(self.log)
@@ -878,6 +878,7 @@ class Playlist:
         # scene that was live while the mode was on has to have it *cleared* when
         # it comes round again. Turning the mode off reaches only the current scene.
         scene.osd.suppressed = self.performance_mode
+        scene.fade_duration_s = self.fades.duration_s
         # The display mode starts black and ramps up over the opening live frames,
         # driven by `_advance_fade_in`.
         self.fades.begin_fade_in(scene)
@@ -973,7 +974,7 @@ class Playlist:
         down, as for a restart on the frame a scene ends. Rendering on was
         rejected: it streams into a machine no longer running the program,
         and the screen shows whatever the crash left. The fade-out is
-        skipped, as for a skip: there is no picture left to fade."""
+        one black frame, as for a skip: there is no picture left to dim."""
         if self.audio is None or not self.audio.take_machine_crash():
             return
         self.log.warning(
@@ -1209,6 +1210,7 @@ class Playlist:
             scene.teardown()
         except Exception:
             self.log.exception("teardown of %r failed", scene.name)
+        self.fades.forget_picture(scene)
         # The card hooks nothing, and its setup already ran the release.
         if scene is not self._card:
             self._irq_release_owed = True
@@ -1465,7 +1467,7 @@ class Playlist:
             self.log.info("skip ignored — the only scene has no other file to play")
             return
         if scene.is_done:
-            # A skip means "next now": abort the fade-in, suppress the fade-out.
+            # A skip means "next now": abort the fade-in, end on one black frame.
             self.fades.cancel_fade_in(scene)
             self.fades.ended_via_skip = True
 
@@ -1647,6 +1649,8 @@ class Playlist:
             for controller in (self.key_poller, self.vision_controller):
                 if controller is not None:
                     controller.stop()
+            if self.current is not None:
+                self.fades.cut_to_black(self.current)
             self.drop_current()
 
     def _handle_cycle(self) -> None:

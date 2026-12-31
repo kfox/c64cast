@@ -275,11 +275,8 @@ class TypstEmitter(Emitter):
         """Preserve indentation so Typst reproduces the nesting."""
         lines = []
         for item in items:
-            if item.continuation:
-                lines.append("  " + item.text)
-            else:
-                marker = "+" if item.ordered else "-"
-                lines.append(f"{item.indent}{marker} {item.text}")
+            marker = "+" if item.ordered else "-"
+            lines.append(f"{item.indent}{marker} {item.text}")
         return "\n".join(lines) + "\n"
 
     def paragraph(self, body: str) -> str:

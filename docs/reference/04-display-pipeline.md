@@ -65,14 +65,20 @@ palette fitted to the source
 table, and it short-circuits the next stage: those pixels are already exact
 palette colors, so dithering them would fight the assignment.
 
-**7. Dithering.** The ordered family adds a position-dependent threshold
+**7. Sharpening and dithering.** On `mhires` and `dmcm`, `input_smoothing`
+first steadies grain that would flip pixels from one color to the next, then
+`sharpen` crisps the edges. By default video uses both, except that `mhires`
+is not sharpened on a palette fitted to the source; see "Motion Smoothing and
+Fades" below. Then the dither: the ordered family adds a position-dependent threshold
 offset to every channel, nudging pixels across quantization boundaries. The
 error-diffusion family instead replaces the final per-pixel decision, pushing
 each pixel's error onto its neighbors.
 
 **8. Every pixel is matched to the palette,** in weighted BGR or in CIE-Lab,
 with the shaping biases folded into the distance. *Which* sixteen colors it is
-matched against depends on the machine — see "Near To What" below.
+matched against depends on the machine — see "Near To What" below — and on
+`hardware_palette`, which can replace the machine's own colors with ones
+fitted to the source.
 
 **9. The mode allocates its color slots and packs its buffers** — which is
 the part that differs per mode, and the subject of the next two sections.
@@ -112,6 +118,9 @@ against color differently.
 | `mhires` | 160×200 | a shared background + 3 colors per 4×8 cell |
 | `kawari160` | 160×200 | any of the 16 colors at every pixel |
 | `kawari320` | 320×200 | any of the 16 colors at every pixel, at about half `kawari160`'s frame rate |
+
+["Measured Frame Rates"](06-under-the-hood.md#measured-frame-rates) charts how fast video has played,
+by mode and platform.
 
 **`petscii`** builds the picture out of the machine's own character set: each
 cell takes a glyph chosen by brightness and a color chosen by hue. It is the
@@ -187,10 +196,11 @@ from the Kawari's own 64K of video memory. The frame is staged in C64
 memory, where only the bytes that changed are sent, and copied into the
 Kawari; the picture flips between two copies in the border, so it never
 tears. Video runs at 14 to 20 frames a second with audio through a
-TeensyROM+, and at 6 to 7 through an Ultimate II+. To a Kawari on firmware
+TeensyROM+, and at 5 to 7 through an Ultimate II+. To a Kawari on firmware
 1.20, the frame crosses compressed and the Kawari's co-processor unpacks it,
 at 20 to 28 frames a second and 12 to 13. Each shot gets
-sixteen colors of its own unless `hardware_palette` is `"off"`. It runs
+sixteen colors of its own unless `hardware_palette` is `"off"`; through an
+Ultimate II+ one set serves the whole video. It runs
 through a TeensyROM+, where every copy is waited on by reading the
 machine, or through an Ultimate II+ with its REU on, where the changed
 bytes go into the REU and the C64 copies them in on its own, and only
@@ -228,7 +238,7 @@ slots are filled:
 background color stops wasting a slot on it, and a corner of the frame stops
 being forced into a palette chosen for the subject in the middle.
 
-![Figure 3-2. One hardware cell in each of the four modes that draw a picture, with the bytes that color it and where they live.](img/fig-3-2-cells.png)
+![Figure 3-2. One hardware cell in each of the five VIC-II cell layouts, with the bytes that color it and where they live.](img/fig-3-2-cells.png)
 
 ## Quantizing a Cell
 
@@ -607,8 +617,8 @@ the flicker.
 
 `[playlist].fade_duration_s` fades a scene up from black on entry and down to
 black on a normal end, across every mode that composes buffers. Set it to 0
-for hard cuts. A CTRL skip aborts a fade in progress, because a skip means
-now.
+for hard cuts through black. A CTRL skip cuts to black at once, because a
+skip means now.
 
 The Commodore has no brightness register and its sixteen palette entries are
 not ordered by luminance, so a fade cannot be an arithmetic dim. It is a

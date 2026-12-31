@@ -197,13 +197,11 @@ def resolve_section_href(
 
 @dataclass
 class ListItem:
-    """One line of a list block, with the indentation that gave it its depth."""
+    """One item of a list block, with the indentation that gave it its depth."""
 
     indent: str
     ordered: bool
     text: str
-    # A wrapped continuation of the item above rather than an item of its own.
-    continuation: bool = False
 
 
 class Emitter(Protocol):
@@ -625,34 +623,35 @@ class Converter:
         out.append(self.emitter.table(converted_header, converted_rows, aligns, kind))
         return i
 
+    @staticmethod
+    def _wraps_list_item(line: str) -> bool:
+        return (
+            bool(line.strip())
+            and line.startswith((" ", "\t"))
+            and not (_ULI_RE.match(line) or _OLI_RE.match(line))
+        )
+
     def _list(self, lines: list[str], i: int, out: list[str]) -> int:
         items: list[ListItem] = []
         while i < len(lines):
             line = lines[i]
             uli, oli = _ULI_RE.match(line), _OLI_RE.match(line)
-            if uli or oli:
-                m = uli or oli
-                assert m is not None
-                items.append(
-                    ListItem(
-                        indent=m.group("indent"),
-                        ordered=oli is not None and uli is None,
-                        text=self.inline(m.group("text"), i),
-                    )
-                )
-                i += 1
-            elif line.strip() and line.startswith((" ", "\t")):
-                items.append(
-                    ListItem(
-                        indent="",
-                        ordered=False,
-                        text=self.inline(line.strip(), i),
-                        continuation=True,
-                    )
-                )
-                i += 1
-            else:
+            m = uli or oli
+            if m is None:
                 break
+            start = i
+            text = [m.group("text")]
+            i += 1
+            while i < len(lines) and self._wraps_list_item(lines[i]):
+                text.append(lines[i].strip())
+                i += 1
+            items.append(
+                ListItem(
+                    indent=m.group("indent"),
+                    ordered=uli is None,
+                    text=self.inline(" ".join(text), start),
+                )
+            )
         out.append(self.emitter.list_block(items))
         return i
 

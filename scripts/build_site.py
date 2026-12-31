@@ -114,13 +114,22 @@ _SVG_RE = re.compile(r"<svg\b.*?</svg>", re.S)
 _TITLE_RE = re.compile(r"<title>(.*?)</title>", re.S)
 _PAGER_RE = re.compile(r'<nav class="pager">.*?</nav>', re.S)
 _EDITLINK_RE = re.compile(r'<p class="editlink">.*?</p>', re.S)
+_PERMALINK_RE = re.compile(r'<a class="anchor".*?</a>', re.S)
+_SECTION_RE = re.compile(r'<h([2-6]) id="([^"]*)">(.*?)</h\1>', re.S)
 
 _TAG_RE = re.compile(r"<[^>]+>")
+_BREAK_RE = re.compile(
+    r"</?(?:aside|blockquote|br|dd|div|dt|figcaption|figure|h[1-6]|li|ol|p|pre|t[dhr]|ul)\b[^>]*>"
+)
 
 
 def strip_tags(markup: str) -> str:
     """Converted inline markup as bare text, for an `alt` or a `<title>`."""
     return html.unescape(_TAG_RE.sub("", markup))
+
+
+def plain_text(markup: str) -> str:
+    return re.sub(r"\s+", " ", strip_tags(_BREAK_RE.sub(" ", markup))).strip()
 
 
 def esc(text: str) -> str:
@@ -526,10 +535,6 @@ class HtmlEmitter(Emitter):
         out: list[str] = []
         stack: list[tuple[int, str]] = []  # (indent width, tag)
         for item in items:
-            if item.continuation:
-                # A wrapped line of the item above, not an item of its own.
-                out.append(" " + item.text)
-                continue
             width = len(item.indent.expandtabs(4))
             tag = "ol" if item.ordered else "ul"
             while stack and width < stack[-1][0]:
@@ -782,7 +787,7 @@ def render_book_index(site: Site, book: Book) -> str:
     for chapter in book.chapters:
         target = SiteLinks.relative(book.page_url(chapter.path), url)
         eyebrow = (
-            f'<span class="num">{esc(chapter_label(chapter))}</span>' if chapter.number else ""
+            f'<span class="num">{esc(chapter_label(chapter))}</span> ' if chapter.number else ""
         )
         sections = "".join(
             f'<li><a href="{attr(target)}#{attr(ref.slug)}">{title}</a></li>'
@@ -988,7 +993,12 @@ def render_landing(site: Site) -> str:
 
 
 def build_search_index(rendered: dict[str, str]) -> str:
-    """One JSON array, `{url, title, text}` per page, for `search.js` to fetch.
+    """One JSON array for `search.js` to fetch: an entry per page, and one per
+    anchored section below it.
+
+    A page's own entry is `{url, title, text}` and holds what comes before its
+    first section. A section's adds `page`, the title of the page it is on, and
+    its `url` ends in the section's anchor.
 
     Built from the already-rendered HTML rather than threaded through the
     converter: `<main class="content">` is the one thing every page shape
@@ -1004,9 +1014,20 @@ def build_search_index(rendered: dict[str, str]) -> str:
         main_html = main_match.group(1) if main_match else ""
         main_html = _EDITLINK_RE.sub("", _PAGER_RE.sub("", main_html))
         # A chart's labels repeat the table beside it.
-        main_html = _SVG_RE.sub("", main_html)
-        text = strip_tags(main_html)
-        entries.append({"url": url, "title": title, "text": re.sub(r"\s+", " ", text).strip()})
+        main_html = _PERMALINK_RE.sub("", _SVG_RE.sub("", main_html))
+        lead, *sections = _SECTION_RE.split(main_html)
+        entries.append({"url": url, "title": title, "text": plain_text(lead)})
+        for anchor, heading, body in zip(
+            sections[1::4], sections[2::4], sections[3::4], strict=True
+        ):
+            entries.append(
+                {
+                    "url": f"{url}#{html.unescape(anchor)}",
+                    "title": plain_text(heading),
+                    "page": title,
+                    "text": plain_text(body),
+                }
+            )
     return json.dumps(entries, ensure_ascii=False)
 
 

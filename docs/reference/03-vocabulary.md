@@ -74,6 +74,9 @@ The exception worth knowing is video on the Ultimate Audio sampler: that audio
 is off the Commodore's bus entirely, so the scene keeps the full system rate.
 An explicit `target_fps` always wins over every row of that table.
 
+These are caps. The rates real machines have reached are charted under
+["Measured Frame Rates"](06-under-the-hood.md#measured-frame-rates).
+
 ### Audio
 
 A scene that can make sound follows `[audio].enabled`, and a per-scene
@@ -220,7 +223,8 @@ duration_s = 90.0
 *Needs the `mic` extra for `audio_source = "mic"` or `"listen"` and the `video`
 extra for `"file"`; no extra otherwise. `file` defaults to `assets/sids/` for a
 `sid` source and is required for a `file` one. Display modes: `hires_edges`
-(the default), `hires`, `mhires`, `mcm`, `dmcm`, `petscii`.*
+(the default), `hires`, `mhires`, `mcm`, `dmcm`, `petscii`, and on a VIC-II
+Kawari `kawari160` and `kawari320`, though not with a `sid` source.*
 
 The twenty sources and eight effects are Appendix E; the pipeline they feed is
 Chapter 3. `audio_source` is what turns a pattern into a visualizer:
@@ -343,13 +347,18 @@ aspect_mode = "crop"
 
 *Needs no extra. `file` defaults to `assets/pictures/`. Display modes:
 `mhires` (the default, and what `hires_edges` becomes here), `hires`, `mcm`,
-`dmcm`, `petscii`, and `random`.*
+`dmcm`, `petscii`, `random`, and on a VIC-II Kawari `kawari160` and
+`kawari320`.*
 
 Two durations doing different jobs: `image_duration_s` is how long one picture
 holds, `duration_s` how long the whole scene runs. The picker shuffles and
 walks the pool, so every image appears once before any repeats and none
 appears twice in a row, including across a reshuffle. Anything OpenCV decodes
 is accepted.
+
+Where each picture gets its own sixteen colors (`[color].hardware_palette`),
+an Ultimate fades to black between pictures and changes the colors there, over
+`[playlist].fade_duration_s`.
 
 `aspect_mode` reconciles the image with the shape the Commodore's screen is
 seen at, which `[hardware].pixel_aspect` sets:
@@ -382,7 +391,7 @@ aspect_mode = "crop"
 *Needs the `video` extra, and the `yt` extra as well for a URL that is a page
 rather than a media file. `file` defaults to `assets/videos/`. Display modes:
 `mhires` (the default), `hires`, `hires_edges`, `mcm`, `dmcm`, `petscii`,
-`blank`.*
+`blank`, and on a VIC-II Kawari `kawari160` and `kawari320`.*
 
 The recognized extensions are `.mp4 .avi .mkv .mov .webm .m4v`.
 
@@ -487,7 +496,8 @@ duration_s = 45.0
 
 *Needs no extra to run, and the `camera` extra to name a camera by name or USB
 identifier rather than by index. Takes no files. Display modes: `hires_edges`
-(the default), `hires`, `mhires`, `mcm`, `dmcm`, `petscii`, `blank`.*
+(the default), `hires`, `mhires`, `mcm`, `dmcm`, `petscii`, `blank`, and on a
+VIC-II Kawari `kawari160` and `kawari320`.*
 
 Choose the camera with `-d` — an index, part of the camera's name, or its USB
 identifier — and `c64cast --list-devices` prints what it can find. Frames are
@@ -520,7 +530,8 @@ duration_s = 0.0
 ```
 
 *Needs no extra — the sink speaks plain UDP. Takes no files. Display modes:
-`mhires` (the default), `hires`, `hires_edges`, `mcm`, `dmcm`, `petscii`.*
+`mhires` (the default), `hires`, `hires_edges`, `mcm`, `dmcm`, `petscii`, and on
+a VIC-II Kawari `kawari160` and `kawari320`.*
 
 A sender on the network — LedFx, xLights, Jinx!, Glediator, or another WLED
 device with sync enabled — streams frames over UDP; c64cast assembles them

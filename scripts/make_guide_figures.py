@@ -119,8 +119,8 @@ SHOT_LIST: dict[str, tuple[int, int, str, str]] = {
     "fig-4-1-modes.png": (
         0,
         0,
-        "THE SAME FRAME IN FOUR MODES",
-        "one capture per [video].mode: petscii, mcm, hires, mhires",
+        "THE SAME FRAME IN SIX MODES",
+        "one capture per [video].mode: petscii, mcm, dmcm, hires, hires_edges, mhires",
     ),
     "fig-4-2-overlays.png": (
         0,

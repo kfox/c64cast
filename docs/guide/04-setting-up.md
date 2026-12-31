@@ -445,7 +445,7 @@ verifies that you are running the interpreter you think you are, that the
 required libraries import, that your optional extras are installed, that your
 configuration file makes sense, and that the Commodore answers.
 
-![Figure 1-1. Doctor reporting on the environment, the configuration and the hardware.](img/fig-1-1-doctor.png)
+![Figure 1-1. Doctor with `--skip-probe`, reporting on the environment, the audio setup and the installed extras.](img/fig-1-1-doctor.png)
 
 When an Ultimate answers, a line in the CONNECTIVITY section names the
 machine and its firmware, such as

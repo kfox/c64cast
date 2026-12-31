@@ -22,7 +22,7 @@ actually made with, see [`../shots/README.md`](../shots/README.md).
 | `fig-3-1-waveform.png` | Sid Oscilloscope, Three Voices | `c64cast --config example:scene-waveform` |
 | `fig-3-2-generative.png` | Generative Plasma | `c64cast --config example:scene-generative-plasma` |
 | `fig-3-3-webcam.png` | Live Webcam As Petscii | `c64cast --config example:scene-webcam-petscii` |
-| `fig-4-1-modes.png` | The Same Frame In Four Modes | `one capture per [video].mode: petscii, mcm, hires, mhires` |
+| `fig-4-1-modes.png` | The Same Frame In Six Modes | `one capture per [video].mode: petscii, mcm, dmcm, hires, hires_edges, mhires` |
 | `fig-4-2-overlays.png` | Clock And Spectrum Overlays | `c64cast --config example:overlay-clock` |
 
 `logo-cover.png` comes from `assets/logo.png` by the same script,

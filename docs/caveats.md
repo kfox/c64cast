@@ -600,11 +600,10 @@ The vector-swap launch requires the IRQ-enabled idle, so it's gated on
 `profile.supports_read` (cycle-clean fw v0.7.2.5+ — ReadC64Mem and the
 cycle-clean DMA shipped together). On older firmware the spin-stub idle
 masks IRQs, so the swap would never fire — `run_sid_player` raises
-`BackendCapabilityError` rather than play silently. (The TR also has no
-REUWRITE opcode, so [session.py](../c64cast/app/session.py) coerces any `use_reu_pump`
-/ explicit `use_reu_staged = true` opt-in off on a no-REU backend, routing
-audio through the host-DMA NMI DAC and video through host-DMA; `--doctor`
-reports the same.)
+`BackendCapabilityError` rather than play silently. ([session.py](../c64cast/app/session.py)
+also turns `use_reu_pump` off on a TeensyROM+, whose REU answers only the C64,
+and an explicit `use_reu_staged = true` off where there is no REU to stage in.
+Audio then goes through the host-DMA NMI DAC and video through host DMA.)
 
 ## Flicker blending flashes at 25/30 Hz, and cameras can't see it
 
@@ -755,9 +754,9 @@ specific file; leave it unset to use whatever c64cast resolved.
 
 ## Ultimate 64 firmware version
 
-This project is developed against U64 firmware 3.x. The test Ultimate 64-II
-runs 3.15a (`GET /v1/info` → `firmware_version 3.15a`, `fpga_version 125`,
-`core_version 1.50`), after 3.14d and 3.14e. The Programmer's Reference's
+This project is developed against U64 firmware 3.x, and has been run on 3.14d,
+3.14e, 3.15a and 3.16 (`GET /v1/info` → `firmware_version 3.16`,
+`fpga_version 126`, `core_version 1.51`). The Programmer's Reference's
 ["What Each Firmware Can Do"](reference/06-under-the-hood.md#what-each-firmware-can-do)
 has the features c64cast probes the firmware for at runtime, and what it does
 on a machine that does not answer.
@@ -1313,11 +1312,11 @@ ever extract a color from this table to display somewhere that expects
 RGB (matplotlib, PIL, a web page), swap channels first or you'll get
 yellow where you wanted blue.
 
-## Color shaping (`[color]`) is pre-quantization only in 3 of 4 modes
+## Color shaping (`[color]`) skips the hires modes
 
 The global `[color]` stage — a per-channel gain (`channel_boost`) plus
 hue-band corrections (`hue_corrections`) — runs before nearest-color
-quantization in MCM, MultiHires, and PETSCII, biasing the palette match
+quantization in every mode but `hires` and `hires_edges`, biasing the palette match
 toward C64-friendly hues. Hi-res mode skips it because its monochrome-
 per-cell pipeline is already binary.
 

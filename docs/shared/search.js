@@ -6,25 +6,71 @@
   "use strict";
 
   const TITLE_WEIGHT = 100;
+  const PAGE_TITLE_WEIGHT = 10;
   const TEXT_WEIGHT_MAX = 40;
   const TEXT_WEIGHT_DECAY = 20; // chars per point of falloff
   const TEXT_WEIGHT_FLOOR = 1;
 
-  function words(query) {
-    return query.toLowerCase().split(/\s+/).filter(Boolean);
+  // Phones type curly quotes, and the book titles hold them where the prose has
+  // straight ones. One character for one, so offsets into the text still hold.
+  function fold(text) {
+    return text.toLowerCase().replace(/[‘’]/g, "'").replace(/[“”„]/g, '"');
+  }
+
+  // A quote still waiting for its partner takes the rest of the query, so the
+  // results do not jump when the closing one is typed.
+  function parseTerms(query) {
+    return [...fold(query).matchAll(/"([^"]*)"?|[^\s"]+/g)]
+      .map((m) => (m[1] ?? m[0]).trim().replace(/\s+/g, " "))
+      .filter(Boolean);
   }
 
   function score(entry, terms) {
     let total = 0;
     for (const term of terms) {
       const inTitle = entry.titleLower.includes(term);
+      const inPageTitle = entry.pageLower.includes(term);
       const at = entry.textLower.indexOf(term);
-      if (!inTitle && at < 0) return -1;
+      if (!inTitle && !inPageTitle && at < 0) return -1;
       total +=
         (inTitle ? TITLE_WEIGHT : 0) +
+        (inPageTitle ? PAGE_TITLE_WEIGHT : 0) +
         (at >= 0 ? Math.max(TEXT_WEIGHT_MAX - at / TEXT_WEIGHT_DECAY, TEXT_WEIGHT_FLOOR) : 0);
     }
     return total;
+  }
+
+  function prepare(entry) {
+    return {
+      ...entry,
+      titleLower: fold(entry.title),
+      pageLower: fold(entry.page || ""),
+      textLower: fold(entry.text),
+    };
+  }
+
+  // Sections holding every term, best first, then the pages that hold them all
+  // but in no one section.
+  function rank(entries, terms) {
+    const matches = [];
+    const pages = new Map();
+    for (const entry of entries) {
+      const url = entry.url.split("#")[0];
+      if (!pages.has(url)) pages.set(url, { lead: entry, found: new Set(), matched: false });
+      const page = pages.get(url);
+      const s = score(entry, terms);
+      if (s >= 0) {
+        matches.push({ entry, s });
+        page.matched = true;
+      }
+      for (const term of terms) if (score(entry, [term]) >= 0) page.found.add(term);
+    }
+    const distinct = new Set(terms).size;
+    const scattered = [...pages.values()].filter((p) => !p.matched && p.found.size === distinct);
+    return [
+      ...matches.sort((a, b) => b.s - a.s).map((m) => m.entry),
+      ...scattered.map((p) => p.lead),
+    ];
   }
 
   function snippet(entry, terms) {
@@ -52,7 +98,7 @@
   // string lets a later term match characters inside a `<mark>` an earlier one
   // inserted (the "ark" in "market").
   function mark(text, terms) {
-    const lower = text.toLowerCase();
+    const lower = fold(text);
     const ranges = [];
     for (const term of terms) {
       if (!term) continue;
@@ -81,7 +127,7 @@
   }
 
   if (typeof module !== "undefined" && module.exports) {
-    module.exports = { words, score, snippet, mark, escapeHtml };
+    module.exports = { parseTerms, prepare, score, rank, snippet, mark, escapeHtml };
   }
 
   if (typeof document === "undefined") return;
@@ -107,11 +153,7 @@
     pending = fetch(indexUrl)
       .then((r) => r.json())
       .then((data) => {
-        entries = data.map((e) => ({
-          ...e,
-          titleLower: e.title.toLowerCase(),
-          textLower: e.text.toLowerCase(),
-        }));
+        entries = data.map(prepare);
         pending = null;
         return entries;
       })
@@ -151,7 +193,7 @@
           mark(entry.title, terms) +
           "</span>" +
           "<span class=\"path\">" +
-          escapeHtml(entry.url) +
+          escapeHtml(entry.page || entry.url) +
           "</span>" +
           "<span class=\"snippet\">" +
           mark(snippet(entry, terms), terms) +
@@ -165,7 +207,7 @@
 
   function search(query) {
     const token = ++searchToken;
-    const terms = words(query);
+    const terms = parseTerms(query);
     if (terms.length === 0) {
       closeResults();
       return;
@@ -173,12 +215,7 @@
     load()
       .then((data) => {
         if (token !== searchToken) return;
-        const matches = data
-          .map((entry) => ({ entry, s: score(entry, terms) }))
-          .filter((m) => m.s >= 0)
-          .sort((a, b) => b.s - a.s)
-          .map((m) => m.entry);
-        render(matches, terms);
+        render(rank(data, terms), terms);
       })
       .catch(() => {
         if (token !== searchToken) return;
@@ -209,6 +246,7 @@
       if (!target) return;
       event.preventDefault();
       window.location.href = target.href;
+      closeResults();
       return;
     } else {
       return;
@@ -218,7 +256,11 @@
   });
 
   document.addEventListener("click", (event) => {
-    if (!event.target.closest(".search")) closeResults();
+    // A result on the page already open only scrolls it, so nothing else would
+    // take the list down.
+    if (!event.target.closest(".search") || event.target.closest(".search-results a")) {
+      closeResults();
+    }
   });
 
   document.addEventListener("keydown", (event) => {
