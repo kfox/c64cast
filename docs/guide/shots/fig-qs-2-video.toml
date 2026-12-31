@@ -14,7 +14,7 @@
 
 [[scenes]]
 type = "video"
-file = "assets/videos/Commodore VIC-20 ad with William Shatner [UK9VU1aJvTI].webm"
+file = "assets/videos/Commodore VIC-20 - William Shatner Ad.webm"
 display = "mhires"
-start_s = 8.0
+start_s = 14.0
 name = "Shatner"

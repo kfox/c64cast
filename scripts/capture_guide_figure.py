@@ -249,7 +249,7 @@ def cmd_center(args) -> int:
 
 
 def cmd_plate(args) -> int:
-    """Compose several captures into one labeled grid (fig-4-1's four modes).
+    """Compose several captures into one labeled grid (fig-4-1's display modes).
 
     A figure that compares things needs the things named inside the image: the
     guide's captions are one line and don't enumerate panels. Labels are set in

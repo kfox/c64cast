@@ -1,8 +1,8 @@
 #:schema ../../../c64cast/data/c64cast.schema.json
-# fig-4-1-modes (petscii) — one of four runs that make up the comparison plate.
+# fig-4-1-modes (petscii) — one of six runs that make up the comparison plate.
 #
-# A still, not a video: "the same frame in four modes" has to be literally the
-# same frame, and four separate runs can only agree on one if the source does
+# A still, not a video: "the same frame in six modes" has to be literally the
+# same frame, and six separate runs can only agree on one if the source does
 # not move.
 #
 # `file` is not in the checkout (assets/ is git-ignored). Substituting matters
