@@ -174,7 +174,26 @@ class SceneFades:
                 pl.log.exception("fade-out push failed on %r — ending fade", scene.name)
                 break
             pl.stop_event.wait(timeout=frame_time)
+        else:
+            dm.ends_black = True
         dm.fade_alpha = 1.0
+
+    def cut_to_black(self, scene: Scene) -> None:
+        """Black out the scene's picture in one frame, for a run that stops
+        with it on screen: the end of the run puts the machine's palette back
+        and resets, and either one would change what is still showing."""
+        dm = self.fade_mode(scene)
+        if dm is None or dm.last_buffers is None:
+            return
+        try:
+            dm.repush_faded(self._pl.api, 0.0)
+        except LinkError as e:
+            self._pl.log.debug("blacking out %r failed: %s", scene.name, e)
+            return
+        except Exception:
+            self._pl.log.exception("blacking out %r failed", scene.name)
+            return
+        dm.ends_black = True
 
 
 class PlaylistMenu:

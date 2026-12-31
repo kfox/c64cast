@@ -878,6 +878,7 @@ class Playlist:
         # scene that was live while the mode was on has to have it *cleared* when
         # it comes round again. Turning the mode off reaches only the current scene.
         scene.osd.suppressed = self.performance_mode
+        scene.fade_duration_s = self.fades.duration_s
         # The display mode starts black and ramps up over the opening live frames,
         # driven by `_advance_fade_in`.
         self.fades.begin_fade_in(scene)
@@ -1647,6 +1648,8 @@ class Playlist:
             for controller in (self.key_poller, self.vision_controller):
                 if controller is not None:
                     controller.stop()
+            if self.current is not None:
+                self.fades.cut_to_black(self.current)
             self.drop_current()
 
     def _handle_cycle(self) -> None:

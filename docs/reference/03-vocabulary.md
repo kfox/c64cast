@@ -356,6 +356,10 @@ walks the pool, so every image appears once before any repeats and none
 appears twice in a row, including across a reshuffle. Anything OpenCV decodes
 is accepted.
 
+Where each picture gets its own sixteen colors (`[color].hardware_palette`),
+an Ultimate fades to black between pictures and changes the colors there, over
+`[playlist].fade_duration_s`.
+
 `aspect_mode` reconciles the image with the shape the Commodore's screen is
 seen at, which `[hardware].pixel_aspect` sets:
 `crop` (the default) center-crops to fill and loses the edges, `fit`

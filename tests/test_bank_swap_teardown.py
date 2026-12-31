@@ -270,6 +270,32 @@ class NeverSetUpModeTest(unittest.TestCase):
                 mode.teardown(cast(Ultimate64API, api))
                 self.assertEqual(_writes(api), before, "a second teardown unhooks nothing")
 
+    def test_a_picture_that_ended_black_is_blanked_before_bank_0_comes_up(self):
+        blanked = ["D800", "0400", "2000"]
+        for ends_black in (True, False):
+            for mode in _hooking_modes():
+                with self.subTest(
+                    mode=type(mode).__name__, reu=mode.use_reu_staged, ends_black=ends_black
+                ):
+                    api = _LossyAPI({})
+                    with mock.patch.object(modes_irq, "time"):
+                        mode.setup(cast(Ultimate64API, api))
+                        mode.ends_black = ends_black
+                        api.order.clear()
+                        with mock.patch.object(
+                            api,
+                            "write_memory_file",
+                            side_effect=lambda address, data, order=api.order: order.append(
+                                address if not any(data) else "picture"
+                            ),
+                        ):
+                            mode.teardown(cast(Ultimate64API, api))
+                    before_bank_0 = api.order[: api.order.index(_DD00)]
+                    self.assertEqual(
+                        [a for a in before_bank_0 if a in blanked], blanked if ends_black else []
+                    )
+                    self.assertFalse(mode.ends_black)
+
 
 class _Scene:
     def __init__(self, name: str) -> None:

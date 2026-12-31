@@ -198,7 +198,7 @@ Every name c64cast answers to — 478 of them — and the pages that discuss eac
 <!-- table: index -->
 | Term | See |
 |---|---|
-| `fade_duration_s` | [Between One Scene and the Next (2)](03-vocabulary.md#between-one-scene-and-the-next), [Fades (3)](04-display-pipeline.md#fades), [What a Reload Re-Reads (6)](07-inputs-and-outputs.md#what-a-reload-re-reads) |
+| `fade_duration_s` | [Between One Scene and the Next (2)](03-vocabulary.md#between-one-scene-and-the-next), [`slideshow` (2)](03-vocabulary.md#slideshow), [Fades (3)](04-display-pipeline.md#fades) |
 | `feedback_port` | [`performance` (A)](20-appendix-a-configuration.md#performance) |
 | `fft_size` | [`audio_features` (A)](20-appendix-a-configuration.md#audio_features) |
 | `fg_color` | [`callsign` (C)](22-appendix-c-overlays.md#callsign), [`clock` (C)](22-appendix-c-overlays.md#clock), [`countdown` (C)](22-appendix-c-overlays.md#countdown) |
@@ -243,7 +243,7 @@ Every name c64cast answers to — 478 of them — and the pages that discuss eac
 |---|---|
 | `halo` | [`generative` (B)](21-appendix-b-scene-types.md#generative), [Generators (E)](24-appendix-e-generators-effects.md#generators), [`source` (F)](25-appendix-f-live-targets.md#source) |
 | `[hardware]` | [The Extra Layer (1)](02-config-rules.md#the-extra-layer), [Near To What — `hardware.host_palette` (3)](04-display-pipeline.md#near-to-what--hardwarehost_palette), [`hardware` (A)](20-appendix-a-configuration.md#hardware) |
-| `hardware_palette` | [From Frame to Screen (3)](04-display-pipeline.md#from-frame-to-screen), [The Nine Display Modes (3)](04-display-pipeline.md#the-nine-display-modes), [Choosing the Sixteen — `hardware_palette` (3)](04-display-pipeline.md#choosing-the-sixteen--hardware_palette) |
+| `hardware_palette` | [`slideshow` (2)](03-vocabulary.md#slideshow), [From Frame to Screen (3)](04-display-pipeline.md#from-frame-to-screen), [Choosing the Sixteen — `hardware_palette` (3)](04-display-pipeline.md#choosing-the-sixteen--hardware_palette) |
 | `hardware_palette_shots` | [`color` (A)](20-appendix-a-configuration.md#color) |
 | `hdmi_scan_resolution` | [Tempo, Pitch, and the Machine's Standard (4)](05-sound-and-music.md#tempo-pitch-and-the-machines-standard), [`ultimate64` (A)](20-appendix-a-configuration.md#ultimate64) |
 | `--heartbeat` | [Debug (G)](26-appendix-g-cli-flags.md#debug) |

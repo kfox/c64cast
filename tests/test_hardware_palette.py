@@ -934,6 +934,68 @@ class SlideshowPushTest(unittest.TestCase):
         first, second = (c.args[0] for c in self.control.show.call_args_list)
         self.assertFalse(np.array_equal(first, second))
 
+    def test_a_slides_colors_change_while_the_screen_is_black(self):
+        order = []
+        self.control.show.side_effect = lambda *_: order.append("push") or True
+        self.scene.fade_duration_s = 0.4
+        self.scene.setup()
+        self.addCleanup(self.scene.teardown)
+        order.clear()
+        first = self.scene._current_path
+
+        def draw(*_args, **_kwargs):
+            slide = "old" if self.scene._current_path == first else "new"
+            order.append((slide, round(self.mode.fade_alpha, 2)))
+
+        due = self.scene._image_start + self.scene.image_duration_s
+        with mock.patch("c64cast.scenes.scenes._render_with_overlays", side_effect=draw):
+            for since_due in (-0.1, 0.1, 0.3, 0.5):
+                self.scene.process_frame(due + since_due)
+            shown = self.scene._image_start
+            for since_shown in (0.1, 0.4, 1.0):
+                self.scene.process_frame(shown + since_shown)
+        self.assertEqual(
+            order,
+            [
+                ("old", 1.0),
+                ("old", 0.75),
+                ("old", 0.25),
+                ("old", 0.0),
+                "push",
+                ("new", 0.0),
+                ("new", 0.25),
+                ("new", 1.0),
+                ("new", 1.0),
+            ],
+        )
+
+    def test_with_fades_off_the_screen_still_goes_black_for_the_push(self):
+        alphas = []
+        self.control.show.side_effect = lambda *_: alphas.append("push") or True
+        self.scene.setup()
+        self.addCleanup(self.scene.teardown)
+        alphas.clear()
+        with mock.patch(
+            "c64cast.scenes.scenes._render_with_overlays",
+            side_effect=lambda *_, **__: alphas.append(self.mode.fade_alpha),
+        ):
+            self._next_slide()
+        self.assertEqual(alphas, [0.0, "push", 1.0])
+
+    def test_a_folder_of_one_picture_does_not_fade_to_itself(self):
+        os.remove(os.path.join(self.tmp, "b.png"))
+        self.mode.fade_alpha = 1.0
+        self.scene.fade_duration_s = 0.4
+        self.scene.setup()
+        self.addCleanup(self.scene.teardown)
+        alphas = []
+        with mock.patch(
+            "c64cast.scenes.scenes._render_with_overlays",
+            side_effect=lambda *_, **__: alphas.append(self.mode.fade_alpha),
+        ):
+            self._next_slide()
+        self.assertEqual(alphas, [1.0])
+
     def _on_a_kawari(self):
         self.control.follows_shots = True
         self.control.goes_from_host = False

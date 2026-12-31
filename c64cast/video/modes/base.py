@@ -598,6 +598,9 @@ class DisplayMode:
     fade_alpha: float = 1.0
     last_buffers: ComposeBuffers | None = None
 
+    # Set once the picture has gone to black, for the teardown that follows.
+    ends_black: bool = False
+
     # Persistent user brightness (WLED bridge Mode 1 `bri` slider). Folds
     # multiplicatively with the transient `fade_alpha` — see `_fade_lut_alpha`.
     user_dim: float = 1.0
@@ -658,12 +661,13 @@ class DisplayMode:
 
     def repush_faded(self, api: C64Backend, alpha: float) -> None:
         """Re-push the last composed frame dimmed to ``alpha`` — the freeze+dim
-        fade-out. No-op when nothing has been composed yet (e.g. a scene torn
-        down before its first frame)."""
+        fade-out. A frame already dimmed (`fade_alpha`) fades on from there.
+        No-op when nothing has been composed yet (e.g. a scene torn down before
+        its first frame)."""
         if self.last_buffers is None:
             return
         saved = self.fade_alpha
-        self.fade_alpha = alpha
+        self.fade_alpha = alpha * saved
         try:
             self.push(api, self.apply_fade(self.last_buffers))
         finally:
