@@ -30,6 +30,103 @@ practice not read at all. Releases that ask nothing of anyone leave it out.
 Entries for the next release are one file each under `changelog.d/` (its
 README.md has the format), and are collected here when the release is cut.
 
+## [0.8.2] - 2027-01-01
+
+### Highlights
+
+- **Video sound stays on and in step with the picture.** On an Ultimate II+ it
+  no longer goes silent about 40 seconds into a Kawari video, and on a
+  first-generation Ultimate 64 or Ultimate 64 Elite it no longer drifts behind.
+
+- **Pictures change and end cleanly.** An old frame no longer flashes back when
+  a scene ends or you stop the show, and a slideshow fades between pictures
+  instead of showing one in the next one's colors.
+
+- **The SID oscilloscope draws what you hear.** It keeps up with tunes that run
+  faster than the video rate, and follows the solo in Times of Lore, which the
+  tune picks at random.
+
+- **A MIDI controller can move the mouse on an Ultimate 64 with firmware 3.16.**
+  Until now that took a C64 Ultimate.
+
+### Upgrade notes
+
+- **Remove `[audio].sampler_clock_hz` if you tuned it yourself.** c64cast now
+  counts the ticks that setting was making up for, so a value found by ear on
+  v0.8.1 or earlier plays off-speed, and one below 6250000 can cut the sound
+  off. The old default, 6160000, is handled for you.
+
+### Changed
+
+- **MIDI mouse control works on an Ultimate 64 with firmware 3.16.** That
+  firmware has the mouse input the C64 Ultimate gained in 1.2.1, so
+  `mouse_move` and `mouse_button` mappings now reach a launched program there
+  too. The guides and the warning on a machine without it name both firmwares.
+
+- "Measured Frame Rates" in the Programmer's Reference Guide gives the slowest
+  and fastest clip for `mhires` on an Ultimate 64 and for every `kawari160` and
+  `kawari320` row, and marks the rows whose frames the VIC-II Kawari's
+  co-processor unpacks. The TeensyROM+ `mhires` rows now count frames on the
+  screen instead of frames sent, so NTSC reads 15 where it read 20, and the
+  TeensyROM+ rows add PAL, `hires`, `petscii` and `mcm`.
+
+- **The border around a `hires` picture stays black, as it does on `mhires`.** It
+  used to take the picture's most common color, so it changed at cuts and
+  flickered between two colors whenever they covered about as much of the
+  picture.
+
+- **`[audio].sampler_clock_hz` now defaults to 6250000.** The old default,
+  6160000, is read as the new one, so a config that copied it from the example
+  needs no edit.
+
+### Fixed
+
+- **Searching the documentation site for a quoted phrase finds the phrase.**
+  The quote marks were taken as part of the text to look for, so `"frame rate"`
+  missed almost every page that says it. Results now also link to the section
+  that matched rather than to the top of its page.
+  A straight and a curly apostrophe find each other too, and the preview text
+  no longer runs a heading into the sentence after it.
+
+- **Links, bold text and code that wrap across two lines of a list item show
+  properly on the documentation site.** They were printed as raw Markdown.
+
+- **The picture no longer comes back for a moment when a scene ends or a show is
+  stopped.** In the bitmap modes an older frame could reappear, change
+  color and flash before the screen cleared. A stopped show, a skipped
+  scene and a scene with fades off now cut straight to black in every video
+  display mode.
+
+- **Sound no longer goes silent partway through a video on an Ultimate II+.**
+  Beside a `kawari160` or `kawari320` picture the Ultimate Audio sampler played
+  0.78% faster than c64cast reckoned, ran out of the audio it had been cleared
+  to play after about 40 seconds, and stayed silent for the rest of the scene
+  with nothing logged. c64cast now counts every tick the sampler spends on a
+  sample, which also stops sound drifting from the picture on an Ultimate 64-II
+  or Ultimate II+ at other `[audio].sampler_sample_rate` and `sampler_bits` settings.
+
+- **The SID oscilloscope shows the solo you hear in Times of Lore.** The tune picks
+  its solo's phrases at random, so the scope's own copy of it played a different
+  solo, and could draw a flat line under a loud note. c64cast now reads the
+  tune's choice back from the C64. Visuals that react to a playing SID follow it too.
+
+- **The SID oscilloscope keeps up with tunes that run faster than the video rate.**
+  Starting a tune with many songs could use up the time c64cast allows for
+  studying it, and the scope then assumed the ordinary 60 Hz. Martin Galway's
+  Times of Lore, which runs at 120 Hz, drew every note at half speed, with lines
+  going flat while the voice was playing. c64cast now reads the tune's speed first.
+
+- **A slideshow no longer shows a picture in the next one's colors.** Where each
+  picture gets its own 16 colors, as on an Ultimate, the slideshow now fades to
+  black, changes the colors and fades the next picture in.
+  `[playlist].fade_duration_s` sets the length; `0` cuts through black.
+
+- **Video sound no longer drifts behind the picture on a first-generation
+  Ultimate 64 or Ultimate 64 Elite.** c64cast played the Ultimate Audio sampler
+  at the Ultimate 64-II's rate there, 0.35% slow at 44.1 kHz in 16 bits, which
+  put the sound about a second behind after five minutes. It now uses the rate
+  measured on an Ultimate 64 Elite.
+
 ## [0.8.1] - 2026-12-27
 
 ### Highlights
@@ -7457,7 +7554,8 @@ host-side code, real hardware for the pipeline. The one platform difference wort
 knowing is that `SIGHUP` config reload is POSIX-only; `POST /reload` on the
 control plane does the same thing everywhere.
 
-[Unreleased]: https://github.com/kfox/c64cast/compare/v0.8.1...HEAD
+[Unreleased]: https://github.com/kfox/c64cast/compare/v0.8.2...HEAD
+[0.8.2]: https://github.com/kfox/c64cast/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/kfox/c64cast/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/kfox/c64cast/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/kfox/c64cast/compare/v0.6.2...v0.7.0
